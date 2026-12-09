@@ -1,0 +1,209 @@
+import React, { useEffect, useState } from 'react';
+import { Checkbox, Input, InputNumber, Modal, Select, TextArea, Toast } from '@douyinfe/semi-ui';
+import { api, FeatureCategory, FuncArea, ProjectItem, RequirementItem } from '../api/client';
+import { CREATE_CATEGORIES, EXEC_MODE_META, REQ_CATEGORY_META } from '../constants/requirement';
+
+interface Props {
+  visible: boolean;
+  projects: ProjectItem[];
+  defaultProjectId?: number;
+  editTarget?: RequirementItem | null;
+  onCancel: () => void;
+  onSuccess: () => void;
+}
+
+export const RequirementFormModal: React.FC<Props> = ({
+  visible,
+  projects,
+  defaultProjectId,
+  editTarget,
+  onCancel,
+  onSuccess,
+}) => {
+  const [projectId, setProjectId] = useState<number | undefined>(defaultProjectId);
+  const [title, setTitle] = useState('');
+  const [bodyMd, setBodyMd] = useState('');
+  const [category, setCategory] = useState<number>(1);
+  const [execMode, setExecMode] = useState<number>(0);
+  const [featureCatId, setFeatureCatId] = useState<number | undefined>(undefined);
+  const [funcAreaId, setFuncAreaId] = useState<number | undefined>(undefined);
+  const [points, setPoints] = useState<number>(2);
+  const [days, setDays] = useState<number>(1);
+  const [saveAsDraft, setSaveAsDraft] = useState(false);
+  const [featureCats, setFeatureCats] = useState<FeatureCategory[]>([]);
+  const [funcAreas, setFuncAreas] = useState<FuncArea[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (editTarget) {
+      setProjectId(editTarget.project_id);
+      setTitle(editTarget.title);
+      setBodyMd(editTarget.body_md);
+      setCategory(editTarget.category);
+      setExecMode(editTarget.exec_mode);
+      setFeatureCatId(editTarget.feature_category_id || undefined);
+      setFuncAreaId(editTarget.func_area_id || undefined);
+      setPoints(editTarget.billing_points);
+      setDays(editTarget.estimated_days);
+      setSaveAsDraft(false);
+    } else {
+      setProjectId(defaultProjectId || projects[0]?.id);
+      setTitle('');
+      setBodyMd('');
+      setCategory(1);
+      setExecMode(0);
+      setFeatureCatId(undefined);
+      setFuncAreaId(undefined);
+      setPoints(2);
+      setDays(1);
+      setSaveAsDraft(false);
+    }
+  }, [visible, editTarget, defaultProjectId, projects]);
+
+  useEffect(() => {
+    if (!visible || !projectId) return;
+    api.listFeatureCategories(projectId).then(setFeatureCats).catch(() => setFeatureCats([]));
+    api.listFuncAreas(projectId).then(setFuncAreas).catch(() => setFuncAreas([]));
+  }, [visible, projectId]);
+
+  const handleSubmit = async () => {
+    if (!projectId) {
+      Toast.warning('请选择所属项目');
+      return;
+    }
+    if (!title.trim() && !bodyMd.trim()) {
+      Toast.warning('请填写需求标题或需求描述');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        project_id: projectId,
+        title: title.trim(),
+        body_md: bodyMd.trim(),
+        category,
+        exec_mode: execMode,
+        feature_category_id: featureCatId || 0,
+        func_area_id: funcAreaId || 0,
+        billing_points: points || 0,
+        estimated_days: days || 0,
+        save_as_draft: saveAsDraft,
+      };
+      if (editTarget) {
+        await api.updateRequirement(editTarget.id, payload);
+        Toast.success('需求已更新');
+      } else {
+        await api.createRequirement(payload);
+        Toast.success(saveAsDraft ? '已存为草稿' : '需求已录入');
+      }
+      onSuccess();
+    } catch {
+      // handled
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={editTarget ? `编辑需求 #${editTarget.id}` : '录入新需求'}
+      visible={visible}
+      onCancel={onCancel}
+      onOk={handleSubmit}
+      confirmLoading={saving}
+      width={680}
+      okText={editTarget ? '保存修改' : saveAsDraft ? '保存草稿' : '提交需求'}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属项目 *</div>
+            <Select
+              style={{ width: '100%' }}
+              disabled={!!editTarget}
+              value={projectId}
+              onChange={(v) => setProjectId(Number(v))}
+              optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>需求分类</div>
+            <Select
+              style={{ width: '100%' }}
+              value={category}
+              onChange={(v) => setCategory(Number(v))}
+              optionList={CREATE_CATEGORIES.map((c) => ({ value: c, label: REQ_CATEGORY_META[c]?.name || String(c) }))}
+            />
+          </div>
+        </div>
+
+        <div>
+          <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>需求标题（留空将自动按正文首句生成）</div>
+          <Input placeholder="简洁准确地描述本次交付目标" value={title} onChange={setTitle} />
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>AI 执行方式</div>
+            <Select
+              style={{ width: '100%' }}
+              value={execMode}
+              onChange={(v) => setExecMode(Number(v))}
+              optionList={Object.entries(EXEC_MODE_META).map(([k, v]) => ({ value: Number(k), label: v.name }))}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>功能分类（审核收敛）</div>
+            <Select
+              style={{ width: '100%' }}
+              showClear
+              placeholder="可选"
+              value={featureCatId}
+              onChange={(v) => setFeatureCatId(v ? Number(v) : undefined)}
+              optionList={featureCats.map((c) => ({ value: c.id, label: c.name }))}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>功能区（统计分析）</div>
+            <Select
+              style={{ width: '100%' }}
+              showClear
+              placeholder="可选"
+              value={funcAreaId}
+              onChange={(v) => setFuncAreaId(v ? Number(v) : undefined)}
+              optionList={funcAreas.map((a) => ({ value: a.id, label: a.name }))}
+            />
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>计费点数</div>
+            <InputNumber style={{ width: '100%' }} min={0} step={0.5} value={points} onChange={(v) => setPoints(Number(v || 0))} />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>预估工期（天）</div>
+            <InputNumber style={{ width: '100%' }} min={0} step={0.5} value={days} onChange={(v) => setDays(Number(v || 0))} />
+          </div>
+        </div>
+
+        <div>
+          <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>需求正文（支持 Markdown）</div>
+          <TextArea
+            rows={7}
+            placeholder="写清业务背景、验收标准、接口/界面约束等..."
+            value={bodyMd}
+            onChange={setBodyMd}
+          />
+        </div>
+
+        {!editTarget && (
+          <Checkbox checked={saveAsDraft} onChange={(e) => setSaveAsDraft(!!e.target.checked)}>
+            先保存为草稿（不立即进入审核队列）
+          </Checkbox>
+        )}
+      </div>
+    </Modal>
+  );
+};

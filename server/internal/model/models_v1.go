@@ -1,0 +1,580 @@
+package model
+
+import "time"
+
+// ==================== M2: Model Access & SmartChat ====================
+
+type ModelChannel struct {
+	ID              uint64    `gorm:"primaryKey" json:"id"`
+	TenantID        uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name            string    `gorm:"size:128;not null" json:"name"`
+	Provider        string    `gorm:"size:32;not null" json:"provider"` // openai | anthropic | builtin_mock
+	BaseURL         string    `gorm:"size:512" json:"base_url"`
+	APIKey          string    `gorm:"size:512" json:"-"`
+	ModelsJSON      string    `gorm:"type:text" json:"-"`
+	Models          []string  `gorm:"-" json:"models"`
+	ProxyURL        string    `gorm:"size:256" json:"proxy_url"`
+	Enabled         bool      `gorm:"not null;default:true" json:"enabled"`
+	IsDefault       bool      `gorm:"not null;default:false" json:"is_default"`
+	BalanceCNY      float64   `gorm:"not null;default:0" json:"balance_cny"`
+	BalanceAlertCNY float64   `gorm:"not null;default:0" json:"balance_alert_cny"`
+	Remark          string    `gorm:"size:255" json:"remark"`
+	CreatedBy       uint64    `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type ModelPrice struct {
+	ID               uint64    `gorm:"primaryKey" json:"id"`
+	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ModelName        string    `gorm:"size:128;uniqueIndex:idx_tenant_model_price;not null" json:"model_name"`
+	InputPerM        float64   `gorm:"not null;default:0" json:"input_per_m"`
+	OutputPerM       float64   `gorm:"not null;default:0" json:"output_per_m"`
+	CacheReadPerM    float64   `gorm:"not null;default:0" json:"cache_read_per_m"`
+	CacheWrite5mPerM float64   `gorm:"not null;default:0" json:"cache_write_5m_per_m"`
+	CacheWrite1hPerM float64   `gorm:"not null;default:0" json:"cache_write_1h_per_m"` // usually 2x input
+	Currency         string    `gorm:"size:8;default:'USD'" json:"currency"`           // USD | CNY
+	USDToCNY         float64   `gorm:"not null;default:7.25" json:"usd_to_cny"`
+	Source           string    `gorm:"size:32;default:'builtin'" json:"source"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+const (
+	SmartChatStateAnswering = "answering"
+	SmartChatStateQuerying  = "querying"
+	SmartChatStateIdle      = "idle"
+	SmartChatStateEnded     = "ended"
+
+	SmartChatMsgUser        = 1
+	SmartChatMsgAI          = 2
+	SmartChatMsgSystem      = 3
+	SmartChatMsgQueryResult = 4
+
+	DraftStatusPending   = 1
+	DraftStatusEntered   = 2
+	DraftStatusAbandoned = 3
+
+	ReqEditPending   = 1
+	ReqEditApplied   = 2
+	ReqEditAbandoned = 3
+	ReqEditExpired   = 4
+)
+
+type SmartChat struct {
+	ID             uint64     `gorm:"primaryKey" json:"id"`
+	TenantID       uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	Title          string     `gorm:"size:255;not null" json:"title"`
+	CreatorID      uint64     `gorm:"index;not null" json:"creator_id"`
+	Mode           string     `gorm:"size:16;not null;default:'api'" json:"mode"` // api | cli
+	State          string     `gorm:"size:24;not null;default:'idle'" json:"state"`
+	ToolMode       string     `gorm:"size:32" json:"tool_mode"`
+	ChannelID      uint64     `gorm:"not null;default:0" json:"channel_id"`
+	ModelName      string     `gorm:"size:128" json:"model_name"`
+	Effort         string     `gorm:"size:16;default:'medium'" json:"effort"`
+	ContextPercent int        `gorm:"not null;default:0" json:"context_percent"`
+	ReloadCount    int        `gorm:"not null;default:0" json:"reload_count"`
+	ReloadLimit    int        `gorm:"not null;default:5" json:"reload_limit"`
+	Archived       bool       `gorm:"index;not null;default:false" json:"archived"`
+	ArchivedAt     *time.Time `json:"archived_at"`
+	AgentID        string     `gorm:"size:64" json:"agent_id"`
+	SessionName    string     `gorm:"size:128" json:"session_name"`
+	TotalTokens    int64      `gorm:"not null;default:0" json:"total_tokens"`
+	TotalCostCNY   float64    `gorm:"not null;default:0" json:"total_cost_cny"`
+	LastMessageAt  time.Time  `gorm:"index" json:"last_message_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+type SmartChatProject struct {
+	ID        uint64 `gorm:"primaryKey" json:"id"`
+	TenantID  uint64 `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID    uint64 `gorm:"uniqueIndex:idx_sc_proj;not null" json:"chat_id"`
+	ProjectID uint64 `gorm:"uniqueIndex:idx_sc_proj;not null" json:"project_id"`
+}
+
+type SmartChatMessage struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID      uint64    `gorm:"index;not null" json:"chat_id"`
+	Seq         int       `gorm:"not null" json:"seq"`
+	Role        int       `gorm:"not null" json:"role"` // 1 user, 2 ai, 3 system, 4 query_result
+	Via         string    `gorm:"size:24;default:'web'" json:"via"`
+	AuthorID    uint64    `gorm:"not null;default:0" json:"author_id"`
+	AuthorName  string    `gorm:"size:64" json:"author_name"`
+	ContentMD   string    `gorm:"type:text" json:"content_md"`
+	StepsJSON   string    `gorm:"type:text" json:"steps_json"`
+	ToolMode    string    `gorm:"size:32" json:"tool_mode"`
+	SourceReqID uint64    `gorm:"not null;default:0" json:"source_req_id"`
+	TokensUsed  int64     `gorm:"not null;default:0" json:"tokens_used"`
+	CostCNY     float64   `gorm:"not null;default:0" json:"cost_cny"`
+	Fetched     bool      `gorm:"not null;default:false" json:"fetched"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type SmartChatDraft struct {
+	ID               uint64    `gorm:"primaryKey" json:"id"`
+	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID           uint64    `gorm:"index;not null" json:"chat_id"`
+	DraftNo          int       `gorm:"not null" json:"no"`
+	Status           int       `gorm:"not null;default:1" json:"status"`
+	ProjectID        uint64    `gorm:"not null;default:0" json:"project_id"`
+	Title            string    `gorm:"size:255" json:"title"`
+	Category         int       `gorm:"not null;default:1" json:"category"`
+	ExecMode         int       `gorm:"not null;default:0" json:"exec_mode"`
+	BodyMD           string    `gorm:"type:text" json:"body_md"`
+	BillingPoints    float64   `gorm:"not null;default:2" json:"billing_points"`
+	EstimatedDays    float64   `gorm:"not null;default:1" json:"estimated_days"`
+	PrereqIDsJSON    string    `gorm:"type:text" json:"-"`
+	PrereqIDs        []uint64  `gorm:"-" json:"prereq_ids"`
+	LockedFieldsJSON string    `gorm:"type:text" json:"-"`
+	LockedFields     []string  `gorm:"-" json:"locked_fields"`
+	EnteredReqID     uint64    `gorm:"not null;default:0" json:"entered_req_id"`
+	Rev              int       `gorm:"not null;default:1" json:"rev"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+type SmartChatReqEdit struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID        uint64    `gorm:"index;not null" json:"chat_id"`
+	EditNo        int       `gorm:"not null" json:"no"`
+	RequirementID uint64    `gorm:"not null" json:"requirement_id"`
+	Kind          string    `gorm:"size:32;not null" json:"kind"` // supplement | prereqs
+	Summary       string    `gorm:"size:255" json:"summary"`
+	PayloadJSON   string    `gorm:"type:text" json:"payload_json"`
+	Status        int       `gorm:"not null;default:1" json:"status"`
+	AppliedBy     uint64    `gorm:"not null;default:0" json:"applied_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type SmartChatShare struct {
+	ID        uint64     `gorm:"primaryKey" json:"id"`
+	TenantID  uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID    uint64     `gorm:"index;not null" json:"chat_id"`
+	Token     string     `gorm:"size:64;uniqueIndex;not null" json:"token"`
+	Mode      string     `gorm:"size:16;not null" json:"mode"` // invite | copy
+	Permanent bool       `gorm:"not null;default:false" json:"permanent"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	Enabled   bool       `gorm:"not null;default:true" json:"enabled"`
+	CreatedBy uint64     `gorm:"not null" json:"created_by"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type SmartChatMember struct {
+	ID        uint64    `gorm:"primaryKey" json:"id"`
+	TenantID  uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ChatID    uint64    `gorm:"uniqueIndex:idx_sc_mem;not null" json:"chat_id"`
+	UserID    uint64    `gorm:"uniqueIndex:idx_sc_mem;not null" json:"user_id"`
+	PermsJSON string    `gorm:"type:text" json:"-"`
+	Perms     []string  `gorm:"-" json:"perms"`
+	JoinedAt  time.Time `json:"joined_at"`
+}
+
+// ==================== M3: Agent, WebTerm, Workflows & MCP ====================
+
+type EnrollmentCode struct {
+	ID         uint64     `gorm:"primaryKey" json:"id"`
+	TenantID   uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	Code       string     `gorm:"size:64;uniqueIndex;not null" json:"code"`
+	Remark     string     `gorm:"size:128" json:"remark"`
+	MaxBind    int        `gorm:"not null;default:0" json:"max_bind"` // 0 unlimited
+	BoundCount int        `gorm:"not null;default:0" json:"bound_count"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	CreatedBy  uint64     `gorm:"not null" json:"created_by"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type AgentNode struct {
+	ID                uint64     `gorm:"primaryKey" json:"id"`
+	TenantID          uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID           string     `gorm:"size:64;uniqueIndex;not null" json:"agent_id"`
+	Name              string     `gorm:"size:128;not null" json:"name"`
+	OwnerID           uint64     `gorm:"index;not null" json:"owner_id"`
+	TokenHash         string     `gorm:"size:128;not null" json:"-"`
+	Hostname          string     `gorm:"size:128" json:"hostname"`
+	OS                string     `gorm:"size:32" json:"os"`
+	Arch              string     `gorm:"size:32" json:"arch"`
+	AgentVersion      string     `gorm:"size:32" json:"agent_version"`
+	RemoteIP          string     `gorm:"size:64" json:"remote_ip"`
+	GroupName         string     `gorm:"size:64" json:"group_name"`
+	Online            bool       `gorm:"not null;default:false" json:"online"`
+	Enabled           bool       `gorm:"not null;default:true" json:"enabled"`
+	RemoteOnly        bool       `gorm:"not null;default:false" json:"remote_only"`
+	MaxConcurrency    int        `gorm:"not null;default:3" json:"max_concurrency"`
+	MinFreeMemGB      float64    `gorm:"not null;default:2" json:"min_free_mem_gb"`
+	QuotaThresholdPct int        `gorm:"not null;default:90" json:"quota_threshold_pct"`
+	APIAccessEnabled  bool       `gorm:"not null;default:false" json:"api_access_enabled"`
+	CPUPercent        float64    `gorm:"not null;default:0" json:"cpu_percent"`
+	MemPercent        float64    `gorm:"not null;default:0" json:"mem_percent"`
+	MemFreeGB         float64    `gorm:"not null;default:0" json:"mem_free_gb"`
+	DiskPercent       float64    `gorm:"not null;default:0" json:"disk_percent"`
+	PTYCount          int        `gorm:"not null;default:0" json:"pty_count"`
+	LastSeenAt        *time.Time `json:"last_seen_at"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+type TermSession struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID       string     `gorm:"uniqueIndex:idx_agent_sess;size:64;not null" json:"agent_id"`
+	Name          string     `gorm:"uniqueIndex:idx_agent_sess;size:64;not null" json:"name"`
+	OwnerID       uint64     `gorm:"index;not null" json:"owner_id"`
+	ProjectID     uint64     `gorm:"not null;default:0" json:"project_id"`
+	RequirementID uint64     `gorm:"not null;default:0" json:"requirement_id"`
+	GroupID       uint64     `gorm:"not null;default:0" json:"group_id"`
+	Workdir       string     `gorm:"size:512" json:"workdir"`
+	Status        string     `gorm:"size:24;default:'active'" json:"status"` // active | closed
+	CLIState      string     `gorm:"size:24;default:'idle'" json:"cli_state"` // working | waiting | asking | idle | done | error
+	CLIStateSince *time.Time `json:"cli_state_since"`
+	Note          string     `gorm:"size:255" json:"note"`
+	InitScript    string     `gorm:"type:text" json:"init_script"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type SessionGroup struct {
+	ID               uint64    `gorm:"primaryKey" json:"id"`
+	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	OwnerID          uint64    `gorm:"index;not null" json:"owner_id"`
+	Name             string    `gorm:"size:64;not null" json:"name"`
+	ProjectID        uint64    `gorm:"not null;default:0" json:"project_id"`
+	TileLayout       string    `gorm:"size:32" json:"tile_layout"`
+	NotifyChannelID  uint64    `gorm:"not null;default:0" json:"notify_channel_id"`
+	NotifyStatesJSON string    `gorm:"type:text" json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+type PresetItem struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	OwnerID     uint64    `gorm:"index;not null" json:"owner_id"`
+	Kind        string    `gorm:"size:16;not null" json:"kind"` // script | snippet
+	GroupName   string    `gorm:"size:64;default:'默认'" json:"group_name"`
+	Name        string    `gorm:"size:128;not null" json:"name"`
+	TriggerWord string    `gorm:"size:64" json:"trigger_word"`
+	Content     string    `gorm:"type:text" json:"content"`
+	Version     int       `gorm:"not null;default:1" json:"version"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type TimedInput struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID     string    `gorm:"size:64;not null" json:"agent_id"`
+	SessionName string    `gorm:"size:64;not null" json:"session_name"`
+	Content     string    `gorm:"type:text;not null" json:"content"`
+	SendEnter   bool      `gorm:"not null;default:true" json:"send_enter"`
+	ExecuteAt   time.Time `gorm:"index;not null" json:"execute_at"`
+	Status      string    `gorm:"size:16;default:'pending'" json:"status"` // pending | sent | cancelled | failed
+	CreatedBy   uint64    `gorm:"not null" json:"created_by"`
+	MCPKeyID    uint64    `gorm:"not null;default:0" json:"mcp_key_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+const (
+	WfRunPending   = 1
+	WfRunStarting  = 2
+	WfRunRunning   = 3
+	WfRunAttention = 4
+	WfRunCompleted = 5
+	WfRunFailed    = 6
+	WfRunReset     = 7
+)
+
+type Workflow struct {
+	ID             uint64    `gorm:"primaryKey" json:"id"`
+	TenantID       uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name           string    `gorm:"size:128;not null" json:"name"`
+	Kind           string    `gorm:"size:32;not null" json:"kind"` // general | auto_test | complex | query | security_scan | doc_gen | func_area_judge | system_call
+	Description    string    `gorm:"size:500" json:"description"`
+	TriggerStatus  int       `gorm:"not null;default:3" json:"trigger_status"`
+	RepeatTrigger  bool      `gorm:"not null;default:false" json:"repeat_trigger"`
+	BatchSize      int       `gorm:"not null;default:1" json:"batch_size"`
+	LaunchCmd      string    `gorm:"size:512" json:"launch_cmd"`
+	ReadyPattern   string    `gorm:"size:128" json:"ready_pattern"`
+	PromptTemplate string    `gorm:"type:text" json:"prompt_template"`
+	ModelName      string    `gorm:"size:64;default:'opus'" json:"model_name"`
+	Effort         string    `gorm:"size:16;default:'high'" json:"effort"`
+	DestroyOnDone  bool      `gorm:"not null;default:true" json:"destroy_on_done"`
+	Enabled        bool      `gorm:"not null;default:true" json:"enabled"`
+	IsDefault      bool      `gorm:"not null;default:false" json:"is_default"`
+	Version        int       `gorm:"not null;default:1" json:"version"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type WorkflowRevision struct {
+	ID             uint64    `gorm:"primaryKey" json:"id"`
+	TenantID       uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	WorkflowID     uint64    `gorm:"index;not null" json:"workflow_id"`
+	Version        int       `gorm:"not null" json:"version"`
+	PromptTemplate string    `gorm:"type:text" json:"prompt_template"`
+	ChangedByName  string    `gorm:"size:64" json:"changed_by_name"`
+	Note           string    `gorm:"size:255" json:"note"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type WorkflowRun struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	WorkflowID    uint64     `gorm:"index;not null" json:"workflow_id"`
+	RequirementID uint64     `gorm:"index;not null" json:"requirement_id"`
+	ProjectID     uint64     `gorm:"index;not null" json:"project_id"`
+	AgentID       string     `gorm:"size:64" json:"agent_id"`
+	SessionName   string     `gorm:"size:128" json:"session_name"`
+	Status        int        `gorm:"index;not null;default:1" json:"status"`
+	TempMCPKeyID  uint64     `gorm:"not null;default:0" json:"temp_mcp_key_id"`
+	LaneNo        int        `gorm:"not null;default:1" json:"lane_no"`
+	SegmentNo     int        `gorm:"not null;default:1" json:"segment_no"`
+	BlockKind     int        `gorm:"not null;default:0" json:"block_kind"` // 0 none, 1 auth, 2 env, 3 defect
+	BlockReason   string     `gorm:"type:text" json:"block_reason"`
+	ErrorMsg      string     `gorm:"type:text" json:"error_msg"`
+	ResumeAfter   *time.Time `json:"resume_after"`
+	StartedAt     *time.Time `json:"started_at"`
+	EndedAt       *time.Time `json:"ended_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type RequirementTakeover struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	RequirementID uint64     `gorm:"index;not null" json:"requirement_id"`
+	Kind          string     `gorm:"size:16;not null" json:"kind"` // human | bypass
+	OwnerID       uint64     `gorm:"not null" json:"owner_id"`
+	OwnerName     string     `gorm:"size:64" json:"owner_name"`
+	Reason        string     `gorm:"size:500" json:"reason"`
+	AgentID       string     `gorm:"size:64" json:"agent_id"`
+	SessionName   string     `gorm:"size:128" json:"session_name"`
+	Active        bool       `gorm:"index;not null;default:true" json:"active"`
+	Escalated     bool       `gorm:"not null;default:false" json:"escalated"`
+	EscalateNote  string     `gorm:"type:text" json:"escalate_note"`
+	ReleasedMode  string     `gorm:"size:24" json:"released_mode"` // resume | restart | keep_paused
+	StartedAt     time.Time  `json:"started_at"`
+	EndedAt       *time.Time `json:"ended_at"`
+}
+
+type BypassAuthRequest struct {
+	ID               uint64     `gorm:"primaryKey" json:"id"`
+	TenantID         uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	RequirementID    uint64     `gorm:"index;not null" json:"requirement_id"`
+	ProjectID        uint64     `gorm:"index;not null" json:"project_id"`
+	TakeoverID       uint64     `gorm:"not null" json:"takeover_id"`
+	SessionName      string     `gorm:"size:128" json:"session_name"`
+	ItemsJSON        string     `gorm:"type:text" json:"items_json"`
+	Status           string     `gorm:"size:24;default:'pending'" json:"status"` // pending | approved | partial | rejected
+	ApprovedKeysJSON string     `gorm:"type:text" json:"approved_keys_json"`
+	DecisionNote     string     `gorm:"size:500" json:"decision_note"`
+	DecidedBy        uint64     `gorm:"not null;default:0" json:"decided_by"`
+	DecidedAt        *time.Time `json:"decided_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+type MCPKey struct {
+	ID                uint64     `gorm:"primaryKey" json:"id"`
+	TenantID          uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	UserID            uint64     `gorm:"index;not null" json:"user_id"`
+	Name              string     `gorm:"size:128;not null" json:"name"`
+	KeyPrefix         string     `gorm:"size:32;not null" json:"key_prefix"`
+	KeyPlaintext      string     `gorm:"size:128;not null" json:"-"`
+	KeyHash           string     `gorm:"size:128;uniqueIndex;not null" json:"-"`
+	KeyType           string     `gorm:"size:24;not null;default:'normal'" json:"key_type"` // normal | admin | node | workflow_temp | bypass_temp | smartchat_temp
+	Writable          bool       `gorm:"not null;default:false" json:"writable"`
+	Enabled           bool       `gorm:"not null;default:true" json:"enabled"`
+	RateLimitRPM      int        `gorm:"not null;default:6000" json:"rate_limit_rpm"`
+	ScopeType         string     `gorm:"size:16;default:'all'" json:"scope_type"` // all | agents | groups | paths
+	ScopeJSON         string     `gorm:"type:text" json:"scope_json"`
+	ProjectIDsJSON    string     `gorm:"type:text" json:"-"`
+	ProjectIDs        []uint64   `gorm:"-" json:"project_ids"`
+	BoundReqID        uint64     `gorm:"not null;default:0" json:"bound_req_id"`
+	BoundChatID       uint64     `gorm:"not null;default:0" json:"bound_chat_id"`
+	BoundAgentID      string     `gorm:"size:64" json:"bound_agent_id"`
+	AllowWorkflowEdit bool       `gorm:"not null;default:false" json:"allow_workflow_edit"`
+	AllowSkillEdit    bool       `gorm:"not null;default:false" json:"allow_skill_edit"`
+	ExpiresAt         *time.Time `json:"expires_at"`
+	LastUsedAt        *time.Time `json:"last_used_at"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
+// ==================== M4: Complex Parallel, Node Governance, IM & Metering ====================
+
+type ComplexConfig struct {
+	ID                 uint64    `gorm:"primaryKey" json:"id"`
+	TenantID           uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	RequirementID      uint64    `gorm:"uniqueIndex;not null" json:"requirement_id"`
+	ContextLimitPct    int       `gorm:"not null;default:80" json:"context_limit_pct"`
+	MaxParallelLanes   int       `gorm:"not null;default:3" json:"max_parallel_lanes"`
+	MaxSubagents       int       `gorm:"not null;default:5" json:"max_subagents"`
+	MaxSegments        int       `gorm:"not null;default:10" json:"max_segments"`
+	BranchStrategy     int       `gorm:"not null;default:0" json:"branch_strategy"` // 0 req branch, 1 main merge
+	CloseSessionOnDone bool      `gorm:"not null;default:true" json:"close_session_on_done"`
+	PhaseStatus        string    `gorm:"size:24;default:'none'" json:"phase_status"` // none | running | wrapping | landing | halted | done
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+type ComplexHandoff struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	RequirementID uint64     `gorm:"index;not null" json:"requirement_id"`
+	LaneNo        int        `gorm:"not null;default:1" json:"lane_no"`
+	SegmentNo     int        `gorm:"not null;default:1" json:"segment_no"`
+	Reason        string     `gorm:"size:64" json:"reason"` // context_limit | quota_limit | manual | timed
+	Summary       string     `gorm:"type:text" json:"summary"`
+	CompletedJSON string     `gorm:"type:text" json:"completed_json"`
+	TodoJSON      string     `gorm:"type:text" json:"todo_json"`
+	NextStep      string     `gorm:"type:text" json:"next_step"`
+	BranchName    string     `gorm:"size:128" json:"branch_name"`
+	CommitSHA     string     `gorm:"size:64" json:"commit_sha"`
+	ContextPct    int        `gorm:"not null;default:0" json:"context_pct"`
+	ResumeAfter   *time.Time `json:"resume_after"`
+	CreatedByName string     `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type GlobalRuleVersion struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	VersionNo     int       `gorm:"not null" json:"version_no"`
+	Fingerprint   string    `gorm:"size:64;not null" json:"fingerprint"`
+	Content       string    `gorm:"type:text;not null" json:"content"`
+	Source        int       `gorm:"not null;default:1" json:"source"` // 1 web, 2 node_capture, 3 promote
+	SourceAgentID string    `gorm:"size:64" json:"source_agent_id"`
+	Note          string    `gorm:"size:255" json:"note"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name"`
+	IsCurrent     bool      `gorm:"index;not null;default:false" json:"is_current"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type AgentRuleState struct {
+	ID             uint64     `gorm:"primaryKey" json:"id"`
+	TenantID       uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID        string     `gorm:"uniqueIndex;size:64;not null" json:"agent_id"`
+	Joined         bool       `gorm:"not null;default:false" json:"joined"`
+	SyncStatus     string     `gorm:"size:24;default:'unjoined'" json:"sync_status"` // synced | pending | unjoined | error
+	CommonFP       string     `gorm:"size:64" json:"common_fp"`
+	LocalContent   string     `gorm:"type:text" json:"local_content"`
+	CommonContent  string     `gorm:"type:text" json:"common_content"`
+	LoadedVerified bool       `gorm:"not null;default:false" json:"loaded_verified"`
+	LastScannedAt  *time.Time `json:"last_scanned_at"`
+}
+
+type Skill struct {
+	ID               uint64    `gorm:"primaryKey" json:"id"`
+	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name             string    `gorm:"uniqueIndex:idx_tenant_skill;size:64;not null" json:"name"`
+	Description      string    `gorm:"size:500" json:"description"`
+	Enabled          bool      `gorm:"not null;default:true" json:"enabled"`
+	Deleted          bool      `gorm:"not null;default:false" json:"deleted"`
+	CurrentVersionID uint64    `gorm:"not null;default:0" json:"current_version_id"`
+	ScopeAll         bool      `gorm:"not null;default:true" json:"scope_all"`
+	ScopeAgentIDs    []string  `gorm:"-" json:"scope_agent_ids"`
+	ScopeAgentJSON   string    `gorm:"type:text" json:"-"`
+	Targets          []string  `gorm:"-" json:"targets"` // claude | codex
+	TargetsJSON      string    `gorm:"type:text" json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+type SkillVersion struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	SkillID       uint64    `gorm:"index;not null" json:"skill_id"`
+	VersionNo     int       `gorm:"not null" json:"version_no"`
+	Fingerprint   string    `gorm:"size:64" json:"fingerprint"`
+	SkillMD       string    `gorm:"type:text;not null" json:"skill_md"`
+	FilesJSON     string    `gorm:"type:text" json:"files_json"` // map[path]content
+	Source        string    `gorm:"size:32;default:'web'" json:"source"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type NodeEnvVar struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64    `gorm:"uniqueIndex:idx_env_proj_name;not null;default:0" json:"project_id"` // 0 = global.env
+	Name          string    `gorm:"uniqueIndex:idx_env_proj_name;size:128;not null" json:"name"`
+	Value         string    `gorm:"type:text" json:"-"`
+	Description   string    `gorm:"size:500" json:"description"`
+	NodeScope     int       `gorm:"not null;default:0" json:"node_scope"` // 0 all, 1 selected
+	NodeIDsJSON   string    `gorm:"type:text" json:"-"`
+	NodeIDs       []string  `gorm:"-" json:"node_ids"`
+	OverridesJSON string    `gorm:"type:text" json:"-"` // map[agent_id]value
+	UpdatedBy     uint64    `gorm:"not null;default:0" json:"updated_by"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type AgentEnvState struct {
+	ID              uint64     `gorm:"primaryKey" json:"id"`
+	TenantID        uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID         string     `gorm:"uniqueIndex;size:64;not null" json:"agent_id"`
+	SyncStatus      string     `gorm:"size:24;default:'pending'" json:"sync_status"` // synced | pending | drifted | error
+	DriftedVarsJSON string     `gorm:"type:text" json:"drifted_vars_json"`
+	LastScannedAt   *time.Time `json:"last_scanned_at"`
+}
+
+type IMChannel struct {
+	ID                   uint64     `gorm:"primaryKey" json:"id"`
+	TenantID             uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name                 string     `gorm:"size:128;not null" json:"name"`
+	Platform             string     `gorm:"size:24;not null" json:"platform"` // feishu | dingtalk
+	Mode                 string     `gorm:"size:24;not null;default:'webhook'" json:"mode"` // webhook | bot_ws
+	WebhookURL           string     `gorm:"size:512" json:"webhook_url"`
+	WebhookSecret        string     `gorm:"size:256" json:"-"`
+	Keyword              string     `gorm:"size:64" json:"keyword"`
+	AppID                string     `gorm:"size:128" json:"app_id"`
+	AppSecret            string     `gorm:"size:256" json:"-"`
+	Enabled              bool       `gorm:"not null;default:true" json:"enabled"`
+	ProjectIDsJSON       string     `gorm:"type:text" json:"-"`
+	ProjectIDs           []uint64   `gorm:"-" json:"project_ids"`
+	EventsJSON           string     `gorm:"type:text" json:"-"`
+	Events               []string   `gorm:"-" json:"events"`
+	DefaultChatProjectID uint64     `gorm:"not null;default:0" json:"default_chat_project_id"`
+	LastStatus           string     `gorm:"size:32;default:'idle'" json:"last_status"`
+	LastError            string     `gorm:"size:500" json:"last_error"`
+	LastActiveAt         *time.Time `json:"last_active_at"`
+	CreatedBy            uint64     `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+type AgentPlanQuota struct {
+	ID                uint64     `gorm:"primaryKey" json:"id"`
+	TenantID          uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID           string     `gorm:"uniqueIndex:idx_agent_acct;size:64;not null" json:"agent_id"`
+	AccountEmail      string     `gorm:"uniqueIndex:idx_agent_acct;size:128;not null" json:"account_email"`
+	PlanTier          string     `gorm:"size:32;default:'Max'" json:"plan_tier"`
+	Window5hPct       float64    `gorm:"not null;default:0" json:"window_5h_pct"`
+	Window5hResetAt   *time.Time `json:"window_5h_reset_at"`
+	Window7dPct       float64    `gorm:"not null;default:0" json:"window_7d_pct"`
+	Window7dResetAt   *time.Time `json:"window_7d_reset_at"`
+	ExtraUsageEnabled bool       `gorm:"not null;default:false" json:"extra_usage_enabled"`
+	LoginExpired      bool       `gorm:"not null;default:false" json:"login_expired"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+type TermLogRecord struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID     string    `gorm:"index;size:64;not null" json:"agent_id"`
+	SessionName string    `gorm:"index;size:64;not null" json:"session_name"`
+	Direction   string    `gorm:"size:8;not null" json:"direction"` // in | out
+	Content     string    `gorm:"type:text" json:"content"`
+	RecordedAt  time.Time `gorm:"index" json:"recorded_at"`
+}
+
+type AgentMetricRecord struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	AgentID     string    `gorm:"index;size:64;not null" json:"agent_id"`
+	CPUPercent  float64   `json:"cpu_percent"`
+	MemPercent  float64   `json:"mem_percent"`
+	DiskPercent float64   `json:"disk_percent"`
+	PTYCount    int       `json:"pty_count"`
+	RTTMs       int64     `json:"rtt_ms"`
+	RecordedAt  time.Time `gorm:"index" json:"recorded_at"`
+}

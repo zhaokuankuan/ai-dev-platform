@@ -1,2 +1,53 @@
-# ai-dev-platform
-AI自动化开发平台 — 智能项目研发与自动化交付平台 (Go + React + Semi Design + WebTerm + MCP)
+# AI自动化开发平台 (`1.0.0-v1`)
+
+智能项目研发与自动化交付平台（Monorepo：`server/` Go 服务端 + `agent/` 跨平台执行节点 + `web/` React & Semi Design 工作台）。
+
+## 核心能力（V1 全量已实现）
+
+- **项目交付底座（M1）**：双层 RBAC（全局角色 + 项目级覆盖/权限叠加）、需求 9 状态全生命周期、子模块加权进度、前置需求 DFS 循环依赖检测、五阶段流转板、开发甘特图（返工高亮）、功能区/成员分析、UTF-8 BOM CSV 导出、附件上传与在线预览、审计操作日志、多风格/深浅色主题。
+- **模型接入与 SmartChat 智能会话（M2）**：OpenAI / Anthropic / 本地演示多渠道管理与连通实测、四类 Token 单价（含 5m/1h 缓存写）、可选内置 LLM 反向代理网关（`/proxy/v1/*`）；三栏 SmartChat 工作台支持内置 API / 节点 CLI 双模、双 SSE 流式推送、7 种工具模式、结构化需求草稿（编辑/查重/一键正式入库）、需求修改建议卡、多人共聊邀请与副本分享。
+- **跨平台 Agent、WebTerm、自动化工作流与 MCP 网关（M3）**：
+  - 跨平台执行节点 `aidev-agent`：一次性对接码换长期设备凭据、WSS 单隧道多路复用与断线指数退避重连、交互式终端、远端文件浏览/读写、`git worktree`、规则/Skill/环境变量同步与 Claude JSONL 用量采集。
+  - 前端 `xterm.js` WebTerm 终端、AI CLI 状态流水线、预设脚本/安全片段、定时输入调度、远端文件浏览抽屉。
+  - 自动化工作流引擎（`{{变量}}` 模板校验 + 修订历史回滚）、全局 AI 开发停止总闸（Kill-Switch）、人工接管 / 旁路会话与按项扩权审批队列。
+  - **MCP Spec `2025-06-18` 网关**：`/mcp/v1`（Streamable HTTP）与 `/mcp/v1/sse`（HTTP+SSE）双传输、45 个实时工具、RPM 限流、读写权限隔离、审计明文查看与自动生成实时手册（`/api/v1/mcp/manual/view` & `/api/v1/mcp/manual.json`）。
+- **复杂功能并行、节点治理、IM 双向协同与三源计量（M4）**：
+  - 复杂功能 DAG 并行泳道规划、`可供下游使用` 解锁、分段接力交接记录与合入收尾阶段。
+  - 节点管理、全局规则 `CLAUDE.md` 中心/版本回滚/跨节点差异矩阵与一键提升通用、Skill 中心多端下发、托管环境变量（`global.env` / `p<id>.env` + 审计明文查看）。
+  - 飞书 / 钉钉 HMAC-SHA256 加签 Webhook 推送与群内 `@Bot` 双向入站路由至 SmartChat。
+  - 三源 Token 计量（内置 API 引擎 / LLM 反代 / 节点 CLI JSONL）、趋势图与多维下钻、5h/7d 订阅套餐水位监控、优先 API 滞回调度策略。
+
+## 目录结构
+
+- `docs/architecture_and_roadmap.md`：架构设计与 M1–M4 实施蓝图
+- `devpact_platform_analysis.md`：平台功能与架构调研分析报告
+- `server/`：Go 1.23 服务端（纯 Go SQLite WAL 零依赖默认起步，支持 PostgreSQL / MySQL 与 ClickHouse 接口抽象）
+- `agent/`：Go 1.23 跨平台执行节点（Windows / Linux / macOS）
+- `web/`：React 18 + Vite + TypeScript + Semi Design + xterm.js 工作台
+- `scripts/`：一键构建与启动脚本
+
+## 快速启动
+
+### 1. 一体化构建并运行（Windows）
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+cd server
+.\aidev-server.exe -addr :8080
+```
+访问 `http://localhost:8080`，默认管理员账号：`admin` / `admin123`。
+
+### 2. 接入执行节点 Agent
+在页面 **「节点与规则中心 -> 对接码」** 生成对接码（如 `EC-XXXX`），然后在目标机器执行：
+```powershell
+.\agent\aidev-agent.exe -server http://localhost:8080 -enroll EC-XXXX
+```
+
+### 3. 前后端开发模式
+- 后端：`cd server; go run ./cmd/server`
+- 前端：`cd web; pnpm.cmd run dev`（访问 `http://localhost:5173`，自动代理 `/api` 至 `:8080`）
+
+### 4. 运行自动化集成测试
+```powershell
+cd server
+go test -v ./...
+```

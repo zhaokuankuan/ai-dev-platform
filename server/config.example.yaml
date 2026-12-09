@@ -1,0 +1,38 @@
+server:
+  addr: ":8080"
+  platform_name: "AI自动化开发平台"
+  web_dist_dir: "../web/dist"
+  mode: "release"
+
+database:
+  # sqlite | postgres | mysql
+  driver: "sqlite"
+  dsn: "./data/platform.db"
+
+clickhouse:
+  enabled: false
+  dsn: ""
+  ttl_months: 6
+
+auth:
+  jwt_secret: "" # 留空则自动生成并持久化到 ./data/.jwt_secret
+  token_expire_hours: 168
+  register_enabled: true
+  cookie_secure: false
+
+upload:
+  dir: "./data/uploads"
+  file_max_mb: 50
+  image_max_mb: 15
+
+oauth:
+  feishu:
+    enabled: false
+    app_id: ""
+    app_secret: ""
+    redirect_uri: ""
+  dingtalk:
+    enabled: false
+    app_id: ""
+    app_secret: ""
+    redirect_uri: ""

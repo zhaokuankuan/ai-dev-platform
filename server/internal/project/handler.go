@@ -1,0 +1,740 @@
+package project
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"ai-dev-platform/server/internal/auth"
+	"ai-dev-platform/server/internal/httpx"
+	"ai-dev-platform/server/internal/model"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type Handler struct {
+	db      *gorm.DB
+	authSvc *auth.Service
+	audit   *auth.AuditLogger
+}
+
+func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
+	return &Handler{db: db, authSvc: authSvc, audit: audit}
+}
+
+func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
+	rg.GET("/my/projects", h.MyProjects)
+	rg.GET("/projects", h.ListProjects)
+	rg.POST("/projects", auth.RequireGlobalPerm(auth.PermProjectCreate), h.CreateProject)
+	rg.GET("/projects/:id", h.GetProject)
+	rg.PUT("/projects/:id", h.UpdateProject)
+	rg.POST("/projects/:id/archive", h.ArchiveProject)
+	rg.POST("/projects/:id/unarchive", h.UnarchiveProject)
+	rg.DELETE("/projects/:id", auth.RequireGlobalPerm(auth.PermProjectDelete), h.DeleteProject)
+
+	// Members & project-scoped RBAC
+	rg.GET("/projects/:id/members", h.ListMembers)
+	rg.GET("/projects/:id/assignable-users", h.AssignableUsers)
+	rg.POST("/projects/:id/members", h.AddMembers)
+	rg.DELETE("/projects/:id/members/:uid", h.RemoveMember)
+	rg.PUT("/projects/:id/members/:uid/role", h.SetMemberRole)
+	rg.PUT("/projects/:id/members/:uid/extra-perms", h.SetMemberExtraPerms)
+
+	// Feature categories (review scoping) & Func areas (analytics)
+	rg.GET("/projects/:id/feature-categories", h.ListFeatureCategories)
+	rg.POST("/projects/:id/feature-categories", h.CreateFeatureCategory)
+	rg.PUT("/projects/:id/feature-categories/:cid", h.UpdateFeatureCategory)
+	rg.DELETE("/projects/:id/feature-categories/:cid", h.DeleteFeatureCategory)
+
+	rg.GET("/projects/:id/func-areas", h.ListFuncAreas)
+	rg.POST("/projects/:id/func-areas", h.CreateFuncArea)
+	rg.PUT("/projects/:id/func-areas/:aid", h.UpdateFuncArea)
+	rg.DELETE("/projects/:id/func-areas/:aid", h.DeleteFuncArea)
+}
+
+func (h *Handler) MyProjects(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	ids, all, err := h.authSvc.AccessibleProjectIDs(p)
+	if err != nil {
+		httpx.InternalError(c, "查询项目失败")
+		return
+	}
+	q := h.db.Model(&model.Project{}).Where("tenant_id = ? AND status = ?", p.User.TenantID, model.ProjectStatusActive)
+	if !all {
+		if len(ids) == 0 {
+			httpx.OK(c, []model.Project{})
+			return
+		}
+		q = q.Where("id IN ?", ids)
+	}
+	var projects []model.Project
+	_ = q.Order("id DESC").Find(&projects).Error
+	httpx.OK(c, projects)
+}
+
+func (h *Handler) ListProjects(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	ids, all, err := h.authSvc.AccessibleProjectIDs(p)
+	if err != nil {
+		httpx.InternalError(c, "查询项目失败")
+		return
+	}
+	q := h.db.Model(&model.Project{}).Where("tenant_id = ?", p.User.TenantID)
+	if !all {
+		if len(ids) == 0 {
+			httpx.OK(c, gin.H{"items": []any{}, "total": 0})
+			return
+		}
+		q = q.Where("id IN ?", ids)
+	}
+	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("name LIKE ? OR code LIKE ? OR description LIKE ?", like, like, like)
+	}
+	if stStr := c.Query("status"); stStr != "" {
+		if st, err := strconv.Atoi(stStr); err == nil {
+			q = q.Where("status = ?", st)
+		}
+	}
+
+	var projects []model.Project
+	_ = q.Order("status ASC, id DESC").Find(&projects).Error
+
+	type projectRow struct {
+		model.Project
+		MemberCount int64  `json:"member_count"`
+		ReqCount    int64  `json:"req_count"`
+		ActiveReqs  int64  `json:"active_reqs"`
+		CreatorName string `json:"creator_name"`
+	}
+	userNames := h.loadUserNames(p.User.TenantID)
+	items := make([]projectRow, 0, len(projects))
+	for _, proj := range projects {
+		var mc, rc, ac int64
+		h.db.Model(&model.ProjectMember{}).Where("project_id = ?", proj.ID).Count(&mc)
+		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status != ?", proj.ID, model.ReqStatusDeleted).Count(&rc)
+		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status IN ?", proj.ID, []int{
+			model.ReqStatusReviewPending, model.ReqStatusDevPending, model.ReqStatusInDev, model.ReqStatusPendingRelease, model.ReqStatusTesting,
+		}).Count(&ac)
+		items = append(items, projectRow{
+			Project:     proj,
+			MemberCount: mc,
+			ReqCount:    rc,
+			ActiveReqs:  ac,
+			CreatorName: userNames[proj.CreatedBy],
+		})
+	}
+	httpx.OK(c, gin.H{"items": items, "total": len(items)})
+}
+
+func (h *Handler) CreateProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	var req struct {
+		Name               string `json:"name"`
+		Code               string `json:"code"`
+		Description        string `json:"description"`
+		GitURL             string `json:"git_url"`
+		DefaultBranch      string `json:"default_branch"`
+		LocalWorkdir       string `json:"local_workdir"`
+		EnableReleaseStage *bool  `json:"enable_release_stage"`
+		SkipReview         bool   `json:"skip_review"`
+		AutoWorkflow       bool   `json:"auto_workflow"`
+		AutoStartDev       bool   `json:"auto_start_dev"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		httpx.BadRequest(c, "项目名称不能为空")
+		return
+	}
+	branch := strings.TrimSpace(req.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	enableRelease := true
+	if req.EnableReleaseStage != nil {
+		enableRelease = *req.EnableReleaseStage
+	}
+	proj := model.Project{
+		TenantID:           p.User.TenantID,
+		Name:               strings.TrimSpace(req.Name),
+		Code:               strings.TrimSpace(req.Code),
+		Description:        strings.TrimSpace(req.Description),
+		Status:             model.ProjectStatusActive,
+		GitURL:             strings.TrimSpace(req.GitURL),
+		DefaultBranch:      branch,
+		LocalWorkdir:       strings.TrimSpace(req.LocalWorkdir),
+		EnableReleaseStage: enableRelease,
+		SkipReview:         req.SkipReview,
+		AutoWorkflow:       req.AutoWorkflow,
+		AutoStartDev:       req.AutoStartDev,
+		CreatedBy:          p.User.ID,
+	}
+	if err := h.db.Create(&proj).Error; err != nil {
+		httpx.InternalError(c, "创建项目失败")
+		return
+	}
+	// Add creator as project owner
+	var ownerRole model.Role
+	var ownerRoleID uint64
+	if err := h.db.Where("tenant_id = ? AND code = ?", p.User.TenantID, "proj_owner").First(&ownerRole).Error; err == nil {
+		ownerRoleID = ownerRole.ID
+	}
+	_ = h.db.Create(&model.ProjectMember{
+		TenantID:      p.User.TenantID,
+		ProjectID:     proj.ID,
+		UserID:        p.User.ID,
+		ProjectRoleID: ownerRoleID,
+		JoinedAt:      time.Now(),
+	}).Error
+	// Default system func area
+	_ = h.db.Create(&model.ProjectFuncArea{
+		TenantID:  p.User.TenantID,
+		ProjectID: proj.ID,
+		Name:      "跨模块与基础",
+		Sort:      99,
+		IsSystem:  true,
+	}).Error
+
+	h.audit.Record(c, "项目管理", "创建项目", fmt.Sprintf("创建项目「%s」(#%d)", proj.Name, proj.ID), "")
+	httpx.OK(c, proj)
+}
+
+func (h *Handler) GetProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	perms, isMember, _ := h.authSvc.EffectiveProjectPerms(p, pid)
+	if !isMember && !p.IsSystemAdmin && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+		httpx.Forbidden(c, "您不是该项目成员")
+		return
+	}
+	permList := make([]string, 0, len(perms))
+	for k, v := range perms {
+		if v {
+			permList = append(permList, k)
+		}
+	}
+	httpx.OK(c, gin.H{"project": proj, "my_permissions": permList})
+}
+
+func (h *Handler) UpdateProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectEdit) && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+		httpx.Forbidden(c, "缺少编辑项目权限")
+		return
+	}
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	var req struct {
+		Name               *string `json:"name"`
+		Code               *string `json:"code"`
+		Description        *string `json:"description"`
+		GitURL             *string `json:"git_url"`
+		DefaultBranch      *string `json:"default_branch"`
+		LocalWorkdir       *string `json:"local_workdir"`
+		EnableReleaseStage *bool   `json:"enable_release_stage"`
+		SkipReview         *bool   `json:"skip_review"`
+		AutoWorkflow       *bool   `json:"auto_workflow"`
+		AutoStartDev       *bool   `json:"auto_start_dev"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数错误")
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		proj.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Code != nil {
+		proj.Code = strings.TrimSpace(*req.Code)
+	}
+	if req.Description != nil {
+		proj.Description = strings.TrimSpace(*req.Description)
+	}
+	if req.GitURL != nil {
+		proj.GitURL = strings.TrimSpace(*req.GitURL)
+	}
+	if req.DefaultBranch != nil && strings.TrimSpace(*req.DefaultBranch) != "" {
+		proj.DefaultBranch = strings.TrimSpace(*req.DefaultBranch)
+	}
+	if req.LocalWorkdir != nil {
+		proj.LocalWorkdir = strings.TrimSpace(*req.LocalWorkdir)
+	}
+	if req.EnableReleaseStage != nil {
+		proj.EnableReleaseStage = *req.EnableReleaseStage
+	}
+	if req.SkipReview != nil {
+		proj.SkipReview = *req.SkipReview
+	}
+	if req.AutoWorkflow != nil {
+		proj.AutoWorkflow = *req.AutoWorkflow
+	}
+	if req.AutoStartDev != nil {
+		proj.AutoStartDev = *req.AutoStartDev
+	}
+	if err := h.db.Save(&proj).Error; err != nil {
+		httpx.InternalError(c, "保存项目失败")
+		return
+	}
+	h.audit.Record(c, "项目管理", "编辑项目", fmt.Sprintf("更新项目「%s」(#%d)配置", proj.Name, proj.ID), "")
+	httpx.OK(c, proj)
+}
+
+func (h *Handler) ArchiveProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectArchive) {
+		httpx.Forbidden(c, "缺少归档项目权限")
+		return
+	}
+	now := time.Now()
+	res := h.db.Model(&model.Project{}).Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).
+		Updates(map[string]any{"status": model.ProjectStatusArchived, "archived_at": &now})
+	if res.RowsAffected == 0 {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	h.audit.Record(c, "项目管理", "归档项目", fmt.Sprintf("归档项目 #%d", pid), auth.SensitiveDelete)
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) UnarchiveProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectArchive) {
+		httpx.Forbidden(c, "缺少恢复归档权限")
+		return
+	}
+	_ = h.db.Model(&model.Project{}).Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).
+		Updates(map[string]any{"status": model.ProjectStatusActive, "archived_at": nil}).Error
+	h.audit.Record(c, "项目管理", "取消归档", fmt.Sprintf("恢复项目 #%d 为进行中", pid), "")
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) DeleteProject(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var reqCnt int64
+	h.db.Model(&model.Requirement{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Count(&reqCnt)
+	if reqCnt > 0 {
+		httpx.BadRequest(c, fmt.Sprintf("该项目下仍有 %d 条需求记录，不允许删除；如需停用请改为归档", reqCnt))
+		return
+	}
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectMember{}).Error
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFeatureCategory{}).Error
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFuncArea{}).Error
+	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).Delete(&model.Project{}).Error
+	h.audit.Record(c, "项目管理", "删除项目", fmt.Sprintf("删除项目 #%d", pid), auth.SensitiveDelete)
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+// ==================== Members & Project RBAC ====================
+
+func (h *Handler) ListMembers(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !p.IsSystemAdmin && !h.authSvc.HasProjectPerm(p, pid, auth.PermReqView) && !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectEdit) {
+		// Any member of the project can view members
+		_, isMember, _ := h.authSvc.EffectiveProjectPerms(p, pid)
+		if !isMember {
+			httpx.Forbidden(c, "无权查看该项目成员")
+			return
+		}
+	}
+	var members []model.ProjectMember
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Order("id ASC").Find(&members).Error
+	var users []model.User
+	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Find(&users).Error
+	userMap := map[uint64]model.User{}
+	for _, u := range users {
+		userMap[u.ID] = u
+	}
+	var roles []model.Role
+	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Find(&roles).Error
+	roleMap := map[uint64]string{}
+	for _, r := range roles {
+		roleMap[r.ID] = r.Name
+	}
+
+	type memberView struct {
+		ID              uint64    `json:"id"`
+		ProjectID       uint64    `json:"project_id"`
+		UserID          uint64    `json:"user_id"`
+		Username        string    `json:"username"`
+		Nickname        string    `json:"nickname"`
+		GlobalRoleName  string    `json:"global_role_name"`
+		ProjectRoleID   uint64    `json:"project_role_id"`
+		ProjectRoleName string    `json:"project_role_name"`
+		ExtraPerms      []string  `json:"extra_perms"`
+		JoinedAt        time.Time `json:"joined_at"`
+	}
+	res := make([]memberView, 0, len(members))
+	for _, m := range members {
+		u := userMap[m.UserID]
+		res = append(res, memberView{
+			ID:              m.ID,
+			ProjectID:       m.ProjectID,
+			UserID:          m.UserID,
+			Username:        u.Username,
+			Nickname:        u.Nickname,
+			GlobalRoleName:  roleMap[u.RoleID],
+			ProjectRoleID:   m.ProjectRoleID,
+			ProjectRoleName: roleMap[m.ProjectRoleID],
+			ExtraPerms:      auth.DecodeStringSlice(m.ExtraPermsJSON),
+			JoinedAt:        m.JoinedAt,
+		})
+	}
+	httpx.OK(c, res)
+}
+
+func (h *Handler) AssignableUsers(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectAssignMember) {
+		httpx.Forbidden(c, "缺少分配成员权限")
+		return
+	}
+	var existingIDs []uint64
+	h.db.Model(&model.ProjectMember{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Pluck("user_id", &existingIDs)
+	existing := map[uint64]bool{}
+	for _, id := range existingIDs {
+		existing[id] = true
+	}
+	var users []model.User
+	_ = h.db.Where("tenant_id = ? AND status = ?", p.User.TenantID, model.UserStatusActive).Order("id ASC").Find(&users).Error
+	type candidate struct {
+		ID       uint64 `json:"id"`
+		Username string `json:"username"`
+		Nickname string `json:"nickname"`
+	}
+	out := []candidate{}
+	for _, u := range users {
+		if !existing[u.ID] {
+			out = append(out, candidate{ID: u.ID, Username: u.Username, Nickname: u.Nickname})
+		}
+	}
+	httpx.OK(c, out)
+}
+
+func (h *Handler) AddMembers(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectAssignMember) {
+		httpx.Forbidden(c, "缺少分配成员权限")
+		return
+	}
+	var req struct {
+		UserIDs       []uint64 `json:"user_ids"`
+		ProjectRoleID uint64   `json:"project_role_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.UserIDs) == 0 {
+		httpx.BadRequest(c, "请至少选择一名成员")
+		return
+	}
+	if req.ProjectRoleID > 0 {
+		var r model.Role
+		if err := h.db.Where("tenant_id = ? AND id = ? AND scope = ?", p.User.TenantID, req.ProjectRoleID, model.RoleScopeProject).First(&r).Error; err != nil {
+			httpx.BadRequest(c, "所选角色不是有效的项目角色")
+			return
+		}
+	}
+	added := 0
+	for _, uid := range req.UserIDs {
+		var exists int64
+		h.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", pid, uid).Count(&exists)
+		if exists > 0 {
+			continue
+		}
+		if err := h.db.Create(&model.ProjectMember{
+			TenantID:      p.User.TenantID,
+			ProjectID:     pid,
+			UserID:        uid,
+			ProjectRoleID: req.ProjectRoleID,
+			JoinedAt:      time.Now(),
+		}).Error; err == nil {
+			added++
+		}
+	}
+	h.audit.Record(c, "项目管理", "添加成员", fmt.Sprintf("向项目 #%d 添加 %d 名成员", pid, added), "")
+	httpx.OK(c, gin.H{"added": added})
+}
+
+func (h *Handler) RemoveMember(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	uid, _ := strconv.ParseUint(c.Param("uid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectAssignMember) {
+		httpx.Forbidden(c, "缺少移除成员权限")
+		return
+	}
+	_ = h.db.Where("tenant_id = ? AND project_id = ? AND user_id = ?", p.User.TenantID, pid, uid).Delete(&model.ProjectMember{}).Error
+	h.audit.Record(c, "项目管理", "移除成员", fmt.Sprintf("将用户 #%d 移出项目 #%d", uid, pid), "")
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) SetMemberRole(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	uid, _ := strconv.ParseUint(c.Param("uid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectMemberRole) {
+		httpx.Forbidden(c, "缺少配置成员角色权限")
+		return
+	}
+	var req struct {
+		RoleID uint64 `json:"role_id"` // 0 => clear and inherit global
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数错误")
+		return
+	}
+	if req.RoleID > 0 {
+		var r model.Role
+		if err := h.db.Where("tenant_id = ? AND id = ? AND scope = ?", p.User.TenantID, req.RoleID, model.RoleScopeProject).First(&r).Error; err != nil {
+			httpx.BadRequest(c, "所选角色不是项目角色")
+			return
+		}
+	}
+	res := h.db.Model(&model.ProjectMember{}).
+		Where("tenant_id = ? AND project_id = ? AND user_id = ?", p.User.TenantID, pid, uid).
+		Update("project_role_id", req.RoleID)
+	if res.RowsAffected == 0 {
+		httpx.NotFound(c, "成员不存在")
+		return
+	}
+	h.audit.Record(c, "项目管理", "配置项目角色", fmt.Sprintf("项目 #%d 成员 #%d 项目角色设为 #%d", pid, uid, req.RoleID), auth.SensitiveRole)
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) SetMemberExtraPerms(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	uid, _ := strconv.ParseUint(c.Param("uid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectMemberRole) {
+		httpx.Forbidden(c, "缺少配置成员补充权限的权限")
+		return
+	}
+	var req struct {
+		Perms []string `json:"perms"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数错误")
+		return
+	}
+	projSet := auth.ProjectScopedPermissionSet()
+	myPerms, _, _ := h.authSvc.EffectiveProjectPerms(p, pid)
+	cleaned := make([]string, 0, len(req.Perms))
+	seen := map[string]bool{}
+	for _, k := range req.Perms {
+		if !projSet[k] {
+			httpx.BadRequest(c, fmt.Sprintf("权限 %s 不属于项目级补充权限范围", k))
+			return
+		}
+		if !p.IsSystemAdmin && !myPerms[k] {
+			httpx.Forbidden(c, fmt.Sprintf("无法授予您在本项目不具备的权限：%s", k))
+			return
+		}
+		if !seen[k] {
+			seen[k] = true
+			cleaned = append(cleaned, k)
+		}
+	}
+	res := h.db.Model(&model.ProjectMember{}).
+		Where("tenant_id = ? AND project_id = ? AND user_id = ?", p.User.TenantID, pid, uid).
+		Update("extra_perms_json", auth.EncodeStringSlice(cleaned))
+	if res.RowsAffected == 0 {
+		httpx.NotFound(c, "成员不存在")
+		return
+	}
+	h.audit.Record(c, "项目管理", "配置补充权限", fmt.Sprintf("更新项目 #%d 成员 #%d 补充权限（%d 项）", pid, uid, len(cleaned)), auth.SensitiveRole)
+	httpx.OK(c, gin.H{"perms": cleaned})
+}
+
+// ==================== Feature Categories & Func Areas ====================
+
+func (h *Handler) ListFeatureCategories(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var list []model.ProjectFeatureCategory
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Order("sort ASC, id ASC").Find(&list).Error
+	for i := range list {
+		list[i].ReviewerIDs = auth.DecodeUint64Slice(list[i].ReviewerIDsJSON)
+	}
+	httpx.OK(c, list)
+}
+
+func (h *Handler) CreateFeatureCategory(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFeatureCategory) {
+		httpx.Forbidden(c, "缺少配置功能分类权限")
+		return
+	}
+	var req struct {
+		Name        string   `json:"name"`
+		Sort        int      `json:"sort"`
+		ReviewerIDs []uint64 `json:"reviewer_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		httpx.BadRequest(c, "功能分类名称不能为空")
+		return
+	}
+	fc := model.ProjectFeatureCategory{
+		TenantID:        p.User.TenantID,
+		ProjectID:       pid,
+		Name:            strings.TrimSpace(req.Name),
+		Sort:            req.Sort,
+		ReviewerIDsJSON: auth.EncodeUint64Slice(req.ReviewerIDs),
+		ReviewerIDs:     req.ReviewerIDs,
+	}
+	if err := h.db.Create(&fc).Error; err != nil {
+		httpx.InternalError(c, "创建功能分类失败")
+		return
+	}
+	httpx.OK(c, fc)
+}
+
+func (h *Handler) UpdateFeatureCategory(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	cid, _ := strconv.ParseUint(c.Param("cid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFeatureCategory) {
+		httpx.Forbidden(c, "缺少配置功能分类权限")
+		return
+	}
+	var fc model.ProjectFeatureCategory
+	if err := h.db.Where("tenant_id = ? AND project_id = ? AND id = ?", p.User.TenantID, pid, cid).First(&fc).Error; err != nil {
+		httpx.NotFound(c, "功能分类不存在")
+		return
+	}
+	var req struct {
+		Name        string   `json:"name"`
+		Sort        *int     `json:"sort"`
+		ReviewerIDs []uint64 `json:"reviewer_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) != "" {
+		fc.Name = strings.TrimSpace(req.Name)
+	}
+	if req.Sort != nil {
+		fc.Sort = *req.Sort
+	}
+	if req.ReviewerIDs != nil {
+		fc.ReviewerIDsJSON = auth.EncodeUint64Slice(req.ReviewerIDs)
+		fc.ReviewerIDs = req.ReviewerIDs
+	}
+	_ = h.db.Save(&fc).Error
+	httpx.OK(c, fc)
+}
+
+func (h *Handler) DeleteFeatureCategory(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	cid, _ := strconv.ParseUint(c.Param("cid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFeatureCategory) {
+		httpx.Forbidden(c, "缺少配置功能分类权限")
+		return
+	}
+	_ = h.db.Where("tenant_id = ? AND project_id = ? AND id = ?", p.User.TenantID, pid, cid).Delete(&model.ProjectFeatureCategory{}).Error
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) ListFuncAreas(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var list []model.ProjectFuncArea
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Order("sort ASC, id ASC").Find(&list).Error
+	httpx.OK(c, list)
+}
+
+func (h *Handler) CreateFuncArea(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFuncArea) {
+		httpx.Forbidden(c, "缺少配置功能区权限")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+		Sort int    `json:"sort"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		httpx.BadRequest(c, "功能区名称不能为空")
+		return
+	}
+	fa := model.ProjectFuncArea{
+		TenantID:  p.User.TenantID,
+		ProjectID: pid,
+		Name:      strings.TrimSpace(req.Name),
+		Sort:      req.Sort,
+	}
+	if err := h.db.Create(&fa).Error; err != nil {
+		httpx.InternalError(c, "创建功能区失败")
+		return
+	}
+	httpx.OK(c, fa)
+}
+
+func (h *Handler) UpdateFuncArea(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	aid, _ := strconv.ParseUint(c.Param("aid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFuncArea) {
+		httpx.Forbidden(c, "缺少配置功能区权限")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+		Sort *int   `json:"sort"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数错误")
+		return
+	}
+	updates := map[string]any{}
+	if strings.TrimSpace(req.Name) != "" {
+		updates["name"] = strings.TrimSpace(req.Name)
+	}
+	if req.Sort != nil {
+		updates["sort"] = *req.Sort
+	}
+	_ = h.db.Model(&model.ProjectFuncArea{}).Where("tenant_id = ? AND project_id = ? AND id = ?", p.User.TenantID, pid, aid).Updates(updates).Error
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) DeleteFuncArea(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	aid, _ := strconv.ParseUint(c.Param("aid"), 10, 64)
+	if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectFuncArea) {
+		httpx.Forbidden(c, "缺少配置功能区权限")
+		return
+	}
+	var used int64
+	h.db.Model(&model.Requirement{}).Where("project_id = ? AND func_area_id = ? AND status != ?", pid, aid, model.ReqStatusDeleted).Count(&used)
+	if used > 0 {
+		httpx.BadRequest(c, fmt.Sprintf("该功能区正被 %d 条需求引用，请先调整需求功能区后再删除", used))
+		return
+	}
+	_ = h.db.Where("tenant_id = ? AND project_id = ? AND id = ?", p.User.TenantID, pid, aid).Delete(&model.ProjectFuncArea{}).Error
+	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) loadUserNames(tenantID uint64) map[uint64]string {
+	var users []model.User
+	_ = h.db.Select("id, nickname").Where("tenant_id = ?", tenantID).Find(&users).Error
+	m := make(map[uint64]string, len(users))
+	for _, u := range users {
+		m[u.ID] = u.Nickname
+	}
+	return m
+}

@@ -1,0 +1,695 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Banner,
+  Button,
+  Divider,
+  Input,
+  InputNumber,
+  Modal,
+  Progress,
+  Select,
+  SideSheet,
+  Space,
+  Spin,
+  TabPane,
+  Tabs,
+  Tag,
+  TextArea,
+  Timeline,
+  Toast,
+  Typography,
+  Upload,
+} from '@douyinfe/semi-ui';
+import { IconEyeOpened, IconDelete, IconDownload, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
+import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
+import { api, RequirementDetailResp, RequirementItem } from '../api/client';
+import {
+  ACTION_LABELS,
+  EXEC_MODE_META,
+  formatDateTime,
+  REQ_CATEGORY_META,
+  REQ_STATUS,
+  REQ_STATUS_META,
+} from '../constants/requirement';
+
+interface Props {
+  reqId: number | null;
+  onClose: () => void;
+  onChanged: () => void;
+  onSelectReq?: (id: number) => void;
+}
+
+export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onChanged, onSelectReq }) => {
+  const [detail, setDetail] = useState<RequirementDetailResp | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Action modal state
+  const [actionModal, setActionModal] = useState<{
+    type: 'reject' | 'review_reject' | 'review_back' | 'dev_back' | 'test_back' | 'done_back' | 'progress' | 'release' | 'test_confirm';
+    title: string;
+    requireNote: boolean;
+  } | null>(null);
+  const [actionNote, setActionNote] = useState('');
+  const [progressVal, setProgressVal] = useState<number>(100);
+  const [busy, setBusy] = useState(false);
+
+  // Modules / Supplements / Prereqs / Tags
+  const [supText, setSupText] = useState('');
+  const [modName, setModName] = useState('');
+  const [modPts, setModPts] = useState<number>(2);
+  const [modDays, setModDays] = useState<number>(1);
+  const [projectReqs, setProjectReqs] = useState<RequirementItem[]>([]);
+  const [prereqVal, setPrereqVal] = useState<number[]>([]);
+  const [tagInput, setTagInput] = useState('');
+  const [previewAtt, setPreviewAtt] = useState<{ file_name: string; file_key: string; mime_type: string } | null>(null);
+
+  const load = useCallback(async () => {
+    if (!reqId) return;
+    setLoading(true);
+    try {
+      const d = await api.requirementDetail(reqId);
+      setDetail(d);
+      setPrereqVal(d.prereqs.map((p) => p.id));
+      const list = await api.listRequirements({ project_id: d.requirement.project_id, page_size: 200 });
+      setProjectReqs(list.items.filter((i) => i.id !== reqId));
+    } catch {
+      setDetail(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [reqId]);
+
+  useEffect(() => {
+    if (reqId) load();
+    else setDetail(null);
+  }, [reqId, load]);
+
+  const runDirectAction = async (fn: () => Promise<unknown>, okMsg: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      Toast.success(okMsg);
+      await load();
+      onChanged();
+    } catch {
+      // handled
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmAction = async () => {
+    if (!detail || !actionModal) return;
+    const id = detail.requirement.id;
+    if (actionModal.requireNote && !actionNote.trim()) {
+      Toast.warning('请填写原因或说明');
+      return;
+    }
+    setBusy(true);
+    try {
+      switch (actionModal.type) {
+        case 'review_reject':
+          await api.reviewReject(id, actionNote.trim());
+          break;
+        case 'review_back':
+          await api.reviewBack(id, actionNote.trim());
+          break;
+        case 'reject':
+          await api.rejectDev(id, actionNote.trim());
+          break;
+        case 'dev_back':
+          await api.devBack(id, actionNote.trim());
+          break;
+        case 'progress':
+          await api.updateProgress(id, progressVal, actionNote.trim());
+          break;
+        case 'release':
+          await api.releaseReq(id, actionNote.trim());
+          break;
+        case 'test_confirm':
+          await api.testConfirm(id, actionNote.trim());
+          break;
+        case 'test_back':
+          await api.testBack(id, actionNote.trim());
+          break;
+        case 'done_back':
+          await api.doneBack(id, actionNote.trim());
+          break;
+      }
+      Toast.success('状态已更新');
+      setActionModal(null);
+      setActionNote('');
+      await load();
+      onChanged();
+    } catch {
+      // handled
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddSupplement = async () => {
+    if (!detail || !supText.trim()) return;
+    await runDirectAction(() => api.addSupplement(detail.requirement.id, supText.trim()), '已追加补充信息');
+    setSupText('');
+  };
+
+  const handleAddModule = async () => {
+    if (!detail || !modName.trim()) return;
+    await runDirectAction(
+      () =>
+        api.splitModules(detail.requirement.id, [
+          { name: modName.trim(), billing_points: modPts, estimated_days: modDays },
+        ]),
+      '已添加功能模块'
+    );
+    setModName('');
+  };
+
+  const handleSavePrereqs = async () => {
+    if (!detail) return;
+    await runDirectAction(() => api.setPrereqs(detail.requirement.id, prereqVal), '前置需求已更新');
+  };
+
+  const handleAddTag = async () => {
+    if (!detail || !tagInput.trim()) return;
+    const names = Array.from(new Set([...detail.requirement.tags.map((t) => t.name), tagInput.trim()]));
+    await runDirectAction(() => api.setReqTags(detail.requirement.id, names), '已添加个人标记');
+    setTagInput('');
+  };
+
+  const handleRemoveTag = async (name: string) => {
+    if (!detail) return;
+    const names = detail.requirement.tags.map((t) => t.name).filter((n) => n !== name);
+    await runDirectAction(() => api.setReqTags(detail.requirement.id, names), '已移除标记');
+  };
+
+  const req = detail?.requirement;
+  const stMeta = req ? REQ_STATUS_META[req.status] : undefined;
+  const catMeta = req ? REQ_CATEGORY_META[req.category] : undefined;
+
+  return (
+    <>
+      <SideSheet
+        title={
+          req ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>#{req.id} {req.title}</span>
+              {stMeta && <Tag color={stMeta.color}>{stMeta.name}</Tag>}
+              {catMeta && <Tag color={catMeta.color} type="light">{catMeta.name}</Tag>}
+              {req.back_count > 0 && <Tag color="red" type="solid">返工 {req.back_count} 次</Tag>}
+            </div>
+          ) : (
+            '需求详情'
+          )
+        }
+        visible={!!reqId}
+        onCancel={onClose}
+        width={780}
+        bodyStyle={{ paddingBottom: 40 }}
+      >
+        {loading && !detail ? (
+          <div style={{ textAlign: 'center', padding: 60 }}>
+            <Spin size="large" />
+          </div>
+        ) : !detail || !req ? (
+          <Typography.Text type="tertiary">未能加载需求详情</Typography.Text>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* Action Bar */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+              <Space wrap>
+                {req.status === REQ_STATUS.DRAFT && (
+                  <Button theme="solid" loading={busy} onClick={() => runDirectAction(() => api.submitDraft(req.id), '草稿已提交')}>
+                    提交需求
+                  </Button>
+                )}
+                {req.status === REQ_STATUS.REVIEW_PENDING && detail.can_review && (
+                  <>
+                    <Button theme="solid" type="primary" loading={busy} onClick={() => runDirectAction(() => api.reviewPass(req.id), '审核通过，已转开发待审')}>
+                      审核通过
+                    </Button>
+                    <Button type="danger" onClick={() => { setActionNote(''); setActionModal({ type: 'review_reject', title: '审核打回', requireNote: true }); }}>
+                      审核打回
+                    </Button>
+                  </>
+                )}
+                {(req.status === REQ_STATUS.REVIEW_PENDING || req.status === REQ_STATUS.DEV_PENDING) && (
+                  <Button onClick={() => runDirectAction(() => api.withdrawDraft(req.id), '已撤回为草稿')}>撤回草稿</Button>
+                )}
+                {req.status === REQ_STATUS.DEV_PENDING && (
+                  <>
+                    <Button theme="solid" type="primary" loading={busy} onClick={() => runDirectAction(() => api.startDev(req.id), '已进入开发')}>
+                      进入开发
+                    </Button>
+                    <Button onClick={() => { setActionNote(''); setActionModal({ type: 'review_back', title: '退回需求待审', requireNote: true }); }}>
+                      退回待审
+                    </Button>
+                    <Button type="danger" onClick={() => { setActionNote(''); setActionModal({ type: 'reject', title: '拒绝开发', requireNote: true }); }}>
+                      拒绝开发
+                    </Button>
+                  </>
+                )}
+                {req.status === REQ_STATUS.REJECTED && (
+                  <Button theme="solid" loading={busy} onClick={() => runDirectAction(() => api.resubmitReq(req.id), '已重新提交')}>
+                    重新提交
+                  </Button>
+                )}
+                {req.status === REQ_STATUS.IN_DEV && (
+                  <>
+                    {detail.modules.length === 0 && (
+                      <Button
+                        theme="solid"
+                        type="primary"
+                        onClick={() => {
+                          setProgressVal(Math.min(100, Math.max(req.progress, 50)));
+                          setActionNote('');
+                          setActionModal({ type: 'progress', title: '更新开发进度（100% 自动完结开发）', requireNote: false });
+                        }}
+                      >
+                        更新进度 ({req.progress}%)
+                      </Button>
+                    )}
+                    <Button type="warning" onClick={() => { setActionNote(''); setActionModal({ type: 'dev_back', title: '退回开发待审', requireNote: true }); }}>
+                      退回开发待审
+                    </Button>
+                  </>
+                )}
+                {req.status === REQ_STATUS.PENDING_RELEASE && (
+                  <>
+                    <Button theme="solid" type="primary" onClick={() => { setActionNote(''); setActionModal({ type: 'release', title: '发布上线（转待测试）', requireNote: false }); }}>
+                      发布上线
+                    </Button>
+                    <Button type="danger" onClick={() => { setActionNote(''); setActionModal({ type: 'test_back', title: '退回开发', requireNote: true }); }}>
+                      退回开发
+                    </Button>
+                  </>
+                )}
+                {req.status === REQ_STATUS.TESTING && detail.can_test_confirm && (
+                  <>
+                    <Button theme="solid" type="secondary" onClick={() => { setActionNote(''); setActionModal({ type: 'test_confirm', title: '测试确认通过', requireNote: false }); }}>
+                      测试确认通过
+                    </Button>
+                    <Button type="danger" onClick={() => { setActionNote(''); setActionModal({ type: 'test_back', title: '测试退回开发（计入返工）', requireNote: true }); }}>
+                      退回开发
+                    </Button>
+                  </>
+                )}
+                {req.status === REQ_STATUS.COMPLETED && detail.can_test_confirm && (
+                  <Button type="warning" onClick={() => { setActionNote(''); setActionModal({ type: 'done_back', title: '回退至待测试', requireNote: false }); }}>
+                    回退待测试
+                  </Button>
+                )}
+                {req.status === REQ_STATUS.DELETED ? (
+                  <Button theme="solid" loading={busy} onClick={() => runDirectAction(() => api.restoreRequirement(req.id), '已从回收站恢复')}>
+                    恢复需求
+                  </Button>
+                ) : (
+                  (req.status === REQ_STATUS.DRAFT || req.status === REQ_STATUS.REVIEW_PENDING || req.status === REQ_STATUS.DEV_PENDING || req.status === REQ_STATUS.REJECTED || req.status === REQ_STATUS.COMPLETED) && (
+                    <Button
+                      icon={<IconDelete />}
+                      type="danger"
+                      theme="borderless"
+                      onClick={() =>
+                        Modal.confirm({
+                          title: `确认将需求 #${req.id} 移入回收站？`,
+                          content: '删除后可在回收站恢复。',
+                          onOk: () => runDirectAction(() => api.deleteRequirement(req.id), '已移入回收站'),
+                        })
+                      }
+                    >
+                      删除
+                    </Button>
+                  )
+                )}
+              </Space>
+
+              <Button icon={<IconRefresh />} theme="borderless" onClick={load} />
+            </div>
+
+            {req.ai_locked && (
+              <Banner
+                type="info"
+                description="本需求处于 AI 开发锁定状态，需求正文暂不可直接修改；可通过下方「补充信息」实时追加变更。"
+              />
+            )}
+
+            {/* Metadata grid */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: 10,
+                background: 'var(--app-subtle-bg)',
+                padding: 12,
+                borderRadius: 8,
+                fontSize: 13,
+              }}
+            >
+              <div>项目：<b>{req.project_name}</b></div>
+              <div>执行方式：<b>{EXEC_MODE_META[req.exec_mode]?.name || '自动'}</b></div>
+              <div>点数 / 工期：<b>{req.billing_points} 点 / {req.estimated_days} 天</b></div>
+              <div>发起人：{req.creator_name || '-'}</div>
+              <div>开发人：{req.developer_name || '-'}</div>
+              <div>功能区：{req.func_area_name || '待判定'}</div>
+              <div>首次开工：{formatDateTime(req.dev_started_at)}</div>
+              <div>开发完成：{formatDateTime(req.dev_done_at)}</div>
+              <div>验收时间：{formatDateTime(req.tested_at)}</div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
+                <span>整体开发进度</span>
+                <span><b>{req.progress}%</b></span>
+              </div>
+              <Progress percent={req.progress} showInfo={false} />
+            </div>
+
+            {/* Personal Tags */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Typography.Text type="tertiary" size="small">我的标记：</Typography.Text>
+              {req.tags.map((t) => (
+                <Tag key={t.id} color="blue" closable onClose={() => handleRemoveTag(t.name)}>
+                  {t.name}
+                </Tag>
+              ))}
+              <Input
+                size="small"
+                style={{ width: 130 }}
+                placeholder="+ 新建/添加标记"
+                value={tagInput}
+                onChange={setTagInput}
+                onEnterPress={handleAddTag}
+              />
+            </div>
+
+            <Tabs type="line">
+              <TabPane tab="需求正文与补充" itemKey="content">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
+                  {detail.supplements.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Typography.Text strong>补充信息（与正文冲突时以补充为准）</Typography.Text>
+                      {detail.supplements.map((s) => (
+                        <div
+                          key={s.id}
+                          style={{
+                            padding: 10,
+                            borderLeft: '3px solid #f59e0b',
+                            background: 'var(--app-subtle-bg)',
+                            borderRadius: 6,
+                          }}
+                        >
+                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginBottom: 4 }}>
+                            {s.created_by_name} · {formatDateTime(s.created_at)}
+                          </div>
+                          <div style={{ whiteSpace: 'pre-wrap' }}>{s.content_md}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div>
+                    <Typography.Text strong>需求正文</Typography.Text>
+                    <div
+                      style={{
+                        marginTop: 6,
+                        padding: 12,
+                        background: 'var(--app-subtle-bg)',
+                        borderRadius: 8,
+                        whiteSpace: 'pre-wrap',
+                        lineHeight: 1.65,
+                        minHeight: 80,
+                      }}
+                    >
+                      {req.body_md || '（无正文内容）'}
+                    </div>
+                  </div>
+
+                  <Divider margin="8px" />
+                  <div>
+                    <Typography.Text strong>追加补充信息</Typography.Text>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <TextArea
+                        rows={2}
+                        placeholder="新增变更或澄清说明..."
+                        value={supText}
+                        onChange={setSupText}
+                        style={{ flex: 1 }}
+                      />
+                      <Button theme="solid" onClick={handleAddSupplement} disabled={!supText.trim()}>
+                        提交补充
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </TabPane>
+
+              <TabPane tab={`功能模块 (${detail.modules.length})`} itemKey="modules">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12 }}>
+                  {detail.modules.map((m) => (
+                    <div
+                      key={m.id}
+                      style={{
+                        border: '1px solid var(--app-border)',
+                        borderRadius: 8,
+                        padding: 12,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <b>{m.name}</b>
+                          <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
+                            {m.billing_points} 点 · {m.estimated_days} 天
+                          </Typography.Text>
+                        </div>
+                        <Space>
+                          {req.status === REQ_STATUS.IN_DEV && (
+                            <Button
+                              size="small"
+                              theme="light"
+                              onClick={() =>
+                                runDirectAction(
+                                  () => api.updateModuleProgress(m.id, m.progress >= 100 ? 50 : 100),
+                                  `模块「${m.name}」进度已更新`
+                                )
+                              }
+                            >
+                              {m.progress >= 100 ? '设为 50%' : '标记 100%'}
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            type="danger"
+                            theme="borderless"
+                            icon={<IconDelete />}
+                            onClick={() => runDirectAction(() => api.deleteModule(m.id), '已删除模块')}
+                          />
+                        </Space>
+                      </div>
+                      <Progress percent={m.progress} showInfo />
+                    </div>
+                  ))}
+
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+                    <Input placeholder="新增模块名称" value={modName} onChange={setModName} style={{ flex: 1 }} />
+                    <InputNumber prefix="点数" min={0} step={0.5} value={modPts} onChange={(v) => setModPts(Number(v || 0))} style={{ width: 110 }} />
+                    <InputNumber prefix="天" min={0} step={0.5} value={modDays} onChange={(v) => setModDays(Number(v || 0))} style={{ width: 100 }} />
+                    <Button icon={<IconPlus />} theme="solid" onClick={handleAddModule} disabled={!modName.trim()}>
+                      拆分添加
+                    </Button>
+                  </div>
+                </div>
+              </TabPane>
+
+              <TabPane tab={`前置依赖 (${detail.prereqs.length}/${detail.downstream_reqs.length})`} itemKey="prereqs">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
+                  <div>
+                    <Typography.Text strong>本需求的前置需求（最多 10 条，自动检测循环依赖）</Typography.Text>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <Select
+                        multiple
+                        filter
+                        style={{ flex: 1 }}
+                        placeholder="选择同项目的前置需求"
+                        value={prereqVal}
+                        onChange={(v) => setPrereqVal(v as number[])}
+                        optionList={projectReqs.map((r) => ({
+                          value: r.id,
+                          label: `#${r.id} [${REQ_STATUS_META[r.status]?.name}] ${r.title}`,
+                        }))}
+                      />
+                      <Button theme="solid" onClick={handleSavePrereqs}>
+                        保存前置
+                      </Button>
+                    </div>
+                  </div>
+
+                  {detail.prereqs.length > 0 && (
+                    <div>
+                      <Typography.Text type="tertiary" size="small">上游前置：</Typography.Text>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                        {detail.prereqs.map((p) => (
+                          <Tag key={p.id} color="amber" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(p.id)}>
+                            #{p.id} {p.title} ({REQ_STATUS_META[p.status]?.name})
+                          </Tag>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {detail.downstream_reqs.length > 0 && (
+                    <div>
+                      <Typography.Text type="tertiary" size="small">等待本需求的下游需求：</Typography.Text>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                        {detail.downstream_reqs.map((d) => (
+                          <Tag key={d.id} color="green" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(d.id)}>
+                            #{d.id} {d.title} ({REQ_STATUS_META[d.status]?.name})
+                          </Tag>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </TabPane>
+
+              <TabPane tab={`附件 (${detail.attachments.length})`} itemKey="attachments">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12 }}>
+                  <Upload
+                    action=""
+                    customRequest={async ({ fileInstance, onSuccess, onError }) => {
+                      try {
+                        await api.uploadAttachment(fileInstance, req.id);
+                        Toast.success('附件上传成功');
+                        onSuccess({});
+                        load();
+                      } catch (e) {
+                        onError({ status: 400 });
+                      }
+                    }}
+                    showUploadList={false}
+                  >
+                    <Button icon={<IconUpload />} theme="light">
+                      上传需求附件
+                    </Button>
+                  </Upload>
+
+                  {detail.attachments.map((a) => (
+                    <div
+                      key={a.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 12px',
+                        border: '1px solid var(--app-border)',
+                        borderRadius: 6,
+                      }}
+                    >
+                      <div>
+                        <b>{a.file_name}</b>
+                        <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
+                          {(a.size_bytes / 1024).toFixed(1)} KB · {a.kind}
+                        </Typography.Text>
+                      </div>
+                      <Space>
+                        <Button
+                          size="small"
+                          icon={<IconEyeOpened />}
+                          onClick={() => setPreviewAtt(a)}
+                        >
+                          预览
+                        </Button>
+                        <Button
+                          size="small"
+                          icon={<IconDownload />}
+                          onClick={() => window.open(`/api/v1/files/${a.file_key}?download=1`, '_blank')}
+                        >
+                          下载
+                        </Button>
+                      </Space>
+                    </div>
+                  ))}
+                </div>
+              </TabPane>
+
+              <TabPane tab="AI 工作流与接管" itemKey="workflow">
+                <RequirementWorkflowPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
+              </TabPane>
+
+              <TabPane tab="复杂功能并行" itemKey="complex">
+                <RequirementComplexPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
+              </TabPane>
+
+              <TabPane tab={`动态时间线 (${detail.history.length})`} itemKey="history">
+                <div style={{ paddingTop: 14 }}>
+                  <Timeline>
+                    {detail.history.map((h) => (
+                      <Timeline.Item key={h.id} time={formatDateTime(h.created_at)}>
+                        <b>{h.created_by_name}</b> · {ACTION_LABELS[h.action] || h.action}
+                        {h.from_status !== h.to_status && h.to_status > 0 && (
+                          <Tag size="small" style={{ marginLeft: 8 }} color={REQ_STATUS_META[h.to_status]?.color}>
+                            {REQ_STATUS_META[h.to_status]?.name}
+                          </Tag>
+                        )}
+                        {h.note && <div style={{ marginTop: 4, color: 'var(--semi-color-text-1)' }}>{h.note}</div>}
+                      </Timeline.Item>
+                    ))}
+                  </Timeline>
+                </div>
+              </TabPane>
+            </Tabs>
+          </div>
+        )}
+      </SideSheet>
+
+      <Modal
+        title={actionModal?.title}
+        visible={!!actionModal}
+        onCancel={() => setActionModal(null)}
+        onOk={handleConfirmAction}
+        confirmLoading={busy}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {actionModal?.type === 'progress' && (
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>当前进度（0~100%，100% 自动完结开发）</div>
+              <InputNumber min={0} max={100} value={progressVal} onChange={(v) => setProgressVal(Number(v || 0))} style={{ width: '100%' }} />
+            </div>
+          )}
+          <TextArea
+            rows={4}
+            placeholder={actionModal?.requireNote ? '请填写原因（必填）' : '填写说明（选填）'}
+            value={actionNote}
+            onChange={setActionNote}
+          />
+        </div>
+      </Modal>
+      <Modal
+        title={previewAtt ? `附件预览：${previewAtt.file_name}` : ''}
+        visible={!!previewAtt}
+        onCancel={() => setPreviewAtt(null)}
+        footer={null}
+        width={760}
+      >
+        {previewAtt && (
+          previewAtt.mime_type?.startsWith('image/') ? (
+            <img
+              src={`/api/v1/files/${previewAtt.file_key}`}
+              alt={previewAtt.file_name}
+              style={{ maxWidth: '100%', maxHeight: '70vh', display: 'block', margin: '0 auto', borderRadius: 6 }}
+            />
+          ) : (
+            <iframe
+              title={previewAtt.file_name}
+              src={`/api/v1/files/${previewAtt.file_key}`}
+              style={{ width: '100%', height: '65vh', border: '1px solid var(--semi-color-border)', borderRadius: 6 }}
+            />
+          )
+        )}
+      </Modal>
+    </>
+  );
+};
