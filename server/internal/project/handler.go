@@ -20,6 +20,7 @@ type Handler struct {
 	OnDeployTestEnv   func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
+	OnProjectCreated  func(tenantID, projectID uint64, userName string)
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -109,26 +110,66 @@ func (h *Handler) ListProjects(c *gin.Context) {
 
 	type projectRow struct {
 		model.Project
-		MemberCount int64  `json:"member_count"`
-		ReqCount    int64  `json:"req_count"`
-		ActiveReqs  int64  `json:"active_reqs"`
-		CreatorName string `json:"creator_name"`
+		MemberCount        int64  `json:"member_count"`
+		ReqCount           int64  `json:"req_count"`
+		ActiveReqs         int64  `json:"active_reqs"`
+		DocCount           int64  `json:"doc_count"`
+		EpicCount          int64  `json:"epic_count"`
+		ActiveEpicTitle    string `json:"active_epic_title"`
+		ActiveEpicVersion  string `json:"active_epic_version"`
+		ActiveEpicProgress int    `json:"active_epic_progress"`
+		CreatorName        string `json:"creator_name"`
 	}
 	userNames := h.loadUserNames(p.User.TenantID)
 	items := make([]projectRow, 0, len(projects))
 	for _, proj := range projects {
-		var mc, rc, ac int64
+		var mc, rc, ac, dc, ec int64
 		h.db.Model(&model.ProjectMember{}).Where("project_id = ?", proj.ID).Count(&mc)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status != ?", proj.ID, model.ReqStatusDeleted).Count(&rc)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status IN ?", proj.ID, []int{
 			model.ReqStatusReviewPending, model.ReqStatusDevPending, model.ReqStatusInDev, model.ReqStatusPendingRelease, model.ReqStatusTesting,
 		}).Count(&ac)
+		h.db.Model(&model.ProjectDoc{}).Where("project_id = ?", proj.ID).Count(&dc)
+		h.db.Model(&model.ProjectEpic{}).Where("project_id = ? AND status != ?", proj.ID, "archived").Count(&ec)
+
+		var mainEpic model.ProjectEpic
+		epicTitle, epicVer := "", ""
+		epicProg := 0
+		if h.db.Where("project_id = ? AND status IN ?", proj.ID, []string{"in_progress", "planning"}).Order("CASE WHEN status='in_progress' THEN 0 ELSE 1 END, sort ASC, id ASC").First(&mainEpic).Error == nil {
+			epicTitle = mainEpic.Title
+			epicVer = mainEpic.VersionTag
+			var eReqs []model.Requirement
+			_ = h.db.Select("status, progress").Where("project_id = ? AND epic_id = ? AND status != ?", proj.ID, mainEpic.ID, model.ReqStatusDeleted).Find(&eReqs).Error
+			if len(eReqs) > 0 {
+				sum := 0
+				for _, er := range eReqs {
+					if er.Status == model.ReqStatusCompleted {
+						sum += 100
+					} else if er.Status == model.ReqStatusTesting || er.Status == model.ReqStatusPendingRelease {
+						if er.Progress < 90 {
+							sum += 90
+						} else {
+							sum += er.Progress
+						}
+					} else {
+						sum += er.Progress
+					}
+				}
+				epicProg = sum / len(eReqs)
+			}
+		}
+
 		items = append(items, projectRow{
-			Project:     proj,
-			MemberCount: mc,
-			ReqCount:    rc,
-			ActiveReqs:  ac,
-			CreatorName: userNames[proj.CreatedBy],
+			Project:            proj,
+			MemberCount:        mc,
+			ReqCount:           rc,
+			ActiveReqs:         ac,
+			DocCount:           dc,
+			EpicCount:          ec,
+			ActiveEpicTitle:    epicTitle,
+			ActiveEpicVersion:  epicVer,
+			ActiveEpicProgress: epicProg,
+			CreatorName:        userNames[proj.CreatedBy],
 		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": len(items)})
@@ -240,6 +281,9 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		IsSystem:  true,
 	}).Error
 
+	if h.OnProjectCreated != nil {
+		h.OnProjectCreated(p.User.TenantID, proj.ID, p.User.Nickname)
+	}
 	h.audit.Record(c, "项目管理", "创建项目", fmt.Sprintf("创建项目「%s」(#%d)", proj.Name, proj.ID), "")
 	httpx.OK(c, proj)
 }

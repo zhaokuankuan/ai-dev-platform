@@ -612,6 +612,90 @@ func (s *Server) registerAllTools() {
 		},
 	})
 	s.register(ToolDef{
+		Name: "get_project_prd", Category: "全景规划", WriteOp: false, Description: "读取项目全景需求文档（PRD / 业务蓝图 / 架构文档）各章节内容",
+		InputSchema: objSchema(map[string]any{
+			"project_id": intProp("项目 ID"),
+			"doc_type":   strProp("章节类型 overview|business_flow|modules|architecture|roadmap（可选）"),
+		}, "project_id"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			q := s.db.Where("tenant_id = ? AND project_id = ?", key.TenantID, pid)
+			if dt := strings.TrimSpace(argStr(args, "doc_type")); dt != "" {
+				q = q.Where("doc_type = ?", dt)
+			}
+			var docs []model.ProjectDoc
+			_ = q.Order("sort ASC, id ASC").Find(&docs).Error
+			return map[string]any{"items": docs}, nil
+		},
+	})
+	s.register(ToolDef{
+		Name: "list_project_epics", Category: "全景规划", WriteOp: false, Description: "查询项目史诗/版本里程碑（Epic）列表与旗下需求状态",
+		InputSchema: objSchema(map[string]any{"project_id": intProp("项目 ID")}, "project_id"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			var epics []model.ProjectEpic
+			_ = s.db.Where("tenant_id = ? AND project_id = ?", key.TenantID, pid).Order("sort ASC, id ASC").Find(&epics).Error
+			return map[string]any{"items": epics}, nil
+		},
+	})
+	s.register(ToolDef{
+		Name: "update_project_doc", Category: "全景规划", WriteOp: true, Description: "更新或新增项目全景需求文档章节（自动保存修订历史快照）",
+		InputSchema: objSchema(map[string]any{
+			"project_id":  intProp("项目 ID"),
+			"doc_id":      intProp("文档 ID（传 0 表示按 doc_type 查找或新建）"),
+			"doc_type":    strProp("overview|business_flow|modules|architecture|roadmap|prd"),
+			"title":       strProp("章节标题"),
+			"content_md":  strProp("Markdown 正文"),
+			"change_note": strProp("本次修订说明"),
+		}, "project_id", "content_md"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			docID := argUint(args, "doc_id")
+			dt := strings.TrimSpace(argStr(args, "doc_type"))
+			title := strings.TrimSpace(argStr(args, "title"))
+			content := argStr(args, "content_md")
+			note := strings.TrimSpace(argStr(args, "change_note"))
+			if note == "" {
+				note = "MCP 自动更新全景文档"
+			}
+			var doc model.ProjectDoc
+			found := false
+			if docID > 0 && s.db.Where("tenant_id = ? AND id = ?", key.TenantID, docID).First(&doc).Error == nil {
+				found = true
+			} else if dt != "" && s.db.Where("tenant_id = ? AND project_id = ? AND doc_type = ?", key.TenantID, pid, dt).First(&doc).Error == nil {
+				found = true
+			}
+			if found {
+				if title != "" {
+					doc.Title = title
+				}
+				doc.ContentMD = content
+				doc.Version++
+				doc.UpdatedByName = "MCP:" + key.Name
+				_ = s.db.Save(&doc).Error
+			} else {
+				if dt == "" {
+					dt = "prd"
+				}
+				if title == "" {
+					title = "项目全景文档"
+				}
+				doc = model.ProjectDoc{
+					TenantID: key.TenantID, ProjectID: pid, Title: title, DocType: dt,
+					ContentMD: content, Version: 1, PinnedToAI: true, Sort: 30, UpdatedByName: "MCP:" + key.Name,
+				}
+				if err := s.db.Create(&doc).Error; err != nil {
+					return nil, err
+				}
+			}
+			_ = s.db.Create(&model.ProjectDocRevision{
+				TenantID: key.TenantID, DocID: doc.ID, Version: doc.Version, Title: doc.Title,
+				ContentMD: doc.ContentMD, ChangeNote: note, ChangedByName: "MCP:" + key.Name,
+			}).Error
+			return doc, nil
+		},
+	})
+	s.register(ToolDef{
 		Name: "submit_requirement_review", Category: "需求管理", WriteOp: true, Description: "审核需求（通过进入开发待审，或打回）",
 		InputSchema: objSchema(map[string]any{
 			"requirement_id": intProp("需求 ID"), "approve": boolProp("true 通过 / false 打回"), "note": strProp("审核意见"),

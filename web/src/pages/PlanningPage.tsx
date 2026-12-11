@@ -1,0 +1,1065 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Banner,
+  Button,
+  Card,
+  Checkbox,
+  Empty,
+  Input,
+  InputNumber,
+  Modal,
+  Progress,
+  Select,
+  SideSheet,
+  Space,
+  Switch,
+  TabPane,
+  Tabs,
+  Tag,
+  TextArea,
+  Timeline,
+  Toast,
+  Typography,
+} from '@douyinfe/semi-ui';
+import {
+  IconApps,
+  IconBolt,
+  IconDelete,
+  IconEdit,
+  IconHistory,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSave,
+  IconTickCircle,
+} from '@douyinfe/semi-icons';
+import {
+  api,
+  DecomposedReqItem,
+  DecomposeResult,
+  ProjectDoc,
+  ProjectDocRevision,
+  ProjectEpic,
+  ProjectItem,
+} from '../api/client';
+import { formatDateTime, REQ_STATUS_META } from '../constants/requirement';
+import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
+import { useUIStore } from '../stores/uiStore';
+
+const DOC_TYPE_LABELS: Record<string, string> = {
+  overview: '产品愿景与角色',
+  business_flow: '核心业务流程',
+  modules: '功能模块蓝图',
+  architecture: '数据与接口约定',
+  roadmap: '路线图与非功能',
+  prd: '自定义 PRD',
+};
+
+const EPIC_STATUS_META: Record<string, { label: string; color: 'blue' | 'cyan' | 'green' | 'grey' }> = {
+  planning: { label: '规划中', color: 'blue' },
+  in_progress: { label: '进行中', color: 'cyan' },
+  completed: { label: '已完成', color: 'green' },
+  archived: { label: '已归档', color: 'grey' },
+};
+
+export const PlanningPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { selectedProjectId, setSelectedProjectId } = useUIStore();
+
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [projectId, setProjectId] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState('prd');
+  const [loading, setLoading] = useState(false);
+
+  // Docs state
+  const [docs, setDocs] = useState<ProjectDoc[]>([]);
+  const [activeDocId, setActiveDocId] = useState<number>(0);
+  const [editTitle, setEditTitle] = useState('');
+  const [editType, setEditType] = useState('prd');
+  const [editContent, setEditContent] = useState('');
+  const [editPinned, setEditPinned] = useState(true);
+  const [changeNote, setChangeNote] = useState('');
+  const [previewMode, setPreviewMode] = useState(false);
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [bootstrapping, setBootstrapping] = useState(false);
+
+  // Revisions drawer
+  const [revOpen, setRevOpen] = useState(false);
+  const [revisions, setRevisions] = useState<ProjectDocRevision[]>([]);
+
+  // New Doc modal
+  const [newDocOpen, setNewDocOpen] = useState(false);
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [newDocType, setNewDocType] = useState('prd');
+
+  // Epics state
+  const [epics, setEpics] = useState<ProjectEpic[]>([]);
+  const [unassigned, setUnassigned] = useState<NonNullable<ProjectEpic['requirements']>>([]);
+  const [detailReqId, setDetailReqId] = useState<number | null>(null);
+  const [runningQA, setRunningQA] = useState(false);
+
+  // Epic create/edit modal
+  const [epicModalOpen, setEpicModalOpen] = useState(false);
+  const [editingEpic, setEditingEpic] = useState<ProjectEpic | null>(null);
+  const [epTitle, setEpTitle] = useState('');
+  const [epVersion, setEpVersion] = useState('V1.0');
+  const [epGoal, setEpGoal] = useState('');
+  const [epStatus, setEpStatus] = useState('planning');
+  const [epPriority, setEpPriority] = useState('P1');
+  const [epTargetDate, setEpTargetDate] = useState('');
+
+  // AI Decompose modal
+  const [decOpen, setDecOpen] = useState(false);
+  const [decDocId, setDecDocId] = useState<number>(0);
+  const [decEpicId, setDecEpicId] = useState<number>(0);
+  const [decPrompt, setDecPrompt] = useState('');
+  const [decLoading, setDecLoading] = useState(false);
+  const [decResult, setDecResult] = useState<DecomposeResult | null>(null);
+  const [decSelectedIdx, setDecSelectedIdx] = useState<number[]>([]);
+  const [decItems, setDecItems] = useState<DecomposedReqItem[]>([]);
+  const [decCreateEpic, setDecCreateEpic] = useState(false);
+  const [decEpicTitle, setDecEpicTitle] = useState('');
+  const [decEpicVer, setDecEpicVer] = useState('');
+  const [decEpicGoal, setDecEpicGoal] = useState('');
+  const [decSubmitNow, setDecSubmitNow] = useState(true);
+  const [decCommitting, setDecCommitting] = useState(false);
+
+  // Sync from Req modal
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncReqId, setSyncReqId] = useState<number>(0);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    const qPid = Number(searchParams.get('project_id') || 0);
+    api.myProjects().then((ps) => {
+      setProjects(ps);
+      if (ps.length > 0) {
+        const init =
+          (qPid && ps.some((p) => p.id === qPid) && qPid) ||
+          (selectedProjectId && ps.some((p) => p.id === selectedProjectId) && selectedProjectId) ||
+          ps[0].id;
+        setProjectId(init);
+        setSelectedProjectId(init);
+      }
+    });
+  }, [searchParams, selectedProjectId, setSelectedProjectId]);
+
+  const selectDoc = useCallback((d: ProjectDoc | null) => {
+    if (!d) {
+      setActiveDocId(0);
+      setEditTitle('');
+      setEditType('prd');
+      setEditContent('');
+      setEditPinned(true);
+      return;
+    }
+    setActiveDocId(d.id);
+    setEditTitle(d.title);
+    setEditType(d.doc_type);
+    setEditContent(d.content_md);
+    setEditPinned(d.pinned_to_ai);
+    setChangeNote('');
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    if (!projectId) return;
+    setLoading(true);
+    try {
+      const [dRes, eRes] = await Promise.all([api.planListDocs(projectId), api.planListEpics(projectId)]);
+      const dList = dRes.items || [];
+      setDocs(dList);
+      setEpics(eRes.items || []);
+      setUnassigned(eRes.unassigned_requirements || []);
+      const cur = dList.find((x) => x.id === activeDocId) || dList[0] || null;
+      selectDoc(cur);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, activeDocId, selectDoc]);
+
+  useEffect(() => {
+    loadAll();
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeDoc = docs.find((d) => d.id === activeDocId) || null;
+  const allProjectReqs = [
+    ...epics.flatMap((e) => e.requirements || []),
+    ...unassigned,
+  ];
+
+  const handleSaveDoc = async () => {
+    if (!activeDoc) return;
+    setSavingDoc(true);
+    try {
+      const updated = await api.planUpdateDoc(projectId, activeDoc.id, {
+        title: editTitle.trim() || activeDoc.title,
+        doc_type: editType,
+        content_md: editContent,
+        pinned_to_ai: editPinned,
+        change_note: changeNote.trim() || '更新全景文档',
+      });
+      Toast.success(`已保存「${updated.title}」(v${updated.version})`);
+      setChangeNote('');
+      await loadAll();
+    } finally {
+      setSavingDoc(false);
+    }
+  };
+
+  const handleInitTemplate = async () => {
+    setLoading(true);
+    try {
+      await api.planInitTemplate(projectId);
+      Toast.success('已初始化 5 章节标准全景 PRD 与初始史诗');
+      await loadAll();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAIBootstrap = async () => {
+    setBootstrapping(true);
+    try {
+      const res = await api.planAIBootstrapPRD(projectId);
+      Toast.success(`AI 已基于项目现状反推生成 ${res.items.length} 章节全景 PRD！`);
+      await loadAll();
+    } finally {
+      setBootstrapping(false);
+    }
+  };
+
+  const openRevisions = async () => {
+    if (!activeDoc) return;
+    const res = await api.planListDocRevisions(projectId, activeDoc.id);
+    setRevisions(res.items || []);
+    setRevOpen(true);
+  };
+
+  const openCreateEpic = () => {
+    setEditingEpic(null);
+    setEpTitle('');
+    setEpVersion(`V1.${epics.length}`);
+    setEpGoal('');
+    setEpStatus('planning');
+    setEpPriority('P1');
+    setEpTargetDate('');
+    setEpicModalOpen(true);
+  };
+
+  const openEditEpic = (ep: ProjectEpic) => {
+    setEditingEpic(ep);
+    setEpTitle(ep.title);
+    setEpVersion(ep.version_tag || '');
+    setEpGoal(ep.goal_md || '');
+    setEpStatus(ep.status || 'planning');
+    setEpPriority(ep.priority || 'P1');
+    setEpTargetDate(ep.target_date || '');
+    setEpicModalOpen(true);
+  };
+
+  const handleSaveEpic = async () => {
+    if (!epTitle.trim()) {
+      Toast.warning('请填写史诗/里程碑名称');
+      return;
+    }
+    const payload = {
+      title: epTitle.trim(),
+      version_tag: epVersion.trim(),
+      goal_md: epGoal.trim(),
+      status: epStatus,
+      priority: epPriority,
+      target_date: epTargetDate.trim(),
+    };
+    if (editingEpic) {
+      await api.planUpdateEpic(projectId, editingEpic.id, payload);
+      Toast.success('史诗规划已更新');
+    } else {
+      await api.planCreateEpic(projectId, payload);
+      Toast.success('史诗规划已创建');
+    }
+    setEpicModalOpen(false);
+    loadAll();
+  };
+
+  const openDecomposeModal = (opts?: { docId?: number; epicId?: number }) => {
+    setDecDocId(opts?.docId || 0);
+    setDecEpicId(opts?.epicId || 0);
+    setDecPrompt('');
+    setDecResult(null);
+    setDecItems([]);
+    setDecSelectedIdx([]);
+    setDecCreateEpic(!opts?.epicId);
+    setDecSubmitNow(true);
+    setDecOpen(true);
+  };
+
+  const runAIDecompose = async () => {
+    setDecLoading(true);
+    try {
+      const res = await api.planAIDecompose(projectId, {
+        doc_id: decDocId || undefined,
+        epic_id: decEpicId || undefined,
+        extra_prompt: decPrompt.trim() || undefined,
+      });
+      setDecResult(res);
+      setDecItems(res.requirements || []);
+      setDecSelectedIdx((res.requirements || []).map((r) => r.index));
+      if (!decEpicId && res.suggested_epic) {
+        setDecCreateEpic(true);
+        setDecEpicTitle(res.suggested_epic.title || '');
+        setDecEpicVer(res.suggested_epic.version_tag || 'V1.2');
+        setDecEpicGoal(res.suggested_epic.goal_md || '');
+      }
+      Toast.success(`AI 已拆解出 ${res.requirements.length} 条带前置依赖的原子需求，请审核确认`);
+    } finally {
+      setDecLoading(false);
+    }
+  };
+
+  const commitDecomposed = async () => {
+    const chosen = decItems.filter((it) => decSelectedIdx.includes(it.index));
+    if (chosen.length === 0) {
+      Toast.warning('请至少勾选一条子需求');
+      return;
+    }
+    setDecCommitting(true);
+    try {
+      const res = await api.planBatchCommit(projectId, {
+        epic_id: decCreateEpic ? 0 : decEpicId,
+        create_epic: decCreateEpic,
+        epic_title: decEpicTitle.trim(),
+        epic_version_tag: decEpicVer.trim(),
+        epic_goal_md: decEpicGoal.trim(),
+        doc_id: decDocId,
+        submit_immediately: decSubmitNow,
+        items: chosen,
+      });
+      Toast.success(`成功入库 ${res.count} 条子需求，自动建立 ${res.prereq_links} 条前置依赖链！`);
+      setDecOpen(false);
+      setActiveTab('epics');
+      loadAll();
+    } finally {
+      setDecCommitting(false);
+    }
+  };
+
+  const assignReqToEpic = async (reqId: number, epicId: number) => {
+    await api.planAssignEpicReqs(projectId, epicId, [reqId]);
+    Toast.success(`已将需求 #${reqId} 归属到史诗`);
+    loadAll();
+  };
+
+  const handleRunEpicQA = async () => {
+    setRunningQA(true);
+    try {
+      const res = await api.qaRunTests(projectId, {});
+      if (res.run.status === 'passed') {
+        Toast.success(`全量回归通过 (${res.run.passed_count}/${res.run.total_count})，截图 ${res.run.screenshots?.length || 0} 张！`);
+      } else {
+        Toast.warning(`回归存在失败 (${res.run.passed_count}/${res.run.total_count})，请前往质量测试中心查看`);
+      }
+    } finally {
+      setRunningQA(false);
+    }
+  };
+
+  return (
+    <div>
+      {/* Top Toolbar */}
+      <div className="page-toolbar">
+        <Space wrap spacing={10}>
+          <Typography.Title heading={4} style={{ margin: 0 }}>
+            项目全景需求规划（PRD & 史诗）
+          </Typography.Title>
+          <Select
+            style={{ width: 210 }}
+            value={projectId || undefined}
+            placeholder="选择项目"
+            onChange={(v) => {
+              const id = Number(v);
+              setProjectId(id);
+              setSelectedProjectId(id);
+              setActiveDocId(0);
+            }}
+            optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+          />
+          <Tag size="small" color="blue" type="light">
+            {docs.length} 章节 PRD · {epics.length} 个史诗
+          </Tag>
+        </Space>
+        <Space wrap spacing={8}>
+          <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
+            刷新
+          </Button>
+          <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap}>
+            AI 反推全景 PRD
+          </Button>
+          <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })}>
+            AI 一键拆解需求
+          </Button>
+          <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic}>
+            新建史诗 Epic
+          </Button>
+        </Space>
+      </div>
+
+      <Tabs type="line" activeKey={activeTab} onChange={setActiveTab}>
+        {/* Tab 1: Panorama PRD Docs */}
+        <TabPane tab={`全景需求文档 PRD (${docs.length})`} itemKey="prd">
+          {docs.length === 0 ? (
+            <Card style={{ marginTop: 12, textAlign: 'center', padding: 36 }}>
+              <Empty description="该项目尚未建立全景需求文档（PRD），你可以一键生成 5 章节标准模板，或让 AI 基于已有需求自动反推生成" />
+              <Space style={{ marginTop: 16 }}>
+                <Button theme="solid" onClick={handleInitTemplate}>
+                  初始化 5 章节标准 PRD 模板
+                </Button>
+                <Button theme="light" icon={<IconBolt />} loading={bootstrapping} onClick={handleAIBootstrap}>
+                  AI 自动反推生成全景 PRD
+                </Button>
+              </Space>
+            </Card>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 14, paddingTop: 12 }}>
+              {/* Left Chapter Tree */}
+              <Card
+                title="全景文档目录"
+                headerExtraContent={
+                  <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setNewDocOpen(true)}>
+                    新建
+                  </Button>
+                }
+                bodyStyle={{ padding: 8 }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {docs.map((d) => {
+                    const active = d.id === activeDocId;
+                    return (
+                      <div
+                        key={d.id}
+                        onClick={() => selectDoc(d)}
+                        style={{
+                          padding: '10px 11px',
+                          borderRadius: 9,
+                          cursor: 'pointer',
+                          border: '1px solid ' + (active ? 'var(--app-primary)' : 'var(--app-border)'),
+                          background: active ? 'var(--app-primary-soft)' : 'var(--app-surface-bg)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{d.title}</div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Space spacing={4}>
+                            <Tag size="small" type="light">v{d.version}</Tag>
+                            {d.pinned_to_ai && <Tag size="small" color="teal">注入AI</Tag>}
+                          </Space>
+                          <Button
+                            size="small"
+                            type="danger"
+                            theme="borderless"
+                            icon={<IconDelete />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              Modal.confirm({
+                                title: `删除文档「${d.title}」？`,
+                                onOk: async () => {
+                                  await api.planDeleteDoc(projectId, d.id);
+                                  Toast.success('已删除');
+                                  loadAll();
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              {/* Right Editor / Preview */}
+              {activeDoc && (
+                <Card bodyStyle={{ padding: 16 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <Space wrap>
+                        <Input value={editTitle} onChange={setEditTitle} style={{ width: 260, fontWeight: 600 }} />
+                        <Select
+                          value={editType}
+                          onChange={(v) => setEditType(String(v))}
+                          style={{ width: 150 }}
+                          optionList={Object.entries(DOC_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
+                        />
+                        <Space spacing={5}>
+                          <Switch size="small" checked={editPinned} onChange={setEditPinned} />
+                          <Typography.Text size="small" type="secondary">自动注入 AI 上下文</Typography.Text>
+                        </Space>
+                      </Space>
+                      <Space wrap spacing={6}>
+                        <Button size="small" theme="light" onClick={() => setPreviewMode(!previewMode)}>
+                          {previewMode ? '切换编辑' : '阅读预览'}
+                        </Button>
+                        <Button size="small" theme="light" icon={<IconHistory />} onClick={openRevisions}>
+                          修订历史 (v{activeDoc.version})
+                        </Button>
+                        <Button
+                          size="small"
+                          theme="light"
+                          icon={<IconRefresh />}
+                          onClick={() => {
+                            setSyncReqId(0);
+                            setSyncOpen(true);
+                          }}
+                        >
+                          反哺同步需求
+                        </Button>
+                        <Button
+                          size="small"
+                          type="secondary"
+                          theme="light"
+                          icon={<IconBolt />}
+                          onClick={() => openDecomposeModal({ docId: activeDoc.id })}
+                        >
+                          拆解此章
+                        </Button>
+                      </Space>
+                    </div>
+
+                    {previewMode ? (
+                      <div
+                        style={{
+                          padding: 18,
+                          borderRadius: 10,
+                          background: 'var(--app-subtle-bg)',
+                          border: '1px solid var(--app-border)',
+                          minHeight: 420,
+                          whiteSpace: 'pre-wrap',
+                          lineHeight: 1.75,
+                          fontSize: 13.5,
+                        }}
+                      >
+                        {editContent}
+                      </div>
+                    ) : (
+                      <TextArea
+                        rows={18}
+                        value={editContent}
+                        onChange={setEditContent}
+                        style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 13, lineHeight: 1.6 }}
+                      />
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <Input
+                        style={{ flex: 1, minWidth: 220 }}
+                        placeholder="填写本次修订说明（选填，将记入修订历史）"
+                        value={changeNote}
+                        onChange={setChangeNote}
+                      />
+                      <Space>
+                        <Typography.Text size="small" type="tertiary">
+                          最近更新：{activeDoc.updated_by_name} · {formatDateTime(activeDoc.updated_at)}
+                        </Typography.Text>
+                        <Button theme="solid" icon={<IconSave />} loading={savingDoc} onClick={handleSaveDoc}>
+                          保存文档
+                        </Button>
+                      </Space>
+                    </div>
+                  </div>
+                </Card>
+              )}
+            </div>
+          )}
+        </TabPane>
+
+        {/* Tab 2: Epics & Milestones Roadmap */}
+        <TabPane tab={`史诗与里程碑规划 (${epics.length})`} itemKey="epics">
+          <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {epics.length === 0 ? (
+              <Card style={{ textAlign: 'center', padding: 36 }}>
+                <Empty description="暂无史诗/版本里程碑，可点击右上角「新建史诗 Epic」或「AI 一键拆解需求」" />
+              </Card>
+            ) : (
+              epics.map((ep) => {
+                const sm = EPIC_STATUS_META[ep.status] || EPIC_STATUS_META.planning;
+                return (
+                  <Card key={ep.id} bodyStyle={{ padding: 16 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <div style={{ flex: 1, minWidth: 260 }}>
+                        <Space spacing={6} wrap>
+                          {ep.version_tag && (
+                            <Tag color="indigo" type="solid" size="small">
+                              {ep.version_tag}
+                            </Tag>
+                          )}
+                          <strong style={{ fontSize: 15 }}>{ep.title}</strong>
+                          <Tag size="small" color={sm.color} type="light">{sm.label}</Tag>
+                          <Tag size="small" color={ep.priority === 'P0' ? 'red' : ep.priority === 'P1' ? 'orange' : 'grey'}>
+                            {ep.priority}
+                          </Tag>
+                          {ep.target_date && (
+                            <Typography.Text type="tertiary" size="small">
+                              目标日期：{ep.target_date}
+                            </Typography.Text>
+                          )}
+                        </Space>
+                        {ep.goal_md && (
+                          <div style={{ fontSize: 12.5, color: 'var(--semi-color-text-2)', marginTop: 6, whiteSpace: 'pre-wrap' }}>
+                            {ep.goal_md}
+                          </div>
+                        )}
+                      </div>
+                      <Space wrap spacing={6}>
+                        <Button size="small" type="secondary" theme="light" icon={<IconBolt />} onClick={() => openDecomposeModal({ epicId: ep.id })}>
+                          AI 拆解子需求
+                        </Button>
+                        <Button size="small" theme="light" icon={<IconApps />} onClick={() => navigate(`/?epic_id=${ep.id}`)}>
+                          看看板
+                        </Button>
+                        <Button size="small" theme="light" icon={<IconPlay />} loading={runningQA} onClick={handleRunEpicQA}>
+                          回归测试
+                        </Button>
+                        <Button size="small" theme="borderless" icon={<IconEdit />} onClick={() => openEditEpic(ep)} />
+                        <Button
+                          size="small"
+                          type="danger"
+                          theme="borderless"
+                          icon={<IconDelete />}
+                          onClick={() =>
+                            Modal.confirm({
+                              title: `删除史诗「${ep.title}」？`,
+                              content: '旗下子需求不会被删除，将转为未归属状态。',
+                              onOk: async () => {
+                                await api.planDeleteEpic(projectId, ep.id);
+                                loadAll();
+                              },
+                            })
+                          }
+                        />
+                      </Space>
+                    </div>
+
+                    {/* Aggregated Metrics & Progress */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <div style={{ flex: 1, minWidth: 200 }}>
+                        <Progress percent={ep.progress_percent} showInfo size="small" />
+                      </div>
+                      <Space spacing={12} style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                        <span>子需求：{ep.completed_reqs}/{ep.total_reqs} 已完成</span>
+                        <span>开发中：{ep.in_dev_reqs}</span>
+                        <span>待测：{ep.testing_reqs}</span>
+                        <span>总点数：{ep.total_points}</span>
+                        {ep.total_cost_cny > 0 && <span>AI 成本：¥{ep.total_cost_cny.toFixed(2)}</span>}
+                      </Space>
+                    </div>
+
+                    {/* Child Requirements List */}
+                    {ep.requirements && ep.requirements.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                        {ep.requirements.map((r) => {
+                          const st = REQ_STATUS_META[r.status];
+                          return (
+                            <div
+                              key={r.id}
+                              onClick={() => setDetailReqId(r.id)}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                padding: '8px 12px',
+                                borderRadius: 8,
+                                cursor: 'pointer',
+                                background: 'var(--app-subtle-bg)',
+                                border: '1px solid var(--app-border)',
+                                gap: 10,
+                              }}
+                            >
+                              <Space spacing={8}>
+                                <Typography.Text type="tertiary" size="small">#{r.id}</Typography.Text>
+                                <span style={{ fontWeight: 500, fontSize: 13 }}>{r.title}</span>
+                              </Space>
+                              <Space spacing={8}>
+                                <Typography.Text type="tertiary" size="small">{r.billing_points} 点 · {r.progress}%</Typography.Text>
+                                {st && <Tag size="small" color={st.color}>{st.name}</Tag>}
+                              </Space>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <Typography.Text type="tertiary" size="small">
+                        暂无子需求，点击右上角「AI 拆解子需求」自动拆解并建立前置依赖链
+                      </Typography.Text>
+                    )}
+                  </Card>
+                );
+              })
+            )}
+
+            {/* Unassigned Requirements Bucket */}
+            {unassigned.length > 0 && (
+              <Card title={`未归属史诗的零散需求 (${unassigned.length})`} bodyStyle={{ padding: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {unassigned.map((r) => (
+                    <div
+                      key={r.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 12px',
+                        borderRadius: 8,
+                        background: 'var(--app-subtle-bg)',
+                        border: '1px solid var(--app-border)',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ cursor: 'pointer' }} onClick={() => setDetailReqId(r.id)}>
+                        <Space spacing={8}>
+                          <Typography.Text type="tertiary" size="small">#{r.id}</Typography.Text>
+                          <b>{r.title}</b>
+                          {REQ_STATUS_META[r.status] && (
+                            <Tag size="small" color={REQ_STATUS_META[r.status].color}>{REQ_STATUS_META[r.status].name}</Tag>
+                          )}
+                        </Space>
+                      </div>
+                      <Select
+                        size="small"
+                        style={{ width: 200 }}
+                        placeholder="归属到某个史诗 Epic..."
+                        onChange={(v) => assignReqToEpic(r.id, Number(v))}
+                        optionList={epics.map((e) => ({ value: e.id, label: `${e.version_tag ? `[${e.version_tag}] ` : ''}${e.title}` }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+          </div>
+        </TabPane>
+      </Tabs>
+
+      {/* New Doc Modal */}
+      <Modal
+        title="新建全景文档章节"
+        visible={newDocOpen}
+        onCancel={() => setNewDocOpen(false)}
+        onOk={async () => {
+          if (!newDocTitle.trim()) {
+            Toast.warning('请填写文档标题');
+            return;
+          }
+          const created = await api.planCreateDoc(projectId, {
+            title: newDocTitle.trim(),
+            doc_type: newDocType,
+            content_md: `# ${newDocTitle.trim()}\n\n待补充章节正文...`,
+            pinned_to_ai: true,
+          });
+          Toast.success('章节已创建');
+          setNewDocOpen(false);
+          setNewDocTitle('');
+          setActiveDocId(created.id);
+          loadAll();
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Input placeholder="章节标题（如：6. 权限矩阵与安全设计）" value={newDocTitle} onChange={setNewDocTitle} />
+          <Select
+            style={{ width: '100%' }}
+            value={newDocType}
+            onChange={(v) => setNewDocType(String(v))}
+            optionList={Object.entries(DOC_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
+          />
+        </div>
+      </Modal>
+
+      {/* Revisions Drawer */}
+      <SideSheet title={`文档修订历史：${activeDoc?.title || ''}`} visible={revOpen} onCancel={() => setRevOpen(false)} width={600}>
+        <Timeline>
+          {revisions.map((rev) => (
+            <Timeline.Item key={rev.id} time={`${rev.changed_by_name} · ${formatDateTime(rev.created_at)}`}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Space>
+                  <Tag color="blue">v{rev.version}</Tag>
+                  <b>{rev.change_note || '更新文档'}</b>
+                </Space>
+                <Button
+                  size="small"
+                  theme="light"
+                  onClick={async () => {
+                    if (!activeDoc) return;
+                    await api.planRestoreDocRevision(projectId, activeDoc.id, rev.id);
+                    Toast.success(`已回滚至 v${rev.version}`);
+                    setRevOpen(false);
+                    loadAll();
+                  }}
+                >
+                  回滚到此版本
+                </Button>
+              </div>
+              <pre style={{ margin: 0, fontSize: 11, maxHeight: 110, overflow: 'auto', background: 'var(--app-subtle-bg)', padding: 8, borderRadius: 6, whiteSpace: 'pre-wrap' }}>
+                {rev.content_md.slice(0, 400)}
+              </pre>
+            </Timeline.Item>
+          ))}
+        </Timeline>
+      </SideSheet>
+
+      {/* Sync from Delivered Req Modal */}
+      <Modal
+        title="将已交付需求反哺同步到当前全景文档"
+        visible={syncOpen}
+        onCancel={() => setSyncOpen(false)}
+        confirmLoading={syncing}
+        onOk={async () => {
+          if (!activeDoc || !syncReqId) {
+            Toast.warning('请选择要同步的需求');
+            return;
+          }
+          setSyncing(true);
+          try {
+            const updated = await api.planSyncFromReq(projectId, activeDoc.id, syncReqId);
+            Toast.success(`已融合更新至「${updated.title}」(v${updated.version})`);
+            setSyncOpen(false);
+            loadAll();
+          } finally {
+            setSyncing(false);
+          }
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Banner type="info" description="AI 将增量读取所选需求的交付变更并合并到当前文档对应小节，自动生成新修订版本，不覆盖历史内容。" />
+          <Select
+            style={{ width: '100%' }}
+            filter
+            placeholder="选择要反哺的需求"
+            value={syncReqId || undefined}
+            onChange={(v) => setSyncReqId(Number(v) || 0)}
+            optionList={allProjectReqs.map((r) => ({ value: r.id, label: `#${r.id} ${r.title}` }))}
+          />
+        </div>
+      </Modal>
+
+      {/* Epic Create/Edit Modal */}
+      <Modal
+        title={editingEpic ? `编辑史诗「${editingEpic.title}」` : '新建史诗 / 版本里程碑'}
+        visible={epicModalOpen}
+        onCancel={() => setEpicModalOpen(false)}
+        onOk={handleSaveEpic}
+        width={560}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>史诗/大需求名称 *</div>
+              <Input value={epTitle} onChange={setEpTitle} placeholder="如：V1.2 知识库与工单流转体系" />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>版本标识</div>
+              <Input value={epVersion} onChange={setEpVersion} placeholder="如：V1.2" />
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>状态</div>
+              <Select
+                style={{ width: '100%' }}
+                value={epStatus}
+                onChange={(v) => setEpStatus(String(v))}
+                optionList={Object.entries(EPIC_STATUS_META).map(([k, v]) => ({ value: k, label: v.label }))}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>优先级</div>
+              <Select
+                style={{ width: '100%' }}
+                value={epPriority}
+                onChange={(v) => setEpPriority(String(v))}
+                optionList={[
+                  { value: 'P0', label: 'P0 最高' },
+                  { value: 'P1', label: 'P1 重要' },
+                  { value: 'P2', label: 'P2 常规' },
+                ]}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>目标交付日期</div>
+              <Input value={epTargetDate} onChange={setEpTargetDate} placeholder="2026-12-31" />
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>业务目标与整体验收标准</div>
+            <TextArea rows={4} value={epGoal} onChange={setEpGoal} placeholder="描述本史诗要达成的业务闭环和整体验收标准" />
+          </div>
+        </div>
+      </Modal>
+
+      {/* AI One-Click Decompose & Batch Commit Modal */}
+      <Modal
+        title="AI 一键拆解大需求（自动生成前置依赖链）"
+        visible={decOpen}
+        onCancel={() => setDecOpen(false)}
+        width={780}
+        footer={
+          decResult ? (
+            <Space>
+              <Button onClick={() => setDecResult(null)}>重新拆解</Button>
+              <Button theme="solid" icon={<IconTickCircle />} loading={decCommitting} onClick={commitDecomposed}>
+                确认批量入库 ({decSelectedIdx.length} 条)
+              </Button>
+            </Space>
+          ) : (
+            <Space>
+              <Button onClick={() => setDecOpen(false)}>取消</Button>
+              <Button theme="solid" icon={<IconBolt />} loading={decLoading} onClick={runAIDecompose}>
+                开始 AI 智能拆解
+              </Button>
+            </Space>
+          )
+        }
+      >
+        {!decResult ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Banner
+              type="info"
+              description="AI 将结合项目全景 PRD、已有需求（自动去重）与你的补充要求，拆解出粒度合理的原子子需求与先后依赖关系。确认入库后可按串行队列全自动开发！"
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>重点参考 PRD 章节（可选）</div>
+                <Select
+                  style={{ width: '100%' }}
+                  showClear
+                  value={decDocId || undefined}
+                  onChange={(v) => setDecDocId(Number(v) || 0)}
+                  optionList={docs.map((d) => ({ value: d.id, label: d.title }))}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>归属目标史诗 Epic（留空则由 AI 建议新建）</div>
+                <Select
+                  style={{ width: '100%' }}
+                  showClear
+                  value={decEpicId || undefined}
+                  onChange={(v) => {
+                    const id = Number(v) || 0;
+                    setDecEpicId(id);
+                    setDecCreateEpic(!id);
+                  }}
+                  optionList={epics.map((e) => ({ value: e.id, label: `${e.version_tag ? `[${e.version_tag}] ` : ''}${e.title}` }))}
+                />
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>拆解目标与补充说明（必填或参考上方 PRD）</div>
+              <TextArea
+                rows={4}
+                value={decPrompt}
+                onChange={setDecPrompt}
+                placeholder="如：请把 V2.0 知识库管理与工单流转功能拆解为 4 条有序需求，先建数据模型与接口，再做管理页面与导出统计"
+              />
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '65vh', overflowY: 'auto' }}>
+            <div style={{ padding: 10, borderRadius: 8, background: 'var(--app-subtle-bg)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <Checkbox checked={decCreateEpic} onChange={(e) => setDecCreateEpic(!!e.target.checked)}>
+                  同时新建史诗 Epic 归类这批子需求
+                </Checkbox>
+                <Checkbox checked={decSubmitNow} onChange={(e) => setDecSubmitNow(!!e.target.checked)}>
+                  入库后立即提交（开启自动工作流的项目将按依赖队列自动开发）
+                </Checkbox>
+              </div>
+              {decCreateEpic ? (
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
+                  <Input size="small" value={decEpicTitle} onChange={setDecEpicTitle} placeholder="新史诗名称" />
+                  <Input size="small" value={decEpicVer} onChange={setDecEpicVer} placeholder="版本如 V1.2" />
+                </div>
+              ) : (
+                <Select
+                  size="small"
+                  style={{ width: 280 }}
+                  placeholder="选择归属的已有史诗"
+                  value={decEpicId || undefined}
+                  onChange={(v) => setDecEpicId(Number(v) || 0)}
+                  optionList={epics.map((e) => ({ value: e.id, label: `${e.version_tag ? `[${e.version_tag}] ` : ''}${e.title}` }))}
+                />
+              )}
+            </div>
+
+            {decItems.map((it, idx) => {
+              const checked = decSelectedIdx.includes(it.index);
+              return (
+                <Card key={it.index} bodyStyle={{ padding: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                    <Checkbox
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) setDecSelectedIdx([...decSelectedIdx, it.index]);
+                        else setDecSelectedIdx(decSelectedIdx.filter((x) => x !== it.index));
+                      }}
+                    />
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <Tag color="blue">#{it.index}</Tag>
+                        <Input
+                          size="small"
+                          style={{ flex: 1, minWidth: 220, fontWeight: 600 }}
+                          value={it.title}
+                          onChange={(v) => {
+                            const next = [...decItems];
+                            next[idx] = { ...next[idx], title: v };
+                            setDecItems(next);
+                          }}
+                        />
+                        <InputNumber
+                          size="small"
+                          min={0.5}
+                          step={0.5}
+                          style={{ width: 76 }}
+                          value={it.billing_points}
+                          onChange={(v) => {
+                            const next = [...decItems];
+                            next[idx] = { ...next[idx], billing_points: Number(v) || 1 };
+                            setDecItems(next);
+                          }}
+                        />
+                        <span style={{ fontSize: 12 }}>点</span>
+                        {it.depends_on_indices && it.depends_on_indices.length > 0 && (
+                          <Tag size="small" color="orange">
+                            前置依赖：{it.depends_on_indices.map((d) => `#${d}`).join(', ')}
+                          </Tag>
+                        )}
+                      </div>
+                      <TextArea
+                        rows={3}
+                        value={it.body_md}
+                        onChange={(v) => {
+                          const next = [...decItems];
+                          next[idx] = { ...next[idx], body_md: v };
+                          setDecItems(next);
+                        }}
+                        style={{ fontSize: 12 }}
+                      />
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
+
+      <RequirementDetailDrawer
+        reqId={detailReqId}
+        onClose={() => setDetailReqId(null)}
+        onChanged={loadAll}
+        onSelectReq={(id) => setDetailReqId(id)}
+      />
+    </div>
+  );
+};

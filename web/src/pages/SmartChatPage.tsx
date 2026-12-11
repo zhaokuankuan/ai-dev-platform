@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -22,6 +23,8 @@ import {
 import {
   IconCopy,
   IconDelete,
+  IconFile,
+  IconFlag,
   IconLink,
   IconPlus,
   IconRefresh,
@@ -29,7 +32,7 @@ import {
   IconStop,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
-import { api, getStoredToken, ProjectItem } from '../api/client';
+import { api, getStoredToken, ProjectDoc, ProjectItem } from '../api/client';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   AgentNode,
@@ -44,6 +47,7 @@ import {
 } from '../api/v1';
 
 export const SmartChatPage: React.FC = () => {
+  const navigate = useNavigate();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [channels, setChannels] = useState<ModelChannel[]>([]);
   const [agents, setAgents] = useState<AgentNode[]>([]);
@@ -79,6 +83,23 @@ export const SmartChatPage: React.FC = () => {
   // Draft edit modal
   const [editDraft, setEditDraft] = useState<SmartChatDraft | null>(null);
   const [dupResult, setDupResult] = useState<{ no: number; list: { id: number; title: string; similarity: number }[] } | null>(null);
+
+  // Save AI reply to Panorama PRD / Epic modals
+  const [saveDocOpen, setSaveDocOpen] = useState(false);
+  const [saveDocProjId, setSaveDocProjId] = useState<number | undefined>(undefined);
+  const [saveDocList, setSaveDocList] = useState<ProjectDoc[]>([]);
+  const [saveDocTargetId, setSaveDocTargetId] = useState<number>(0); // 0 = create new chapter
+  const [saveDocTitle, setSaveDocTitle] = useState('');
+  const [saveDocType, setSaveDocType] = useState('prd');
+  const [saveDocContent, setSaveDocContent] = useState('');
+  const [savingDoc, setSavingDoc] = useState(false);
+
+  const [saveEpicOpen, setSaveEpicOpen] = useState(false);
+  const [saveEpicProjId, setSaveEpicProjId] = useState<number | undefined>(undefined);
+  const [saveEpicTitle, setSaveEpicTitle] = useState('');
+  const [saveEpicVersion, setSaveEpicVersion] = useState('');
+  const [saveEpicGoal, setSaveEpicGoal] = useState('');
+  const [savingEpic, setSavingEpic] = useState(false);
 
   const msgEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -296,6 +317,89 @@ export const SmartChatPage: React.FC = () => {
     const res = await v1Api.enterDraft(chat.id, d.no, targetPid);
     Toast.success(`已正式录入需求 #${res.requirement_id}`);
     loadDetail(chat.id);
+  };
+
+  const openSaveToDoc = async (content: string) => {
+    const pid = chatProjIds[0] || projects[0]?.id;
+    setSaveDocProjId(pid);
+    setSaveDocTargetId(0);
+    setSaveDocTitle(chat?.title ? `${chat.title} - 方案沉淀` : 'AI 讨论沉淀文档');
+    setSaveDocType('prd');
+    setSaveDocContent(content);
+    setSaveDocOpen(true);
+    if (pid) {
+      api.planListDocs(pid).then((r) => setSaveDocList(r.items || [])).catch(() => setSaveDocList([]));
+    }
+  };
+
+  const handleSaveToDoc = async () => {
+    if (!saveDocProjId) {
+      Toast.warning('请选择目标项目');
+      return;
+    }
+    if (!saveDocContent.trim()) {
+      Toast.warning('文档内容不能为空');
+      return;
+    }
+    setSavingDoc(true);
+    try {
+      if (saveDocTargetId > 0) {
+        const existing = saveDocList.find((d) => d.id === saveDocTargetId);
+        const merged = existing
+          ? `${existing.content_md.trim()}\n\n---\n\n${saveDocContent.trim()}`
+          : saveDocContent.trim();
+        await api.planUpdateDoc(saveDocProjId, saveDocTargetId, {
+          content_md: merged,
+          change_note: `从智能会话「${chat?.title || ''}」追加沉淀`,
+        });
+        Toast.success('已追加到选定全景 PRD 章节');
+      } else {
+        await api.planCreateDoc(saveDocProjId, {
+          title: saveDocTitle.trim() || '智能会话沉淀文档',
+          doc_type: saveDocType,
+          content_md: saveDocContent.trim(),
+          pinned_to_ai: true,
+        });
+        Toast.success('已沉淀为新的全景 PRD 章节');
+      }
+      setSaveDocOpen(false);
+    } finally {
+      setSavingDoc(false);
+    }
+  };
+
+  const openSaveToEpic = (content: string) => {
+    const pid = chatProjIds[0] || projects[0]?.id;
+    setSaveEpicProjId(pid);
+    const firstLine = content.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').slice(0, 40) || '新史诗规划';
+    setSaveEpicTitle(firstLine);
+    setSaveEpicVersion('');
+    setSaveEpicGoal(content);
+    setSaveEpicOpen(true);
+  };
+
+  const handleSaveToEpic = async () => {
+    if (!saveEpicProjId) {
+      Toast.warning('请选择目标项目');
+      return;
+    }
+    if (!saveEpicTitle.trim()) {
+      Toast.warning('请填写史诗名称');
+      return;
+    }
+    setSavingEpic(true);
+    try {
+      await api.planCreateEpic(saveEpicProjId, {
+        title: saveEpicTitle.trim(),
+        version_tag: saveEpicVersion.trim(),
+        goal_md: saveEpicGoal.trim(),
+        status: 'planning',
+      });
+      Toast.success('已转为项目史诗 Epic，可前往「全景需求规划」一键拆解需求');
+      setSaveEpicOpen(false);
+    } finally {
+      setSavingEpic(false);
+    }
   };
 
   const openShareModal = async () => {
@@ -521,6 +625,26 @@ export const SmartChatPage: React.FC = () => {
                   >
                     {m.content_md}
                   </div>
+                  {m.role !== 1 && m.content_md && projects.length > 0 && (
+                    <Space spacing={4} style={{ marginTop: 4 }}>
+                      <Button
+                        size="small"
+                        theme="borderless"
+                        icon={<IconFile />}
+                        onClick={() => openSaveToDoc(m.content_md)}
+                      >
+                        沉淀到全景 PRD
+                      </Button>
+                      <Button
+                        size="small"
+                        theme="borderless"
+                        icon={<IconFlag />}
+                        onClick={() => openSaveToEpic(m.content_md)}
+                      >
+                        转为史诗 Epic
+                      </Button>
+                    </Space>
+                  )}
                 </div>
               ))}
 
@@ -819,6 +943,115 @@ export const SmartChatPage: React.FC = () => {
             </div>
           </Space>
         )}
+      </Modal>
+
+      {/* Save AI Reply to Panorama PRD Modal */}
+      <Modal
+        title="沉淀到项目全景 PRD"
+        visible={saveDocOpen}
+        onCancel={() => setSaveDocOpen(false)}
+        onOk={handleSaveToDoc}
+        confirmLoading={savingDoc}
+        width={620}
+      >
+        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>目标项目 *</div>
+              <Select
+                style={{ width: '100%' }}
+                value={saveDocProjId}
+                onChange={(v) => {
+                  const pid = Number(v);
+                  setSaveDocProjId(pid);
+                  setSaveDocTargetId(0);
+                  api.planListDocs(pid).then((r) => setSaveDocList(r.items || [])).catch(() => setSaveDocList([]));
+                }}
+                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>写入方式</div>
+              <Select
+                style={{ width: '100%' }}
+                value={saveDocTargetId}
+                onChange={(v) => setSaveDocTargetId(Number(v) || 0)}
+                optionList={[
+                  { value: 0, label: '新建独立全景 PRD 章节' },
+                  ...saveDocList.map((d) => ({ value: d.id, label: `追加到：${d.title}` })),
+                ]}
+              />
+            </div>
+          </div>
+          {saveDocTargetId === 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, width: '100%' }}>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>新章节标题</div>
+                <Input value={saveDocTitle} onChange={setSaveDocTitle} placeholder="如：订单结算模块设计" />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>章节类型</div>
+                <Select
+                  style={{ width: '100%' }}
+                  value={saveDocType}
+                  onChange={(v) => setSaveDocType(String(v))}
+                  optionList={[
+                    { value: 'prd', label: '需求全景 (PRD)' },
+                    { value: 'architecture', label: '技术架构' },
+                    { value: 'domain', label: '数据与实体' },
+                    { value: 'api', label: '接口契约' },
+                    { value: 'decision', label: '架构决策 (ADR)' },
+                  ]}
+                />
+              </div>
+            </div>
+          )}
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>沉淀内容 (Markdown)</div>
+            <TextArea rows={10} value={saveDocContent} onChange={setSaveDocContent} />
+          </div>
+          {saveDocProjId && (
+            <Button size="small" theme="borderless" onClick={() => navigate(`/planning?project_id=${saveDocProjId}`)}>
+              打开该项目「全景需求规划」页面 →
+            </Button>
+          )}
+        </Space>
+      </Modal>
+
+      {/* Create Epic from AI Reply Modal */}
+      <Modal
+        title="将方案转为史诗 / 里程碑 (Epic)"
+        visible={saveEpicOpen}
+        onCancel={() => setSaveEpicOpen(false)}
+        onOk={handleSaveToEpic}
+        confirmLoading={savingEpic}
+        width={600}
+      >
+        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>目标项目 *</div>
+              <Select
+                style={{ width: '100%' }}
+                value={saveEpicProjId}
+                onChange={(v) => setSaveEpicProjId(Number(v))}
+                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>版本 / 里程碑标签</div>
+              <Input value={saveEpicVersion} onChange={setSaveEpicVersion} placeholder="如：V1.2" />
+            </div>
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>史诗标题 *</div>
+            <Input value={saveEpicTitle} onChange={setSaveEpicTitle} placeholder="如：工单流转与 SLA 预警体系" />
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>目标说明与范围 (Markdown)</div>
+            <TextArea rows={9} value={saveEpicGoal} onChange={setSaveEpicGoal} />
+          </div>
+        </Space>
       </Modal>
 
       {/* Share & Co-Chat Modal */}

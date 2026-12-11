@@ -124,6 +124,11 @@ export interface ProjectItem {
   member_count?: number;
   req_count?: number;
   active_reqs?: number;
+  doc_count?: number;
+  epic_count?: number;
+  active_epic_title?: string;
+  active_epic_version?: string;
+  active_epic_progress?: number;
   created_at: string;
 }
 
@@ -172,6 +177,9 @@ export interface RequirementItem {
   category: number;
   status: number;
   exec_mode: number;
+  epic_id?: number;
+  epic_title?: string;
+  epic_version_tag?: string;
   feature_category_id: number;
   feature_category_name: string;
   func_area_id: number;
@@ -467,6 +475,90 @@ export interface FlowCard {
   test_passed_count?: number;
   test_failed_count?: number;
   queued_workflow?: boolean;
+  epic_id?: number;
+  epic_title?: string;
+  epic_version_tag?: string;
+}
+
+// ==================== M7: Panorama PRD & Epic Planning ====================
+
+export interface ProjectDoc {
+  id: number;
+  project_id: number;
+  title: string;
+  doc_type: string;
+  content_md: string;
+  version: number;
+  pinned_to_ai: boolean;
+  sort: number;
+  updated_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectDocRevision {
+  id: number;
+  doc_id: number;
+  version: number;
+  title: string;
+  content_md: string;
+  change_note: string;
+  changed_by_name: string;
+  created_at: string;
+}
+
+export interface ProjectEpic {
+  id: number;
+  project_id: number;
+  doc_id: number;
+  title: string;
+  version_tag: string;
+  goal_md: string;
+  status: string; // planning | in_progress | completed | archived
+  priority: string; // P0 | P1 | P2
+  target_date: string;
+  sort: number;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+  total_reqs: number;
+  completed_reqs: number;
+  in_dev_reqs: number;
+  testing_reqs: number;
+  total_points: number;
+  progress_percent: number;
+  total_cost_cny: number;
+  requirements?: {
+    id: number;
+    project_id: number;
+    epic_id: number;
+    title: string;
+    status: number;
+    category: number;
+    progress: number;
+    billing_points: number;
+    back_count: number;
+  }[];
+}
+
+export interface DecomposedReqItem {
+  index: number;
+  title: string;
+  category: number;
+  body_md: string;
+  billing_points: number;
+  estimated_days: number;
+  depends_on_indices: number[];
+}
+
+export interface DecomposeResult {
+  suggested_epic: {
+    title: string;
+    version_tag: string;
+    goal_md: string;
+    priority: string;
+  };
+  requirements: DecomposedReqItem[];
 }
 
 export interface FlowColumn {
@@ -562,7 +654,7 @@ export const api = {
       total_days: number;
       clickhouse_enabled: boolean;
     }>('/dashboard/summary', { params: project_id ? { project_id } : undefined }),
-  dashboardFlowBoard: (params?: { project_id?: number; include_draft?: number; include_deleted?: number }) =>
+  dashboardFlowBoard: (params?: { project_id?: number; epic_id?: number; include_draft?: number; include_deleted?: number }) =>
     http.get<never, { columns: FlowColumn[]; prereq_edges: { requirement_id: number; prereq_id: number }[] }>(
       '/dashboard/flowboard',
       { params }
@@ -662,6 +754,54 @@ export const api = {
     http.post<never, { requirement: RequirementItem; workflow_run?: { id: number }; workflow_error?: string }>(
       `/qa/runs/${runId}/fix-with-ai`
     ),
+
+  // M7: Panorama PRD & Epic Planning
+  planListDocs: (pid: number) => http.get<never, { items: ProjectDoc[] }>(`/projects/${pid}/docs`),
+  planCreateDoc: (pid: number, data: Partial<ProjectDoc> & { change_note?: string }) =>
+    http.post<never, ProjectDoc>(`/projects/${pid}/docs`, data),
+  planUpdateDoc: (pid: number, docId: number, data: Partial<ProjectDoc> & { change_note?: string }) =>
+    http.put<never, ProjectDoc>(`/projects/${pid}/docs/${docId}`, data),
+  planDeleteDoc: (pid: number, docId: number) => http.delete(`/projects/${pid}/docs/${docId}`),
+  planListDocRevisions: (pid: number, docId: number) =>
+    http.get<never, { items: ProjectDocRevision[] }>(`/projects/${pid}/docs/${docId}/revisions`),
+  planRestoreDocRevision: (pid: number, docId: number, revId: number) =>
+    http.post<never, ProjectDoc>(`/projects/${pid}/docs/${docId}/revisions/${revId}/restore`),
+  planInitTemplate: (pid: number) =>
+    http.post<never, { docs: ProjectDoc[]; epics: ProjectEpic[] }>(`/projects/${pid}/docs/init-template`),
+  planAIBootstrapPRD: (pid: number) =>
+    http.post<never, { items: ProjectDoc[] }>(`/projects/${pid}/docs/ai-bootstrap`),
+  planSyncFromReq: (pid: number, docId: number, requirement_id: number) =>
+    http.post<never, ProjectDoc>(`/projects/${pid}/docs/${docId}/sync-from-req`, { requirement_id }),
+
+  planListEpics: (pid: number) =>
+    http.get<never, { items: ProjectEpic[]; unassigned_requirements: ProjectEpic['requirements'] }>(`/projects/${pid}/epics`),
+  planCreateEpic: (pid: number, data: Partial<ProjectEpic>) =>
+    http.post<never, ProjectEpic>(`/projects/${pid}/epics`, data),
+  planUpdateEpic: (pid: number, epicId: number, data: Partial<ProjectEpic>) =>
+    http.put<never, ProjectEpic>(`/projects/${pid}/epics/${epicId}`, data),
+  planDeleteEpic: (pid: number, epicId: number) => http.delete(`/projects/${pid}/epics/${epicId}`),
+  planAssignEpicReqs: (pid: number, epicId: number, requirement_ids: number[]) =>
+    http.post<never, { updated: number; epic_id: number }>(`/projects/${pid}/epics/${epicId}/assign`, { requirement_ids }),
+  planAIDecompose: (pid: number, data: { doc_id?: number; epic_id?: number; extra_prompt?: string }) =>
+    http.post<never, DecomposeResult>(`/projects/${pid}/epics/ai-decompose`, data),
+  planBatchCommit: (
+    pid: number,
+    data: {
+      epic_id?: number;
+      create_epic?: boolean;
+      epic_title?: string;
+      epic_version_tag?: string;
+      epic_goal_md?: string;
+      epic_priority?: string;
+      doc_id?: number;
+      submit_immediately?: boolean;
+      items: DecomposedReqItem[];
+    }
+  ) =>
+    http.post<never, { epic_id: number; count: number; prereq_links: number; requirements: RequirementItem[] }>(
+      `/projects/${pid}/epics/batch-commit`,
+      data
+    ),
   deleteProject: (id: number) => http.delete(`/projects/${id}`),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>
@@ -710,7 +850,7 @@ export const api = {
   testConfirm: (
     id: number,
     note?: string,
-    opts?: { auto_commit?: boolean; commit_message?: string; auto_push?: boolean; merge_to_default?: boolean }
+    opts?: { auto_commit?: boolean; commit_message?: string; auto_push?: boolean; merge_to_default?: boolean; sync_prd?: boolean }
   ) => http.post(`/requirements/${id}/test-confirm`, { note, ...opts }),
   testBack: (id: number, reason: string) => http.post(`/requirements/${id}/test-back`, { reason }),
   doneBack: (id: number, reason?: string) => http.post(`/requirements/${id}/done-back`, { reason }),

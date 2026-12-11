@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Button,
   ButtonGroup,
@@ -7,6 +8,7 @@ import {
   Empty,
   Input,
   Modal,
+  Progress,
   Select,
   SideSheet,
   Space,
@@ -27,6 +29,7 @@ import {
   IconDelete,
   IconEdit,
   IconExternalOpen,
+  IconFile,
   IconFolder,
   IconList,
   IconMore,
@@ -58,6 +61,7 @@ const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' 
 };
 
 export const ProjectsPage: React.FC = () => {
+  const navigate = useNavigate();
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -521,12 +525,61 @@ export const ProjectsPage: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Panorama PRD & Active Epic Strip */}
+                  {((r.doc_count || 0) > 0 || (r.epic_count || 0) > 0 || r.active_epic_title) && (
+                    <div
+                      onClick={() => navigate(`/planning?project_id=${r.id}`)}
+                      style={{
+                        cursor: 'pointer',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--app-subtle-bg)',
+                        border: '1px solid var(--semi-color-border)',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: r.active_epic_title ? 4 : 0 }}>
+                        <Space spacing={5}>
+                          <Tag size="small" color="violet" type="light">
+                            PRD {r.doc_count || 0} 篇
+                          </Tag>
+                          <Tag size="small" color="indigo" type="light">
+                            史诗 {r.epic_count || 0} 个
+                          </Tag>
+                        </Space>
+                        {r.active_epic_title && (
+                          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--semi-color-primary)' }}>
+                            {r.active_epic_progress || 0}%
+                          </span>
+                        )}
+                      </div>
+                      {r.active_epic_title && (
+                        <>
+                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-1)', marginBottom: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            主线：{r.active_epic_version ? `[${r.active_epic_version}] ` : ''}
+                            {r.active_epic_title}
+                          </div>
+                          <Progress percent={r.active_epic_progress || 0} size="small" showInfo={false} />
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {/* Grouped Flow Switches */}
                   <div className="proj-card-switches">{renderFlowSwitches(r)}</div>
 
                   {/* Clean Action Footer */}
                   <div className="proj-card-footer">
                     <Space spacing={6}>
+                      <Button
+                        size="small"
+                        theme="light"
+                        type="primary"
+                        icon={<IconFile />}
+                        onClick={() => navigate(`/planning?project_id=${r.id}`)}
+                      >
+                        全景规划
+                      </Button>
                       {r.test_start_cmd && (
                         <Button
                           size="small"
@@ -671,10 +724,13 @@ export const ProjectsPage: React.FC = () => {
             },
             {
               title: '操作',
-              width: 210,
+              width: 280,
               fixed: 'right' as const,
               render: (_, r) => (
                 <div className="proj-action-bar">
+                  <Button size="small" icon={<IconFile />} theme="light" type="primary" onClick={() => navigate(`/planning?project_id=${r.id}`)}>
+                    全景规划
+                  </Button>
                   <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                     治理与发布
                   </Button>

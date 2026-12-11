@@ -53,6 +53,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [confirmCommitMsg, setConfirmCommitMsg] = useState('');
   const [confirmAutoPush, setConfirmAutoPush] = useState(false);
   const [confirmMergeDef, setConfirmMergeDef] = useState(false);
+  const [confirmSyncPRD, setConfirmSyncPRD] = useState(false);
 
   // Action modal state
   const [actionModal, setActionModal] = useState<{
@@ -160,6 +161,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             commit_message: confirmCommitMsg.trim() || `feat(req-${id}): ${detail.requirement.title}`,
             auto_push: confirmAutoPush,
             merge_to_default: confirmMergeDef,
+            sync_prd: confirmSyncPRD,
           });
           break;
         case 'test_back':
@@ -230,6 +232,20 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
               <span>#{req.id} {req.title}</span>
               {stMeta && <Tag color={stMeta.color}>{stMeta.name}</Tag>}
               {catMeta && <Tag color={catMeta.color} type="light">{catMeta.name}</Tag>}
+              {req.epic_id ? (
+                <Tag
+                  color="violet"
+                  type="light"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => {
+                    onClose();
+                    navigate(`/planning?project_id=${req.project_id}`);
+                  }}
+                >
+                  史诗：{req.epic_version_tag ? `[${req.epic_version_tag}] ` : ''}
+                  {req.epic_title || `#${req.epic_id}`}
+                </Tag>
+              ) : null}
               {req.back_count > 0 && <Tag color="red" type="solid">返工 {req.back_count} 次</Tag>}
             </div>
           ) : (
@@ -329,6 +345,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                         setConfirmCommitMsg(`feat(req-${req.id}): ${req.title}`);
                         setConfirmAutoPush(false);
                         setConfirmMergeDef(false);
+                        setConfirmSyncPRD(false);
                         setActionModal({ type: 'test_confirm', title: '测试确认通过', requireNote: false });
                       }}
                     >
@@ -911,6 +928,13 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             value={actionNote}
             onChange={setActionNote}
           />
+          {actionModal?.type === 'test_confirm' && (
+            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)' }}>
+              <Checkbox checked={confirmSyncPRD} onChange={(e) => setConfirmSyncPRD(!!e.target.checked)}>
+                同步本次交付变更到项目全景 PRD（AI 自动将已落地功能反哺为活文档）
+              </Checkbox>
+            </div>
+          )}
           {actionModal?.type === 'test_confirm' && detail?.project.local_workdir && (
             <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Checkbox checked={confirmAutoCommit} onChange={(e) => setConfirmAutoCommit(!!e.target.checked)}>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Checkbox, Input, InputNumber, Modal, Select, TextArea, Toast } from '@douyinfe/semi-ui';
-import { api, FeatureCategory, FuncArea, ProjectItem, RequirementItem } from '../api/client';
+import { api, FeatureCategory, FuncArea, ProjectEpic, ProjectItem, RequirementItem } from '../api/client';
 import { CREATE_CATEGORIES, EXEC_MODE_META, REQ_CATEGORY_META } from '../constants/requirement';
 
 interface Props {
@@ -27,11 +27,13 @@ export const RequirementFormModal: React.FC<Props> = ({
   const [execMode, setExecMode] = useState<number>(0);
   const [featureCatId, setFeatureCatId] = useState<number | undefined>(undefined);
   const [funcAreaId, setFuncAreaId] = useState<number | undefined>(undefined);
+  const [epicId, setEpicId] = useState<number | undefined>(undefined);
   const [points, setPoints] = useState<number>(2);
   const [days, setDays] = useState<number>(1);
   const [saveAsDraft, setSaveAsDraft] = useState(false);
   const [featureCats, setFeatureCats] = useState<FeatureCategory[]>([]);
   const [funcAreas, setFuncAreas] = useState<FuncArea[]>([]);
+  const [epics, setEpics] = useState<ProjectEpic[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -44,6 +46,7 @@ export const RequirementFormModal: React.FC<Props> = ({
       setExecMode(editTarget.exec_mode);
       setFeatureCatId(editTarget.feature_category_id || undefined);
       setFuncAreaId(editTarget.func_area_id || undefined);
+      setEpicId(editTarget.epic_id || undefined);
       setPoints(editTarget.billing_points);
       setDays(editTarget.estimated_days);
       setSaveAsDraft(false);
@@ -55,6 +58,7 @@ export const RequirementFormModal: React.FC<Props> = ({
       setExecMode(0);
       setFeatureCatId(undefined);
       setFuncAreaId(undefined);
+      setEpicId(undefined);
       setPoints(2);
       setDays(1);
       setSaveAsDraft(false);
@@ -65,6 +69,7 @@ export const RequirementFormModal: React.FC<Props> = ({
     if (!visible || !projectId) return;
     api.listFeatureCategories(projectId).then(setFeatureCats).catch(() => setFeatureCats([]));
     api.listFuncAreas(projectId).then(setFuncAreas).catch(() => setFuncAreas([]));
+    api.planListEpics(projectId).then((r) => setEpics(r.items || [])).catch(() => setEpics([]));
   }, [visible, projectId]);
 
   const handleSubmit = async () => {
@@ -86,6 +91,7 @@ export const RequirementFormModal: React.FC<Props> = ({
         exec_mode: execMode,
         feature_category_id: featureCatId || 0,
         func_area_id: funcAreaId || 0,
+        epic_id: epicId || 0,
         billing_points: points || 0,
         estimated_days: days || 0,
         save_as_draft: saveAsDraft,
@@ -116,6 +122,21 @@ export const RequirementFormModal: React.FC<Props> = ({
       okText={editTarget ? '保存修改' : saveAsDraft ? '保存草稿' : '提交需求'}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div>
+          <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属史诗 / 里程碑（Epic，可选）</div>
+          <Select
+            style={{ width: '100%' }}
+            showClear
+            placeholder="关联到项目全景规划中的某个里程碑 / 史诗"
+            value={epicId}
+            onChange={(v) => setEpicId(v ? Number(v) : undefined)}
+            optionList={epics.map((ep) => ({
+              value: ep.id,
+              label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
+            }))}
+          />
+        </div>
+
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <div>
             <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属项目 *</div>
@@ -175,6 +196,21 @@ export const RequirementFormModal: React.FC<Props> = ({
               optionList={funcAreas.map((a) => ({ value: a.id, label: a.name }))}
             />
           </div>
+        </div>
+
+        <div>
+          <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属史诗 / 里程碑（Epic，可选）</div>
+          <Select
+            style={{ width: '100%' }}
+            showClear
+            placeholder="关联到项目全景规划中的某个里程碑 / 史诗"
+            value={epicId}
+            onChange={(v) => setEpicId(v ? Number(v) : undefined)}
+            optionList={epics.map((ep) => ({
+              value: ep.id,
+              label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
+            }))}
+          />
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>

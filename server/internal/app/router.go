@@ -18,6 +18,7 @@ import (
 	"ai-dev-platform/server/internal/mcp"
 	"ai-dev-platform/server/internal/metering"
 	"ai-dev-platform/server/internal/model"
+	"ai-dev-platform/server/internal/planning"
 	"ai-dev-platform/server/internal/project"
 	"ai-dev-platform/server/internal/qa"
 	"ai-dev-platform/server/internal/requirement"
@@ -76,6 +77,8 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	qaSvc := qa.NewService(db, cfg, termHub, llmSvc, wfSvc)
 	qaHandler := qa.NewHandler(db, qaSvc, audit)
 	wfSvc.OnTestEnvHealthy = qaSvc.RunAutoSmokeGate
+	planSvc := planning.NewService(db, llmSvc, reqHandler.Service())
+	planHandler := planning.NewHandler(db, planSvc, audit)
 	mcpSrv := mcp.NewServer(db, reqHandler.Service(), scSvc, termHub, telemetry)
 	mcpHandler := mcp.NewHandler(db, mcpSrv, audit)
 
@@ -85,6 +88,13 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	}
 	reqHandler.OnRequirementReady = autoTrigger
 	scHandler.OnRequirementCreated = autoTrigger
+	planSvc.OnRequirementCreated = autoTrigger
+	reqHandler.OnSyncPRD = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
+		_, _ = planSvc.SyncRequirementToDoc(tenantID, userID, userName, projectID, 0, reqID)
+	}
+	projHandler.OnProjectCreated = func(tenantID, projectID uint64, userName string) {
+		_, _, _ = planSvc.InitStandardDocs(tenantID, projectID, userName)
+	}
 
 	// Wire project auto test-env deployment when requirements enter Testing or manual trigger
 	autoDeployTest := func(tenantID, userID uint64, userName string, reqID uint64, reason string) {
@@ -145,6 +155,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler.RegisterProtectedRoutes(protected)
 	wfHandler.RegisterRoutes(protected)
 	qaHandler.RegisterProtectedRoutes(protected)
+	planHandler.RegisterRoutes(protected)
 	mcpHandler.RegisterProtectedRoutes(protected)
 	complexHandler.RegisterRoutes(protected)
 	govHandler.RegisterRoutes(protected)

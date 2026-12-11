@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, Input, Progress, Select, Space, Table, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { IconDownload, IconEdit, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
-import { api, ProjectItem, RequirementItem, RequirementTag } from '../api/client';
+import { api, ProjectEpic, ProjectItem, RequirementItem, RequirementTag } from '../api/client';
 import { v1Api } from '../api/v1';
 import {
   CREATE_CATEGORIES,
@@ -18,6 +18,8 @@ import { useUIStore } from '../stores/uiStore';
 export const RequirementsPage: React.FC = () => {
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [epics, setEpics] = useState<ProjectEpic[]>([]);
+  const [epicFilter, setEpicFilter] = useState<number | undefined>(undefined);
   const [tags, setTags] = useState<RequirementTag[]>([]);
   const [items, setItems] = useState<RequirementItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -34,6 +36,18 @@ export const RequirementsPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<RequirementItem | null>(null);
 
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setEpics([]);
+      setEpicFilter(undefined);
+      return;
+    }
+    api
+      .planListEpics(selectedProjectId)
+      .then((r) => setEpics(r.items || []))
+      .catch(() => setEpics([]));
+  }, [selectedProjectId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -42,6 +56,7 @@ export const RequirementsPage: React.FC = () => {
         api.listTags(),
         api.listRequirements({
           project_id: selectedProjectId,
+          epic_id: epicFilter,
           keyword: keyword.trim() || undefined,
           statuses: statusFilter,
           category: catFilter,
@@ -59,7 +74,7 @@ export const RequirementsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
+  }, [selectedProjectId, epicFilter, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
 
   useEffect(() => {
     load();
@@ -93,9 +108,25 @@ export const RequirementsPage: React.FC = () => {
             placeholder="全部项目"
             showClear
             value={selectedProjectId}
-            onChange={(v) => setSelectedProjectId(v ? Number(v) : undefined)}
+            onChange={(v) => {
+              setSelectedProjectId(v ? Number(v) : undefined);
+              setEpicFilter(undefined);
+            }}
             optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
+          {selectedProjectId && epics.length > 0 && (
+            <Select
+              style={{ width: 190 }}
+              placeholder="按史诗筛选"
+              showClear
+              value={epicFilter}
+              onChange={(v) => setEpicFilter(v ? Number(v) : undefined)}
+              optionList={epics.map((ep) => ({
+                value: ep.id,
+                label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
+              }))}
+            />
+          )}
           <Select
             style={{ width: 140 }}
             placeholder="状态筛选"
@@ -221,6 +252,12 @@ export const RequirementsPage: React.FC = () => {
                   <Tag size="small" color={REQ_CATEGORY_META[r.category]?.color || 'grey'} type="light">
                     {REQ_CATEGORY_META[r.category]?.name || r.category}
                   </Tag>
+                  {(r.epic_version_tag || r.epic_title) && (
+                    <Tag size="small" color="violet" type="light">
+                      {r.epic_version_tag ? `[${r.epic_version_tag}] ` : ''}
+                      {r.epic_title || ''}
+                    </Tag>
+                  )}
                   {r.exec_mode === 2 && (
                     <Tag size="small" color="indigo" type="light">
                       {EXEC_MODE_META[2].name}

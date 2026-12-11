@@ -32,6 +32,7 @@ var allowedTemplateVars = map[string]bool{
 	"workdir": true, "git_branch": true, "mcp_key": true, "mcp_url": true, "supplements": true,
 	"modules": true, "handoff_summary": true, "mode": true,
 	"rework_history": true, "recent_diff": true, "project_rules": true, "test_fixtures": true,
+	"project_prd": true, "epic_context": true,
 }
 
 var varPattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
@@ -205,6 +206,41 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		fixLines = append(fixLines, fmt.Sprintf("- [%s] %s (%s): %s", f.Category, f.Name, f.KeyName, strings.TrimSpace(f.Content)))
 	}
 	testFixturesStr := strings.Join(fixLines, "\n")
+
+	// Inject pinned Project Panorama PRD docs & Epic context
+	var prdDocs []model.ProjectDoc
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND pinned_to_ai = ?", req.TenantID, proj.ID, true).Order("sort ASC, id ASC").Find(&prdDocs).Error
+	var prdSb strings.Builder
+	for _, d := range prdDocs {
+		prdSb.WriteString(fmt.Sprintf("### %s (v%d)\n%s\n\n", d.Title, d.Version, strings.TrimSpace(d.ContentMD)))
+	}
+	projectPRDStr := strings.TrimSpace(prdSb.String())
+	if r := []rune(projectPRDStr); len(r) > 4000 {
+		projectPRDStr = string(r[:4000]) + "..."
+	}
+
+	epicCtxStr := ""
+	if req.EpicID > 0 {
+		var ep model.ProjectEpic
+		if s.db.First(&ep, req.EpicID).Error == nil {
+			var sibs []model.Requirement
+			_ = s.db.Where("tenant_id = ? AND epic_id = ? AND status != ?", req.TenantID, ep.ID, model.ReqStatusDeleted).Order("id ASC").Find(&sibs).Error
+			var esb strings.Builder
+			esb.WriteString(fmt.Sprintf("所属史诗/版本：%s (%s · %s)\n整体目标：%s\n", ep.Title, ep.VersionTag, ep.Priority, strings.TrimSpace(ep.GoalMD)))
+			if len(sibs) > 0 {
+				esb.WriteString("同史诗下兄弟需求（注意协同避免重复建设）：\n")
+				for _, sr := range sibs {
+					curMark := ""
+					if sr.ID == req.ID {
+						curMark = " ← 当前任务"
+					}
+					esb.WriteString(fmt.Sprintf("- #%d [%d%%] %s%s\n", sr.ID, sr.Progress, sr.Title, curMark))
+				}
+			}
+			epicCtxStr = strings.TrimSpace(esb.String())
+		}
+	}
+
 	repl := map[string]string{
 		"project_name":    proj.Name,
 		"project_id":      fmt.Sprintf("%d", proj.ID),
@@ -226,6 +262,8 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		"recent_diff":     recentDiff,
 		"project_rules":   projRules,
 		"test_fixtures":   testFixturesStr,
+		"project_prd":     projectPRDStr,
+		"epic_context":    epicCtxStr,
 	}
 	rendered := varPattern.ReplaceAllStringFunc(tpl, func(match string) string {
 		sub := varPattern.FindStringSubmatch(match)
@@ -236,7 +274,13 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		}
 		return match
 	})
-	// Always auto-inject project coding rules, test fixtures, and rework context even if an existing template omits the placeholders
+	// Always auto-inject project PRD, Epic context, coding rules, test fixtures, and rework context
+	if projectPRDStr != "" && !strings.Contains(tpl, "project_prd") {
+		rendered += "\n\n【项目全景需求文档 (PRD 全局上下文)】\n" + projectPRDStr
+	}
+	if epicCtxStr != "" && !strings.Contains(tpl, "epic_context") {
+		rendered += "\n\n【当前所属史诗/版本规划 (Epic)】\n" + epicCtxStr
+	}
 	if projRules != "" && !strings.Contains(tpl, "project_rules") {
 		rendered += "\n\n【项目级开发规范（必须遵守）】\n" + projRules
 	}

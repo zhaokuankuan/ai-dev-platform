@@ -10,6 +10,7 @@ import {
   IconComment,
   IconEdit,
   IconExit,
+  IconFile,
   IconFolder,
   IconHistogram,
   IconKey,
@@ -55,6 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
     icon: <IconApps />,
     items: [
       { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
+      { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile /> },
       { key: '/requirements', text: '需求开发', path: '/requirements', icon: <IconList />, perm: 'requirement:view' },
       { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle /> },
       { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment /> },

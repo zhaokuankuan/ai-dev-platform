@@ -180,6 +180,7 @@ type Requirement struct {
 	Status            int        `gorm:"index;not null;default:6" json:"status"`
 	PrevStatus        int        `gorm:"not null;default:0" json:"prev_status"` // restore target from recycle bin
 	ExecMode          int        `gorm:"not null;default:0" json:"exec_mode"`
+	EpicID            uint64     `gorm:"index;not null;default:0" json:"epic_id"`
 	FeatureCategoryID uint64     `gorm:"index;not null;default:0" json:"feature_category_id"`
 	FuncAreaID        uint64     `gorm:"index;not null;default:0" json:"func_area_id"`
 	BillingPoints     float64    `gorm:"not null;default:0" json:"billing_points"`
@@ -393,6 +394,10 @@ func AllModels() []any {
 		&TestFixture{},
 		&TestRun{},
 		&TestRunItem{},
+		// M7: Project Panorama PRD & Epic Planning
+		&ProjectDoc{},
+		&ProjectDocRevision{},
+		&ProjectEpic{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

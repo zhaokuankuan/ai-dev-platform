@@ -333,6 +333,30 @@ func (s *Service) buildSystemPrompt(chat *model.SmartChat, projIDs []uint64) str
 		for _, pr := range projs {
 			sb.WriteString(fmt.Sprintf("- #%d %s（分支：%s）：%s\n", pr.ID, pr.Name, pr.DefaultBranch, pr.Description))
 		}
+		// Inject Pinned Project Panorama PRD & Active Epics so SmartChat always has global business context
+		var prdDocs []model.ProjectDoc
+		_ = s.db.Where("project_id IN ? AND pinned_to_ai = ?", projIDs, true).Order("sort ASC, id ASC").Limit(8).Find(&prdDocs).Error
+		if len(prdDocs) > 0 {
+			sb.WriteString("\n【项目全景需求文档 (PRD 蓝图)】\n")
+			var prdBuf strings.Builder
+			for _, d := range prdDocs {
+				prdBuf.WriteString(fmt.Sprintf("#### %s (v%d)\n%s\n", d.Title, d.Version, strings.TrimSpace(d.ContentMD)))
+			}
+			prdRunes := []rune(prdBuf.String())
+			if len(prdRunes) > 3500 {
+				sb.WriteString(string(prdRunes[:3500]) + "...\n")
+			} else {
+				sb.WriteString(prdBuf.String())
+			}
+		}
+		var epics []model.ProjectEpic
+		_ = s.db.Where("project_id IN ? AND status != ?", projIDs, "archived").Order("sort ASC, id ASC").Limit(10).Find(&epics).Error
+		if len(epics) > 0 {
+			sb.WriteString("\n【项目史诗 / 版本里程碑 (Epic)】\n")
+			for _, ep := range epics {
+				sb.WriteString(fmt.Sprintf("- Epic #%d [%s | %s] %s：%s\n", ep.ID, ep.VersionTag, ep.Status, ep.Title, ep.GoalMD))
+			}
+		}
 		var reqs []model.Requirement
 		_ = s.db.Where("project_id IN ? AND status != ?", projIDs, model.ReqStatusDeleted).Order("id DESC").Limit(15).Find(&reqs).Error
 		if len(reqs) > 0 {

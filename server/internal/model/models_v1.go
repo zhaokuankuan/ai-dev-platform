@@ -759,3 +759,57 @@ type TestRunItem struct {
 	ErrorMsg        string    `gorm:"type:text" json:"error_msg"`
 	CreatedAt       time.Time `json:"created_at"`
 }
+
+// ==================== M7: Project Panorama PRD & Epic Planning ====================
+
+type ProjectDoc struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64    `gorm:"index;not null" json:"project_id"`
+	Title         string    `gorm:"size:200;not null" json:"title"`
+	DocType       string    `gorm:"size:32;not null;default:'prd'" json:"doc_type"` // overview | business_flow | modules | architecture | roadmap | prd
+	ContentMD     string    `gorm:"type:text" json:"content_md"`
+	Version       int       `gorm:"not null;default:1" json:"version"`
+	PinnedToAI    bool      `gorm:"not null;default:true" json:"pinned_to_ai"`
+	Sort          int       `gorm:"not null;default:10" json:"sort"`
+	UpdatedByName string    `gorm:"size:64" json:"updated_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type ProjectDocRevision struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	DocID         uint64    `gorm:"index;not null" json:"doc_id"`
+	Version       int       `gorm:"not null" json:"version"`
+	Title         string    `gorm:"size:200" json:"title"`
+	ContentMD     string    `gorm:"type:text" json:"content_md"`
+	ChangeNote    string    `gorm:"size:500" json:"change_note"`
+	ChangedByName string    `gorm:"size:64" json:"changed_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type ProjectEpic struct {
+	ID             uint64     `gorm:"primaryKey" json:"id"`
+	TenantID       uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID      uint64     `gorm:"index;not null" json:"project_id"`
+	DocID          uint64     `gorm:"not null;default:0" json:"doc_id"`
+	Title          string     `gorm:"size:200;not null" json:"title"`
+	VersionTag     string     `gorm:"size:64" json:"version_tag"`
+	GoalMD         string     `gorm:"type:text" json:"goal_md"`
+	Status         string     `gorm:"size:24;not null;default:'planning'" json:"status"` // planning | in_progress | completed | archived
+	Priority       string     `gorm:"size:8;not null;default:'P1'" json:"priority"`      // P0 | P1 | P2
+	TargetDate     string     `gorm:"size:32" json:"target_date"`
+	Sort           int        `gorm:"not null;default:10" json:"sort"`
+	CreatedByName  string     `gorm:"size:64" json:"created_by_name"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	// Aggregated runtime stats
+	TotalReqs       int     `gorm:"-" json:"total_reqs"`
+	CompletedReqs   int     `gorm:"-" json:"completed_reqs"`
+	InDevReqs       int     `gorm:"-" json:"in_dev_reqs"`
+	TestingReqs     int     `gorm:"-" json:"testing_reqs"`
+	TotalPoints     float64 `gorm:"-" json:"total_points"`
+	ProgressPercent int     `gorm:"-" json:"progress_percent"`
+	TotalCostCNY    float64 `gorm:"-" json:"total_cost_cny"`
+}

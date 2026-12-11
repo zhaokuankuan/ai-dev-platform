@@ -33,6 +33,7 @@ type Handler struct {
 	OnWorkflowSlotFreed func(tenantID, projectID uint64)
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
 	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
+	OnSyncPRD           func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -133,6 +134,11 @@ func (h *Handler) List(c *gin.Context) {
 			q = q.Where("project_id = ?", pid)
 		}
 	}
+	if epicStr := c.Query("epic_id"); epicStr != "" {
+		if eid, err := strconv.ParseUint(epicStr, 10, 64); err == nil && eid > 0 {
+			q = q.Where("epic_id = ?", eid)
+		}
+	}
 	if statusesStr := strings.TrimSpace(c.Query("statuses")); statusesStr != "" {
 		var sts []int
 		for _, part := range strings.Split(statusesStr, ",") {
@@ -219,6 +225,7 @@ func (h *Handler) Create(c *gin.Context) {
 		BodyMD            string   `json:"body_md"`
 		Category          int      `json:"category"`
 		ExecMode          int      `json:"exec_mode"`
+		EpicID            uint64   `json:"epic_id"`
 		FeatureCategoryID uint64   `json:"feature_category_id"`
 		FuncAreaID        uint64   `json:"func_area_id"`
 		BillingPoints     float64  `json:"billing_points"`
@@ -294,6 +301,7 @@ func (h *Handler) Create(c *gin.Context) {
 		Category:          cat,
 		Status:            status,
 		ExecMode:          req.ExecMode,
+		EpicID:            req.EpicID,
 		FeatureCategoryID: req.FeatureCategoryID,
 		FuncAreaID:        req.FuncAreaID,
 		BillingPoints:     req.BillingPoints,
@@ -464,6 +472,7 @@ func (h *Handler) Update(c *gin.Context) {
 		BodyMD            *string  `json:"body_md"`
 		Category          *int     `json:"category"`
 		ExecMode          *int     `json:"exec_mode"`
+		EpicID            *uint64  `json:"epic_id"`
 		FeatureCategoryID *uint64  `json:"feature_category_id"`
 		FuncAreaID        *uint64  `json:"func_area_id"`
 		BillingPoints     *float64 `json:"billing_points"`
@@ -485,6 +494,9 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 	if body.ExecMode != nil {
 		req.ExecMode = *body.ExecMode
+	}
+	if body.EpicID != nil {
+		req.EpicID = *body.EpicID
 	}
 	if body.FeatureCategoryID != nil {
 		req.FeatureCategoryID = *body.FeatureCategoryID
@@ -1046,6 +1058,7 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 		CommitMessage  string `json:"commit_message"`
 		AutoPush       bool   `json:"auto_push"`
 		MergeToDefault bool   `json:"merge_to_default"`
+		SyncPRD        bool   `json:"sync_prd"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	now := time.Now()
@@ -1078,7 +1091,10 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 	if h.OnCompleted != nil {
 		go h.OnCompleted(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
 	}
-	httpx.OK(c, gin.H{"requirement": req, "git_result": gitResult, "git_error": gitErr})
+	if body.SyncPRD && h.OnSyncPRD != nil {
+		go h.OnSyncPRD(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+	}
+	httpx.OK(c, gin.H{"requirement": req, "git_result": gitResult, "git_error": gitErr, "prd_sync_triggered": body.SyncPRD})
 }
 
 func (h *Handler) TestBack(c *gin.Context) {
@@ -1849,6 +1865,8 @@ type EnrichedRequirement struct {
 	TesterName          string                 `json:"tester_name"`
 	FeatureCategoryName string                 `json:"feature_category_name"`
 	FuncAreaName        string                 `json:"func_area_name"`
+	EpicTitle           string                 `json:"epic_title"`
+	EpicVersionTag      string                 `json:"epic_version_tag"`
 	ModuleCount         int64                  `json:"module_count"`
 	PrereqIDs           []uint64               `json:"prereq_ids"`
 	DownstreamIDs       []uint64               `json:"downstream_ids"`
@@ -1882,6 +1900,12 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 	faMap := map[uint64]string{}
 	for _, fa := range fas {
 		faMap[fa.ID] = fa.Name
+	}
+	var epics []model.ProjectEpic
+	_ = h.db.Select("id, title, version_tag").Where("tenant_id = ?", p.User.TenantID).Find(&epics).Error
+	epicMap := map[uint64]model.ProjectEpic{}
+	for _, ep := range epics {
+		epicMap[ep.ID] = ep
 	}
 
 	reqIDs := make([]uint64, 0, len(reqs))
@@ -1943,6 +1967,8 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 			TesterName:          uMap[r.TesterID],
 			FeatureCategoryName: fcMap[r.FeatureCategoryID],
 			FuncAreaName:        faMap[r.FuncAreaID],
+			EpicTitle:           epicMap[r.EpicID].Title,
+			EpicVersionTag:      epicMap[r.EpicID].VersionTag,
 			ModuleCount:         mc,
 			PrereqIDs:           up,
 			DownstreamIDs:       dn,
@@ -1973,6 +1999,11 @@ func (h *Handler) ExportCSV(c *gin.Context) {
 	if pidStr := c.Query("project_id"); pidStr != "" {
 		if pid, err := strconv.ParseUint(pidStr, 10, 64); err == nil && pid > 0 {
 			q = q.Where("project_id = ?", pid)
+		}
+	}
+	if epicStr := c.Query("epic_id"); epicStr != "" {
+		if eid, err := strconv.ParseUint(epicStr, 10, 64); err == nil && eid > 0 {
+			q = q.Where("epic_id = ?", eid)
 		}
 	}
 	if stStr := strings.TrimSpace(c.Query("statuses")); stStr != "" {

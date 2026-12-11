@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -16,7 +16,7 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import { IconLink, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
-import { api, FlowCard, FlowColumn, ProjectItem, RequirementLog } from '../api/client';
+import { api, FlowCard, FlowColumn, ProjectEpic, ProjectItem, RequirementLog } from '../api/client';
 import { GanttItem, v1Api } from '../api/v1';
 import {
   ACTION_LABELS,
@@ -32,8 +32,14 @@ import { useUIStore } from '../stores/uiStore';
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [epics, setEpics] = useState<ProjectEpic[]>([]);
+  const [epicFilter, setEpicFilter] = useState<number | undefined>(() => {
+    const raw = Number(searchParams.get('epic_id') || 0);
+    return raw > 0 ? raw : undefined;
+  });
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.dashboardSummary>> | null>(null);
   const [columns, setColumns] = useState<FlowColumn[]>([]);
   const [edges, setEdges] = useState<{ requirement_id: number; prereq_id: number }[]>([]);
@@ -50,6 +56,28 @@ export const DashboardPage: React.FC = () => {
   const [detailId, setDetailId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
+  useEffect(() => {
+    const qPid = Number(searchParams.get('project_id') || 0);
+    if (qPid > 0 && qPid !== selectedProjectId) {
+      setSelectedProjectId(qPid);
+    }
+    const qEpic = Number(searchParams.get('epic_id') || 0);
+    if (qEpic > 0 && qEpic !== epicFilter) {
+      setEpicFilter(qEpic);
+    }
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setEpics([]);
+      return;
+    }
+    api
+      .planListEpics(selectedProjectId)
+      .then((r) => setEpics(r.items || []))
+      .catch(() => setEpics([]));
+  }, [selectedProjectId]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -58,6 +86,7 @@ export const DashboardPage: React.FC = () => {
         api.dashboardSummary(selectedProjectId),
         api.dashboardFlowBoard({
           project_id: selectedProjectId,
+          epic_id: epicFilter,
           include_draft: includeDraft ? 1 : 0,
           include_deleted: includeDeleted ? 1 : 0,
         }),
@@ -81,7 +110,7 @@ export const DashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId, includeDraft, includeDeleted]);
+  }, [selectedProjectId, epicFilter, includeDraft, includeDeleted]);
 
   useEffect(() => {
     loadAll();
@@ -134,9 +163,34 @@ export const DashboardPage: React.FC = () => {
             placeholder="全部可见项目"
             showClear
             value={selectedProjectId}
-            onChange={(v) => setSelectedProjectId(v ? Number(v) : undefined)}
+            onChange={(v) => {
+              setSelectedProjectId(v ? Number(v) : undefined);
+              setEpicFilter(undefined);
+              if (searchParams.has('epic_id') || searchParams.has('project_id')) {
+                setSearchParams({}, { replace: true });
+              }
+            }}
             optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
+          {selectedProjectId && epics.length > 0 && (
+            <Select
+              style={{ width: 210 }}
+              placeholder="按史诗 / 里程碑筛选"
+              showClear
+              value={epicFilter}
+              onChange={(v) => {
+                const next = v ? Number(v) : undefined;
+                setEpicFilter(next);
+                if (!next && searchParams.has('epic_id')) {
+                  setSearchParams({}, { replace: true });
+                }
+              }}
+              optionList={epics.map((ep) => ({
+                value: ep.id,
+                label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
+              }))}
+            />
+          )}
           {highlightId && (
             <Tag color="blue" closable onClose={() => setHighlightId(null)}>
               已高亮 #{highlightId} 前置链（上游 {chainSets.up.size} · 下游 {chainSets.down.size}）
@@ -253,6 +307,19 @@ export const DashboardPage: React.FC = () => {
                                     {cat && (
                                       <Tag size="small" color={cat.color} type="light">
                                         {cat.name}
+                                      </Tag>
+                                    )}
+                                    {(card.epic_version_tag || card.epic_title) && (
+                                      <Tag
+                                        size="small"
+                                        color="violet"
+                                        type="light"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (card.epic_id) setEpicFilter(card.epic_id);
+                                        }}
+                                      >
+                                        {card.epic_version_tag || card.epic_title}
                                       </Tag>
                                     )}
                                     {card.exec_mode === 2 && (

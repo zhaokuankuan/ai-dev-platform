@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { RequirementsPage } from './pages/RequirementsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { PlanningPage } from './pages/PlanningPage';
 import { QACenterPage } from './pages/QACenterPage';
 import { SmartChatPage } from './pages/SmartChatPage';
 import { SmartChatSharePage } from './pages/SmartChatSharePage';
@@ -57,6 +58,7 @@ export const App: React.FC = () => {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<ProtectedLayout />}>
           <Route index element={<DashboardPage />} />
+          <Route path="planning" element={<PlanningPage />} />
           <Route path="requirements" element={<RequirementsPage />} />
           <Route path="qa" element={<QACenterPage />} />
           <Route path="projects" element={<ProjectsPage />} />

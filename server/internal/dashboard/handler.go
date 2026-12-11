@@ -160,6 +160,11 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		}
 		q = q.Where("project_id IN ?", ids)
 	}
+	if epicStr := c.Query("epic_id"); epicStr != "" {
+		if eid, err := strconv.ParseUint(epicStr, 10, 64); err == nil && eid > 0 {
+			q = q.Where("epic_id = ?", eid)
+		}
+	}
 	var reqs []model.Requirement
 	_ = q.Order("status_changed_at DESC, id DESC").Find(&reqs).Error
 
@@ -175,6 +180,12 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 	pMap := map[uint64]model.Project{}
 	for _, pr := range projs {
 		pMap[pr.ID] = pr
+	}
+	var epics []model.ProjectEpic
+	_ = h.db.Select("id, title, version_tag").Where("tenant_id = ?", p.User.TenantID).Find(&epics).Error
+	eMap := map[uint64]model.ProjectEpic{}
+	for _, ep := range epics {
+		eMap[ep.ID] = ep
 	}
 
 	// Latest test report per requirement & queued workflow runs
@@ -246,6 +257,9 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		TestPassedCount  int       `json:"test_passed_count"`
 		TestFailedCount  int       `json:"test_failed_count"`
 		QueuedWorkflow   bool      `json:"queued_workflow"`
+		EpicID           uint64    `json:"epic_id"`
+		EpicTitle        string    `json:"epic_title"`
+		EpicVersionTag   string    `json:"epic_version_tag"`
 	}
 
 	byStatus := map[int][]cardDTO{}
@@ -287,6 +301,9 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			TestPassedCount:  rep.PassedCount,
 			TestFailedCount:  rep.FailedCount,
 			QueuedWorkflow:   queuedReq[r.ID],
+			EpicID:           r.EpicID,
+			EpicTitle:        eMap[r.EpicID].Title,
+			EpicVersionTag:   eMap[r.EpicID].VersionTag,
 		})
 	}
 
