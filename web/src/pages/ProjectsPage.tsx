@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
+  ButtonGroup,
   Checkbox,
+  Dropdown,
+  Empty,
   Input,
   Modal,
   Select,
   SideSheet,
   Space,
+  Spin,
   Switch,
   TabPane,
   Table,
@@ -14,9 +18,25 @@ import {
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconPlay, IconPlus, IconRefresh, IconSetting, IconStop, IconUserGroup } from '@douyinfe/semi-icons';
+import {
+  IconApps,
+  IconBranch,
+  IconDelete,
+  IconEdit,
+  IconExternalOpen,
+  IconFolder,
+  IconList,
+  IconMore,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSetting,
+  IconStop,
+  IconUserGroup,
+} from '@douyinfe/semi-icons';
 import {
   api,
   FeatureCategory,
@@ -31,16 +51,25 @@ import { formatDateTime } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
 
 const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
-  healthy: { label: '测试环境运行中', color: 'green' },
-  starting: { label: '测试环境启动中', color: 'blue' },
-  unhealthy: { label: '测试环境异常', color: 'red' },
-  stopped: { label: '测试环境已停止', color: 'grey' },
+  healthy: { label: '测试运行中', color: 'green' },
+  starting: { label: '测试启动中', color: 'blue' },
+  unhealthy: { label: '测试异常', color: 'red' },
+  stopped: { label: '测试已停止', color: 'grey' },
 };
 
 export const ProjectsPage: React.FC = () => {
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
+  const [viewMode, setViewMode] = useState<'card' | 'list'>(() => {
+    const saved = localStorage.getItem('aidev_projects_view_mode');
+    return saved === 'card' || saved === 'list' ? saved : 'card';
+  });
+
+  const switchView = (m: 'card' | 'list') => {
+    setViewMode(m);
+    localStorage.setItem('aidev_projects_view_mode', m);
+  };
 
   // Project create/edit modal
   const [formOpen, setFormOpen] = useState(false);
@@ -241,10 +270,130 @@ export const ProjectsPage: React.FC = () => {
 
   const projectScopedLeaves = permTree.flatMap((g) => (g.children || []).filter((c) => c.scope === 2));
 
+  const handleQuickStartTest = async (r: ProjectItem) => {
+    setDeployingId(r.id);
+    try {
+      const res = await api.deployTestEnv(r.id);
+      Toast.success(`已触发测试环境启动（会话 ${res.session_name}），正在自动健康探测`);
+      load();
+    } finally {
+      setDeployingId(null);
+    }
+  };
+
+  const handleQuickStopTest = async (r: ProjectItem) => {
+    await api.stopTestEnv(r.id);
+    Toast.success('已发送停止测试环境命令');
+    load();
+  };
+
+  const renderFlowSwitches = (r: ProjectItem) => {
+    const flowTags: { label: string; color: 'purple' | 'orange' | 'cyan' | 'green' }[] = [];
+    if (r.enable_release_stage) flowTags.push({ label: '待上线', color: 'purple' });
+    if (r.skip_review) flowTags.push({ label: '免审', color: 'orange' });
+    if (r.auto_start_dev) flowTags.push({ label: '自动进开发', color: 'green' });
+    if (r.auto_workflow) flowTags.push({ label: '自动工作流', color: 'cyan' });
+
+    const opsTags: { label: string; color: 'teal' | 'lime' | 'indigo' | 'blue' | 'grey' }[] = [];
+    if (r.auto_deploy_test) opsTags.push({ label: '自动启测试', color: 'teal' });
+    if (r.auto_smoke_test) opsTags.push({ label: '冒烟门禁', color: 'lime' });
+    if (r.git_branch_isolate) opsTags.push({ label: '分支隔离', color: 'blue' });
+    opsTags.push(
+      r.concurrency_mode === 'worktree'
+        ? { label: 'Worktree并行', color: 'indigo' }
+        : r.concurrency_mode === 'parallel'
+          ? { label: '自由并行', color: 'grey' }
+          : { label: '串行排队', color: 'grey' }
+    );
+
+    return (
+      <div className="proj-switches-box">
+        <div className="proj-switch-row">
+          <span className="proj-switch-cat">流程</span>
+          <div className="proj-switch-tags">
+            {flowTags.length > 0 ? (
+              flowTags.map((t) => (
+                <Tag key={t.label} size="small" color={t.color} type="light">
+                  {t.label}
+                </Tag>
+              ))
+            ) : (
+              <Tag size="small" color="grey" type="ghost">标准人工</Tag>
+            )}
+          </div>
+        </div>
+        <div className="proj-switch-row">
+          <span className="proj-switch-cat">交付</span>
+          <div className="proj-switch-tags">
+            {opsTags.map((t) => (
+              <Tag key={t.label} size="small" color={t.color} type="light">
+                {t.label}
+              </Tag>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMoreMenu = (r: ProjectItem) => (
+    <Dropdown
+      trigger="click"
+      position="bottomRight"
+      render={
+        <Dropdown.Menu>
+          {r.test_env_url && (
+            <Dropdown.Item
+              icon={<IconExternalOpen />}
+              onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
+            >
+              打开测试环境
+            </Dropdown.Item>
+          )}
+          {r.test_start_cmd && (
+            <Dropdown.Item icon={<IconPlay />} onClick={() => handleQuickStartTest(r)}>
+              启动 / 重启测试环境
+            </Dropdown.Item>
+          )}
+          {r.test_stop_cmd && (
+            <Dropdown.Item icon={<IconStop />} onClick={() => handleQuickStopTest(r)}>
+              停止测试环境
+            </Dropdown.Item>
+          )}
+          {(r.test_env_url || r.test_start_cmd || r.test_stop_cmd) && <Dropdown.Divider />}
+          {r.status === 1 ? (
+            <Dropdown.Item
+              type="warning"
+              onClick={async () => {
+                await api.archiveProject(r.id);
+                Toast.success('项目已归档');
+                load();
+              }}
+            >
+              归档项目
+            </Dropdown.Item>
+          ) : (
+            <Dropdown.Item
+              onClick={async () => {
+                await api.unarchiveProject(r.id);
+                Toast.success('已恢复为进行中');
+                load();
+              }}
+            >
+              恢复项目
+            </Dropdown.Item>
+          )}
+        </Dropdown.Menu>
+      }
+    >
+      <Button size="small" theme="borderless" icon={<IconMore />} aria-label="更多操作" />
+    </Dropdown>
+  );
+
   return (
     <div>
       <div className="page-toolbar">
-        <Space>
+        <Space wrap>
           <Typography.Title heading={4} style={{ margin: 0 }}>
             项目管理
           </Typography.Title>
@@ -256,8 +405,29 @@ export const ProjectsPage: React.FC = () => {
             onChange={setKeyword}
             onEnterPress={load}
           />
+          <Tag size="small" type="light" color="blue">
+            共 {items.length} 个项目
+          </Tag>
         </Space>
-        <Space>
+        <Space wrap>
+          <ButtonGroup size="small" type="tertiary">
+            <Button
+              theme={viewMode === 'card' ? 'solid' : 'light'}
+              type={viewMode === 'card' ? 'primary' : 'tertiary'}
+              icon={<IconApps />}
+              onClick={() => switchView('card')}
+            >
+              卡片
+            </Button>
+            <Button
+              theme={viewMode === 'list' ? 'solid' : 'light'}
+              type={viewMode === 'list' ? 'primary' : 'tertiary'}
+              icon={<IconList />}
+              onClick={() => switchView('list')}
+            >
+              列表
+            </Button>
+          </ButtonGroup>
           <Button icon={<IconRefresh />} onClick={load} loading={loading}>
             刷新
           </Button>
@@ -267,148 +437,257 @@ export const ProjectsPage: React.FC = () => {
         </Space>
       </div>
 
-      <Table
-        loading={loading}
-        rowKey="id"
-        dataSource={items}
-        pagination={false}
-        columns={[
-          { title: 'ID', dataIndex: 'id', width: 65, render: (v) => `#${v}` },
-          {
-            title: '项目名称',
-            dataIndex: 'name',
-            render: (t, r) => (
-              <div>
-                <Space>
-                  <b>{t}</b>
-                  {r.code && <Tag size="small" type="light">{r.code}</Tag>}
-                  <Tag size="small" color={r.status === 1 ? 'green' : 'grey'}>
-                    {r.status === 1 ? '进行中' : '已归档'}
-                  </Tag>
-                </Space>
-                {r.description && (
-                  <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>{r.description}</div>
-                )}
-              </div>
-            ),
-          },
-          {
-            title: '代码仓库 / 分支',
-            render: (_, r) => (
-              <div style={{ fontSize: 12 }}>
-                <div>{r.git_url || r.local_workdir || '未配置'}</div>
-                <Typography.Text type="tertiary" size="small">默认分支：{r.default_branch}</Typography.Text>
-              </div>
-            ),
-          },
-          {
-            title: '流程开关',
-            width: 210,
-            render: (_, r) => (
-              <Space wrap spacing={4}>
-                {r.enable_release_stage && <Tag size="small" color="purple">待上线环节</Tag>}
-                {r.skip_review && <Tag size="small" color="orange">需求免审</Tag>}
-                {r.auto_workflow && <Tag size="small" color="cyan">自动工作流</Tag>}
-                {r.auto_start_dev && <Tag size="small" color="green">自动进开发</Tag>}
-                {r.auto_deploy_test && <Tag size="small" color="teal">自动启测试环境</Tag>}
-                {r.auto_smoke_test && <Tag size="small" color="lime">自动冒烟门禁</Tag>}
-                {r.concurrency_mode === 'worktree' ? (
-                  <Tag size="small" color="indigo">Worktree并行</Tag>
+      {viewMode === 'card' ? (
+        loading && items.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 60 }}>
+            <Spin size="large" />
+          </div>
+        ) : items.length === 0 ? (
+          <Empty description="暂无项目，点击右上角「新建项目」开始" />
+        ) : (
+          <div className="proj-card-grid">
+            {items.map((r) => {
+              const testMeta = r.test_status ? TEST_STATUS_META[r.test_status] : undefined;
+              const repoDisplay = r.git_url || r.local_workdir || '未配置代码仓库 / 本地目录';
+              return (
+                <div key={r.id} className="proj-card">
+                  {/* Card Header: Name on Left, Statuses cleanly separated on Right */}
+                  <div className="proj-card-head">
+                    <div className="proj-card-title-wrap">
+                      <span className="proj-card-id">#{r.id}</span>
+                      <Tooltip content={r.name}>
+                        <span className="proj-card-name">{r.name}</span>
+                      </Tooltip>
+                      {r.code && (
+                        <Tag size="small" type="light" color="blue">
+                          {r.code}
+                        </Tag>
+                      )}
+                    </div>
+                    <Space spacing={5} style={{ flexShrink: 0 }}>
+                      <Tag size="small" color={r.status === 1 ? 'green' : 'grey'} type="light">
+                        {r.status === 1 ? '进行中' : '已归档'}
+                      </Tag>
+                      {testMeta && (
+                        <Tag size="small" color={testMeta.color} type="solid">
+                          {testMeta.label}
+                        </Tag>
+                      )}
+                    </Space>
+                  </div>
+
+                  {/* Description */}
+                  <div className="proj-card-desc">
+                    {r.description || '暂无项目简介，可在「编辑」中补充项目说明与开发规范'}
+                  </div>
+
+                  {/* Separated Repo & Branch Info Box */}
+                  <div className="proj-card-meta-box">
+                    <div className="proj-meta-row">
+                      <span className="proj-meta-label">
+                        <IconFolder size="small" /> 仓库 / 目录
+                      </span>
+                      <Tooltip content={repoDisplay}>
+                        <span className="proj-meta-value mono">{repoDisplay}</span>
+                      </Tooltip>
+                    </div>
+                    <div className="proj-meta-row">
+                      <span className="proj-meta-label">
+                        <IconBranch size="small" /> 默认分支
+                      </span>
+                      <Tag size="small" color="cyan" type="light">
+                        {r.default_branch || 'main'}
+                      </Tag>
+                    </div>
+                  </div>
+
+                  {/* Metrics Bar */}
+                  <div className="proj-card-stats">
+                    <div className="proj-stat-cell">
+                      <span className="proj-stat-num">{r.member_count || 0}</span>
+                      <span className="proj-stat-lbl">成员</span>
+                    </div>
+                    <div className="proj-stat-cell">
+                      <span className="proj-stat-num">{r.req_count || 0}</span>
+                      <span className="proj-stat-lbl">总需求</span>
+                    </div>
+                    <div className="proj-stat-cell">
+                      <span className="proj-stat-num">{r.active_reqs || 0}</span>
+                      <span className="proj-stat-lbl">进行中需求</span>
+                    </div>
+                    <div className="proj-stat-cell">
+                      <span className="proj-stat-time">{formatDateTime(r.created_at).slice(0, 10)}</span>
+                      <span className="proj-stat-lbl">创建日期</span>
+                    </div>
+                  </div>
+
+                  {/* Grouped Flow Switches */}
+                  <div className="proj-card-switches">{renderFlowSwitches(r)}</div>
+
+                  {/* Clean Action Footer */}
+                  <div className="proj-card-footer">
+                    <Space spacing={6}>
+                      {r.test_start_cmd && (
+                        <Button
+                          size="small"
+                          type="secondary"
+                          theme="light"
+                          icon={<IconPlay />}
+                          loading={deployingId === r.id}
+                          onClick={() => handleQuickStartTest(r)}
+                        >
+                          启测试
+                        </Button>
+                      )}
+                      {r.test_env_url && (
+                        <Button
+                          size="small"
+                          theme="borderless"
+                          icon={<IconExternalOpen />}
+                          onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
+                        >
+                          打开测试
+                        </Button>
+                      )}
+                    </Space>
+                    <Space spacing={4}>
+                      <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
+                        治理与发布
+                      </Button>
+                      <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                        编辑
+                      </Button>
+                      {renderMoreMenu(r)}
+                    </Space>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        <Table
+          loading={loading}
+          rowKey="id"
+          dataSource={items}
+          pagination={false}
+          scroll={{ x: 1260 }}
+          columns={[
+            { title: 'ID', dataIndex: 'id', width: 64, render: (v) => <span className="proj-card-id">#{v}</span> },
+            {
+              title: '项目名称',
+              dataIndex: 'name',
+              width: 210,
+              render: (t, r) => (
+                <div>
+                  <Space spacing={6} wrap>
+                    <b style={{ fontSize: 13.5 }}>{t}</b>
+                    {r.code && (
+                      <Tag size="small" type="light" color="blue">
+                        {r.code}
+                      </Tag>
+                    )}
+                  </Space>
+                  {r.description && (
+                    <Typography.Text
+                      type="tertiary"
+                      size="small"
+                      ellipsis={{ showTooltip: true }}
+                      style={{ display: 'block', marginTop: 3, maxWidth: 190 }}
+                    >
+                      {r.description}
+                    </Typography.Text>
+                  )}
+                </div>
+              ),
+            },
+            {
+              title: '项目状态',
+              width: 128,
+              render: (_, r) => {
+                const testMeta = r.test_status ? TEST_STATUS_META[r.test_status] : undefined;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' }}>
+                    <Tag size="small" color={r.status === 1 ? 'green' : 'grey'} type="light">
+                      {r.status === 1 ? '进行中' : '已归档'}
+                    </Tag>
+                    {testMeta && (
+                      <Tag size="small" color={testMeta.color} type="solid">
+                        {testMeta.label}
+                      </Tag>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              title: '代码仓库 / 目录',
+              width: 220,
+              render: (_, r) => {
+                const repoText = r.git_url || r.local_workdir || '';
+                return repoText ? (
+                  <Tooltip content={repoText}>
+                    <span className="proj-table-repo">{repoText}</span>
+                  </Tooltip>
                 ) : (
-                  <Tag size="small" color="grey">串行排队</Tag>
-                )}
-                {r.test_status && TEST_STATUS_META[r.test_status] && (
-                  <Tag size="small" color={TEST_STATUS_META[r.test_status].color} type="solid">
-                    {TEST_STATUS_META[r.test_status].label}
-                  </Tag>
-                )}
-              </Space>
-            ),
-          },
-          {
-            title: '成员 / 需求',
-            width: 120,
-            render: (_, r) => `${r.member_count || 0} 人 / ${r.req_count || 0} 条`,
-          },
-          { title: '创建时间', dataIndex: 'created_at', width: 145, render: (v) => formatDateTime(v) },
-          {
-            title: '操作',
-            width: 310,
-            render: (_, r) => (
-              <Space spacing={4} wrap>
-                {r.test_start_cmd && (
-                  <Button
-                    size="small"
-                    icon={<IconPlay />}
-                    type="secondary"
-                    theme="light"
-                    loading={deployingId === r.id}
-                    onClick={async () => {
-                      setDeployingId(r.id);
-                      try {
-                        const res = await api.deployTestEnv(r.id);
-                        Toast.success(`已触发测试环境启动（会话 ${res.session_name}），正在自动健康探测`);
-                        load();
-                      } finally {
-                        setDeployingId(null);
-                      }
-                    }}
-                  >
-                    启测试
+                  <Typography.Text type="tertiary" size="small">
+                    未配置
+                  </Typography.Text>
+                );
+              },
+            },
+            {
+              title: '默认分支',
+              dataIndex: 'default_branch',
+              width: 105,
+              render: (v) => (
+                <Tag size="small" color="cyan" type="light" prefixIcon={<IconBranch />}>
+                  {v || 'main'}
+                </Tag>
+              ),
+            },
+            {
+              title: '流程开关',
+              width: 280,
+              render: (_, r) => renderFlowSwitches(r),
+            },
+            {
+              title: '成员 / 需求',
+              width: 105,
+              render: (_, r) => (
+                <div style={{ fontSize: 12, lineHeight: 1.6 }}>
+                  <div>{r.member_count || 0} 位成员</div>
+                  <Typography.Text type="tertiary" size="small">
+                    {r.req_count || 0} 条需求
+                  </Typography.Text>
+                </div>
+              ),
+            },
+            {
+              title: '创建时间',
+              dataIndex: 'created_at',
+              width: 135,
+              render: (v) => <span style={{ fontSize: 12 }}>{formatDateTime(v)}</span>,
+            },
+            {
+              title: '操作',
+              width: 210,
+              fixed: 'right' as const,
+              render: (_, r) => (
+                <div className="proj-action-bar">
+                  <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
+                    治理与发布
                   </Button>
-                )}
-                {r.test_stop_cmd && (
-                  <Button
-                    size="small"
-                    icon={<IconStop />}
-                    type="warning"
-                    theme="borderless"
-                    onClick={async () => {
-                      await api.stopTestEnv(r.id);
-                      Toast.success('已发送停止测试环境命令');
-                      load();
-                    }}
-                  >
-                    停测试
+                  <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                    编辑
                   </Button>
-                )}
-                <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
-                  治理与发布
-                </Button>
-                <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                  编辑
-                </Button>
-                {r.status === 1 ? (
-                  <Button
-                    size="small"
-                    type="warning"
-                    theme="borderless"
-                    onClick={async () => {
-                      await api.archiveProject(r.id);
-                      Toast.success('项目已归档');
-                      load();
-                    }}
-                  >
-                    归档
-                  </Button>
-                ) : (
-                  <Button
-                    size="small"
-                    theme="borderless"
-                    onClick={async () => {
-                      await api.unarchiveProject(r.id);
-                      Toast.success('已恢复为进行中');
-                      load();
-                    }}
-                  >
-                    恢复
-                  </Button>
-                )}
-              </Space>
-            ),
-          },
-        ]}
-      />
+                  {renderMoreMenu(r)}
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
 
       {/* Create / Edit Project Modal */}
       <Modal
