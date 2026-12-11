@@ -53,7 +53,8 @@ type Server struct {
 	sseMu      sync.Mutex
 	sseClients map[string]chan []byte
 
-	OnEnterTesting func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnEnterTesting      func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnWorkflowSlotFreed func(tenantID, projectID uint64)
 }
 
 func NewServer(db *gorm.DB, reqSvc *requirement.Service, scSvc *smartchat.Service, termHub *term.Hub, telemetry store.TelemetryStore) *Server {
@@ -441,7 +442,80 @@ func (s *Server) registerAllTools() {
 			if r.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && s.OnEnterTesting != nil {
 				s.OnEnterTesting(key.TenantID, key.UserID, "MCP:"+key.Name, r.ID, fmt.Sprintf("需求 #%d 开发完成(MCP 100%%)进入待测试", r.ID))
 			}
+			if prog == 100 && s.OnWorkflowSlotFreed != nil {
+				go s.OnWorkflowSlotFreed(key.TenantID, r.ProjectID)
+			}
 			return r, nil
+		},
+	})
+	s.register(ToolDef{
+		Name: "submit_test_report", Category: "需求管理", WriteOp: true, Description: "提交结构化自测/验收测试报告（用例通过数、失败数、命令、日志与截图路径），沉淀至需求「验收报告」页",
+		InputSchema: objSchema(map[string]any{
+			"requirement_id": intProp("需求 ID"),
+			"status":         strProp("passed | failed | partial"),
+			"summary":        strProp("测试摘要结论"),
+			"command":        strProp("执行的测试命令"),
+			"passed_count":   intProp("通过用例数"),
+			"failed_count":   intProp("失败用例数"),
+			"skipped_count":  intProp("跳过用例数"),
+			"duration_ms":    intProp("耗时毫秒数"),
+			"output_log":     strProp("测试输出日志"),
+			"checks":         map[string]any{"type": "array", "description": "检查项数组 [{name, passed, detail}]"},
+			"screenshots":    map[string]any{"type": "array", "description": "截图 URL 或路径数组"},
+		}, "requirement_id", "summary"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			id := argUint(args, "requirement_id")
+			var r model.Requirement
+			if err := s.db.First(&r, id).Error; err != nil {
+				return nil, errors.New("需求不存在")
+			}
+			passed := argInt(args, "passed_count")
+			failed := argInt(args, "failed_count")
+			skipped := argInt(args, "skipped_count")
+			st := strings.TrimSpace(argStr(args, "status"))
+			if st == "" {
+				if failed > 0 {
+					st = "failed"
+				} else {
+					st = "passed"
+				}
+			}
+			checksB, _ := json.Marshal(args["checks"])
+			if string(checksB) == "null" {
+				checksB = []byte("[]")
+			}
+			shotsB, _ := json.Marshal(args["screenshots"])
+			if string(shotsB) == "null" {
+				shotsB = []byte("[]")
+			}
+			now := time.Now()
+			rep := model.RequirementTestReport{
+				TenantID:        key.TenantID,
+				RequirementID:   r.ID,
+				ProjectID:       r.ProjectID,
+				Status:          st,
+				Summary:         strings.TrimSpace(argStr(args, "summary")),
+				Command:         strings.TrimSpace(argStr(args, "command")),
+				PassedCount:     passed,
+				FailedCount:     failed,
+				SkippedCount:    skipped,
+				DurationMs:      int64(argInt(args, "duration_ms")),
+				OutputLog:       argStr(args, "output_log"),
+				ChecksJSON:      string(checksB),
+				ScreenshotsJSON: string(shotsB),
+				CreatedByName:   "MCP:" + key.Name,
+				CreatedAt:       now,
+			}
+			if err := s.db.Create(&rep).Error; err != nil {
+				return nil, err
+			}
+			_ = s.db.Create(&model.RequirementLog{
+				TenantID: key.TenantID, RequirementID: r.ID, ProjectID: r.ProjectID,
+				Action: "test_report", FromStatus: r.Status, ToStatus: r.Status,
+				Note:      fmt.Sprintf("AI 提交自测报告（%s · 通过 %d / 失败 %d）：%s", rep.Status, rep.PassedCount, rep.FailedCount, rep.Summary),
+				CreatedBy: key.UserID, CreatedByName: "MCP:" + key.Name, CreatedAt: now,
+			}).Error
+			return rep, nil
 		},
 	})
 	s.register(ToolDef{

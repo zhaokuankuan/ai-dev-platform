@@ -87,8 +87,16 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		_, _ = wfSvc.AutoDeployTestEnvIfEnabled(tenantID, userID, userName, reqID, reason)
 	}
 	reqHandler.OnEnterTesting = autoDeployTest
+	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
+	reqHandler.OnAutoCommit = wfSvc.CommitProjectGit
+	reqHandler.OnCompleted = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
+		wfSvc.AutoDeployEnvsForStatus(tenantID, userID, userName, projectID, reqID, model.ReqStatusCompleted)
+	}
 	mcpSrv.OnEnterTesting = autoDeployTest
+	mcpSrv.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
 	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
+	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
+	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
 
 	// Wire SmartChat CLI-mode dispatch into TermHub
 	scSvc.OnCLIDispatch = func(chat *model.SmartChat, msg *model.SmartChatMessage) error {

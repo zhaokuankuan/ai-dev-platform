@@ -285,10 +285,26 @@ export const DashboardPage: React.FC = () => {
                                         返工×{card.back_count}
                                       </Tag>
                                     )}
+                                    {card.queued_workflow && !card.ai_locked && (
+                                      <Tag size="small" color="amber" type="light">
+                                        串行排队中
+                                      </Tag>
+                                    )}
+                                    {card.latest_test_status && (
+                                      <Tag
+                                        size="small"
+                                        color={card.latest_test_status === 'passed' ? 'green' : card.latest_test_status === 'failed' ? 'red' : 'orange'}
+                                        type="light"
+                                      >
+                                        {card.latest_test_status === 'passed'
+                                          ? `自测通过(${card.test_passed_count || 0})`
+                                          : `自测失败(${card.test_failed_count || 0})`}
+                                      </Tag>
+                                    )}
                                     {card.status === 4 && card.test_env_url && (
                                       <Tag
                                         size="small"
-                                        color="teal"
+                                        color={card.test_status === 'unhealthy' ? 'red' : 'teal'}
                                         type="solid"
                                         style={{ cursor: 'pointer' }}
                                         onClick={(e) => {
@@ -296,7 +312,7 @@ export const DashboardPage: React.FC = () => {
                                           window.open(card.test_env_url, '_blank', 'noopener,noreferrer');
                                         }}
                                       >
-                                        打开测试环境
+                                        {card.test_status === 'unhealthy' ? '测试环境异常' : '打开测试环境'}
                                       </Tag>
                                     )}
                                     {card.status === 4 && (card.test_session_name || card.has_test_cmd) && (

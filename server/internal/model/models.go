@@ -115,8 +115,19 @@ type Project struct {
 	AutoStartDev       bool       `gorm:"not null;default:false" json:"auto_start_dev"`
 	AutoDeployTest     bool       `gorm:"not null;default:false" json:"auto_deploy_test"`
 	TestStartCmd       string     `gorm:"type:text" json:"test_start_cmd"`
+	TestStopCmd        string     `gorm:"type:text" json:"test_stop_cmd"`
 	TestEnvURL         string     `gorm:"size:512" json:"test_env_url"`
+	TestHealthURL      string     `gorm:"size:512" json:"test_health_url"`
 	TestSessionName    string     `gorm:"size:128" json:"test_session_name"`
+	TestStatus         string     `gorm:"size:24;default:'unknown'" json:"test_status"` // unknown | starting | healthy | unhealthy | stopped
+	TestStatusMsg      string     `gorm:"type:text" json:"test_status_msg"`
+	TestCheckedAt      *time.Time `json:"test_checked_at"`
+	GitBranchIsolate   bool       `gorm:"not null;default:false" json:"git_branch_isolate"`
+	ConcurrencyMode    string     `gorm:"size:24;default:'serial'" json:"concurrency_mode"` // serial | worktree | parallel
+	MaxConcurrentRuns  int        `gorm:"not null;default:1" json:"max_concurrent_runs"`
+	TechStack          string     `gorm:"size:32;default:'custom'" json:"tech_stack"`
+	CodingRules        string     `gorm:"type:text" json:"coding_rules"`
+	DefaultWorkflowID  uint64     `gorm:"not null;default:0" json:"default_workflow_id"`
 	CreatedBy          uint64     `gorm:"index;not null" json:"created_by"`
 	ArchivedAt         *time.Time `json:"archived_at"`
 	CreatedAt          time.Time  `json:"created_at"`
@@ -371,6 +382,10 @@ func AllModels() []any {
 		&AgentEnvState{},
 		&IMChannel{},
 		&AgentPlanQuota{},
+		// M5: Delivery, Quality & Multi-Env Deploy
+		&RequirementTestReport{},
+		&ProjectEnvironment{},
+		&DeploymentRecord{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

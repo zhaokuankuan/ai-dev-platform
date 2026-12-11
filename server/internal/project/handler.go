@@ -14,10 +14,12 @@ import (
 )
 
 type Handler struct {
-	db              *gorm.DB
-	authSvc         *auth.Service
-	audit           *auth.AuditLogger
-	OnDeployTestEnv func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
+	db                *gorm.DB
+	authSvc           *auth.Service
+	audit             *auth.AuditLogger
+	OnDeployTestEnv   func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
+	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
+	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -33,6 +35,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/projects/:id/archive", h.ArchiveProject)
 	rg.POST("/projects/:id/unarchive", h.UnarchiveProject)
 	rg.POST("/projects/:id/deploy-test-env", h.DeployTestEnv)
+	rg.POST("/projects/:id/stop-test-env", h.StopTestEnv)
+	rg.POST("/projects/:id/check-test-health", h.CheckTestHealth)
 	rg.DELETE("/projects/:id", auth.RequireGlobalPerm(auth.PermProjectDelete), h.DeleteProject)
 
 	// Members & project-scoped RBAC
@@ -145,8 +149,16 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		AutoStartDev       bool   `json:"auto_start_dev"`
 		AutoDeployTest     bool   `json:"auto_deploy_test"`
 		TestStartCmd       string `json:"test_start_cmd"`
+		TestStopCmd        string `json:"test_stop_cmd"`
 		TestEnvURL         string `json:"test_env_url"`
+		TestHealthURL      string `json:"test_health_url"`
 		TestSessionName    string `json:"test_session_name"`
+		GitBranchIsolate   bool   `json:"git_branch_isolate"`
+		ConcurrencyMode    string `json:"concurrency_mode"`
+		MaxConcurrentRuns  int    `json:"max_concurrent_runs"`
+		TechStack          string `json:"tech_stack"`
+		CodingRules        string `json:"coding_rules"`
+		DefaultWorkflowID  uint64 `json:"default_workflow_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		httpx.BadRequest(c, "项目名称不能为空")
@@ -159,6 +171,18 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	enableRelease := true
 	if req.EnableReleaseStage != nil {
 		enableRelease = *req.EnableReleaseStage
+	}
+	concMode := strings.TrimSpace(req.ConcurrencyMode)
+	if concMode == "" {
+		concMode = "serial"
+	}
+	maxConc := req.MaxConcurrentRuns
+	if maxConc <= 0 {
+		maxConc = 1
+	}
+	techStack := strings.TrimSpace(req.TechStack)
+	if techStack == "" {
+		techStack = "custom"
 	}
 	proj := model.Project{
 		TenantID:           p.User.TenantID,
@@ -175,8 +199,17 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		AutoStartDev:       req.AutoStartDev,
 		AutoDeployTest:     req.AutoDeployTest,
 		TestStartCmd:       strings.TrimSpace(req.TestStartCmd),
+		TestStopCmd:        strings.TrimSpace(req.TestStopCmd),
 		TestEnvURL:         strings.TrimSpace(req.TestEnvURL),
+		TestHealthURL:      strings.TrimSpace(req.TestHealthURL),
 		TestSessionName:    strings.TrimSpace(req.TestSessionName),
+		TestStatus:         "unknown",
+		GitBranchIsolate:   req.GitBranchIsolate,
+		ConcurrencyMode:    concMode,
+		MaxConcurrentRuns:  maxConc,
+		TechStack:          techStack,
+		CodingRules:        strings.TrimSpace(req.CodingRules),
+		DefaultWorkflowID:  req.DefaultWorkflowID,
 		CreatedBy:          p.User.ID,
 	}
 	if err := h.db.Create(&proj).Error; err != nil {
@@ -256,8 +289,16 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		AutoStartDev       *bool   `json:"auto_start_dev"`
 		AutoDeployTest     *bool   `json:"auto_deploy_test"`
 		TestStartCmd       *string `json:"test_start_cmd"`
+		TestStopCmd        *string `json:"test_stop_cmd"`
 		TestEnvURL         *string `json:"test_env_url"`
+		TestHealthURL      *string `json:"test_health_url"`
 		TestSessionName    *string `json:"test_session_name"`
+		GitBranchIsolate   *bool   `json:"git_branch_isolate"`
+		ConcurrencyMode    *string `json:"concurrency_mode"`
+		MaxConcurrentRuns  *int    `json:"max_concurrent_runs"`
+		TechStack          *string `json:"tech_stack"`
+		CodingRules        *string `json:"coding_rules"`
+		DefaultWorkflowID  *uint64 `json:"default_workflow_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "参数错误")
@@ -299,11 +340,35 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if req.TestStartCmd != nil {
 		proj.TestStartCmd = strings.TrimSpace(*req.TestStartCmd)
 	}
+	if req.TestStopCmd != nil {
+		proj.TestStopCmd = strings.TrimSpace(*req.TestStopCmd)
+	}
 	if req.TestEnvURL != nil {
 		proj.TestEnvURL = strings.TrimSpace(*req.TestEnvURL)
 	}
+	if req.TestHealthURL != nil {
+		proj.TestHealthURL = strings.TrimSpace(*req.TestHealthURL)
+	}
 	if req.TestSessionName != nil {
 		proj.TestSessionName = strings.TrimSpace(*req.TestSessionName)
+	}
+	if req.GitBranchIsolate != nil {
+		proj.GitBranchIsolate = *req.GitBranchIsolate
+	}
+	if req.ConcurrencyMode != nil && strings.TrimSpace(*req.ConcurrencyMode) != "" {
+		proj.ConcurrencyMode = strings.TrimSpace(*req.ConcurrencyMode)
+	}
+	if req.MaxConcurrentRuns != nil && *req.MaxConcurrentRuns > 0 {
+		proj.MaxConcurrentRuns = *req.MaxConcurrentRuns
+	}
+	if req.TechStack != nil && strings.TrimSpace(*req.TechStack) != "" {
+		proj.TechStack = strings.TrimSpace(*req.TechStack)
+	}
+	if req.CodingRules != nil {
+		proj.CodingRules = strings.TrimSpace(*req.CodingRules)
+	}
+	if req.DefaultWorkflowID != nil {
+		proj.DefaultWorkflowID = *req.DefaultWorkflowID
 	}
 	if err := h.db.Save(&proj).Error; err != nil {
 		httpx.InternalError(c, "保存项目失败")
@@ -345,6 +410,50 @@ func (h *Handler) DeployTestEnv(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "项目管理", "启动测试环境", fmt.Sprintf("项目「%s」(#%d) %s", proj.Name, proj.ID, reason), "")
+	httpx.OK(c, res)
+}
+
+func (h *Handler) StopTestEnv(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	var body struct {
+		RequirementID uint64 `json:"requirement_id"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if h.OnStopTestEnv == nil {
+		httpx.InternalError(c, "测试环境停止服务未初始化")
+		return
+	}
+	res, err := h.OnStopTestEnv(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.RequirementID)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "项目管理", "停止测试环境", fmt.Sprintf("项目「%s」(#%d) 停止测试环境", proj.Name, proj.ID), "")
+	httpx.OK(c, res)
+}
+
+func (h *Handler) CheckTestHealth(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var body struct {
+		RequirementID uint64 `json:"requirement_id"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if h.OnCheckTestHealth == nil {
+		httpx.InternalError(c, "健康探针服务未初始化")
+		return
+	}
+	res, err := h.OnCheckTestHealth(p.User.TenantID, pid, body.RequirementID)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
 	httpx.OK(c, res)
 }
 

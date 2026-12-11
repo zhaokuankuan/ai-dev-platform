@@ -57,6 +57,9 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/bypass-auth-requests", h.listBypassRequests)
 	api.POST("/bypass-auth-requests", h.createBypassRequest)
 	api.POST("/bypass-auth-requests/:id/decide", h.decideBypassRequest)
+
+	// M5: Git Diff/Commit, Test Reports, Multi-Env Deploy, Templates
+	h.registerDeliveryRoutes(api)
 }
 
 func (h *Handler) listWorkflows(c *gin.Context) {
@@ -403,6 +406,9 @@ func (h *Handler) resetRun(c *gin.Context) {
 	if run.AgentID != "" && run.SessionName != "" && h.termHub != nil {
 		_ = h.termHub.SendFireAndForget(run.AgentID, "session_close", run.SessionName, nil)
 	}
+	if h.svc != nil {
+		go h.svc.DispatchNextQueued(run.TenantID, run.ProjectID)
+	}
 	httpx.OK(c, run)
 }
 
@@ -426,6 +432,9 @@ func (h *Handler) reportBlock(c *gin.Context) {
 	run.BlockReason = req.Reason
 	_ = h.db.Save(&run).Error
 	_ = h.db.Model(&model.Requirement{}).Where("id = ?", run.RequirementID).Update("ai_locked", false).Error
+	if h.svc != nil {
+		go h.svc.DispatchNextQueued(run.TenantID, run.ProjectID)
+	}
 	httpx.OK(c, run)
 }
 
@@ -479,6 +488,9 @@ func (h *Handler) completeRun(c *gin.Context) {
 		} else {
 			_ = h.db.Model(&model.Requirement{}).Where("id = ?", req.ID).Update("ai_locked", false).Error
 		}
+	}
+	if h.svc != nil {
+		go h.svc.DispatchNextQueued(run.TenantID, run.ProjectID)
 	}
 	httpx.OK(c, run)
 }

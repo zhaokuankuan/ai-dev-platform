@@ -171,10 +171,32 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		uMap[u.ID] = u.Nickname
 	}
 	var projs []model.Project
-	_ = h.db.Select("id, name, test_env_url, test_session_name, test_start_cmd").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
+	_ = h.db.Select("id, name, test_env_url, test_session_name, test_start_cmd, test_status, test_status_msg").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
 	pMap := map[uint64]model.Project{}
 	for _, pr := range projs {
 		pMap[pr.ID] = pr
+	}
+
+	// Latest test report per requirement & queued workflow runs
+	latestReport := map[uint64]model.RequirementTestReport{}
+	queuedReq := map[uint64]bool{}
+	if len(reqs) > 0 {
+		idsAll := make([]uint64, 0, len(reqs))
+		for _, r := range reqs {
+			idsAll = append(idsAll, r.ID)
+		}
+		var reps []model.RequirementTestReport
+		_ = h.db.Where("tenant_id = ? AND requirement_id IN ?", p.User.TenantID, idsAll).Order("id DESC").Find(&reps).Error
+		for _, rep := range reps {
+			if _, exists := latestReport[rep.RequirementID]; !exists {
+				latestReport[rep.RequirementID] = rep
+			}
+		}
+		var qRuns []model.WorkflowRun
+		_ = h.db.Select("requirement_id").Where("tenant_id = ? AND requirement_id IN ? AND status = ?", p.User.TenantID, idsAll, model.WfRunPending).Find(&qRuns).Error
+		for _, qr := range qRuns {
+			queuedReq[qr.RequirementID] = true
+		}
 	}
 
 	reqIDs := make([]uint64, 0, len(reqs))
@@ -216,9 +238,14 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		PrereqCount     int       `json:"prereq_count"`
 		DownstreamCount int       `json:"downstream_count"`
 		StatusChangedAt time.Time `json:"status_changed_at"`
-		TestEnvURL      string    `json:"test_env_url"`
-		TestSessionName string    `json:"test_session_name"`
-		HasTestCmd      bool      `json:"has_test_cmd"`
+		TestEnvURL       string    `json:"test_env_url"`
+		TestSessionName  string    `json:"test_session_name"`
+		HasTestCmd       bool      `json:"has_test_cmd"`
+		TestStatus       string    `json:"test_status"`
+		LatestTestStatus string    `json:"latest_test_status"`
+		TestPassedCount  int       `json:"test_passed_count"`
+		TestFailedCount  int       `json:"test_failed_count"`
+		QueuedWorkflow   bool      `json:"queued_workflow"`
 	}
 
 	byStatus := map[int][]cardDTO{}
@@ -233,27 +260,33 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			dwell = 0
 		}
 		pr := pMap[r.ProjectID]
+		rep := latestReport[r.ID]
 		byStatus[r.Status] = append(byStatus[r.Status], cardDTO{
-			ID:              r.ID,
-			ProjectID:       r.ProjectID,
-			ProjectName:     pr.Name,
-			Title:           r.Title,
-			Category:        r.Category,
-			Status:          r.Status,
-			ExecMode:        r.ExecMode,
-			Progress:        r.Progress,
-			BillingPoints:   r.BillingPoints,
-			BackCount:       r.BackCount,
-			AILocked:        r.AILocked,
-			CreatorName:     uMap[r.CreatedBy],
-			DeveloperName:   uMap[r.DeveloperID],
-			DwellSeconds:    dwell,
-			PrereqCount:     upCount[r.ID],
-			DownstreamCount: downCount[r.ID],
-			StatusChangedAt: ref,
-			TestEnvURL:      pr.TestEnvURL,
-			TestSessionName: pr.TestSessionName,
-			HasTestCmd:      strings.TrimSpace(pr.TestStartCmd) != "",
+			ID:               r.ID,
+			ProjectID:        r.ProjectID,
+			ProjectName:      pr.Name,
+			Title:            r.Title,
+			Category:         r.Category,
+			Status:           r.Status,
+			ExecMode:         r.ExecMode,
+			Progress:         r.Progress,
+			BillingPoints:    r.BillingPoints,
+			BackCount:        r.BackCount,
+			AILocked:         r.AILocked,
+			CreatorName:      uMap[r.CreatedBy],
+			DeveloperName:    uMap[r.DeveloperID],
+			DwellSeconds:     dwell,
+			PrereqCount:      upCount[r.ID],
+			DownstreamCount:  downCount[r.ID],
+			StatusChangedAt:  ref,
+			TestEnvURL:       pr.TestEnvURL,
+			TestSessionName:  pr.TestSessionName,
+			HasTestCmd:       strings.TrimSpace(pr.TestStartCmd) != "",
+			TestStatus:       pr.TestStatus,
+			LatestTestStatus: rep.Status,
+			TestPassedCount:  rep.PassedCount,
+			TestFailedCount:  rep.FailedCount,
+			QueuedWorkflow:   queuedReq[r.ID],
 		})
 	}
 
@@ -523,7 +556,7 @@ func (h *Handler) Gantt(c *gin.Context) {
 		uMap[u.ID] = u.Nickname
 	}
 	var projs []model.Project
-	_ = h.db.Select("id, name, test_env_url, test_session_name, test_start_cmd").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
+	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
 	pMap := map[uint64]model.Project{}
 	for _, pr := range projs {
 		pMap[pr.ID] = pr

@@ -256,6 +256,45 @@ func (c *Client) handleFrame(f Frame) {
 		res, err := gitops.CreateWorktree(p.RepoDir, p.WorktreePath, p.Branch)
 		c.replyRPC(f.ReqID, res, err)
 
+	case "git_status_diff":
+		var p struct {
+			RepoDir      string `json:"repo_dir"`
+			MaxDiffBytes int    `json:"max_diff_bytes"`
+		}
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := gitops.StatusAndDiff(p.RepoDir, p.MaxDiffBytes)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "git_commit_push":
+		var p struct {
+			RepoDir string `json:"repo_dir"`
+			Message string `json:"message"`
+			Push    bool   `json:"push"`
+			MergeTo string `json:"merge_to"`
+		}
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := gitops.CommitAndPush(p.RepoDir, p.Message, p.Push, p.MergeTo)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "git_ensure_branch":
+		var p struct {
+			RepoDir string `json:"repo_dir"`
+			Branch  string `json:"branch"`
+		}
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := gitops.EnsureBranch(p.RepoDir, p.Branch)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "http_health_check":
+		var p struct {
+			URL        string `json:"url"`
+			TimeoutSec int    `json:"timeout_sec"`
+			Workdir    string `json:"workdir"`
+		}
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := gitops.HealthCheck(p.URL, p.TimeoutSec, p.Workdir)
+		c.replyRPC(f.ReqID, res, err)
+
 	case "sync_rules":
 		var p struct {
 			Fingerprint string `json:"fingerprint"`

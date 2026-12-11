@@ -92,6 +92,17 @@ export const ACTION_LABELS: Record<string, string> = {
   mcp_release: 'MCP 发布上线',
   test_env_deploy: '自动启动/重启测试环境',
   test_env_deploy_skipped: '测试环境自动启动跳过',
+  test_env_healthy: '测试环境健康探测通过',
+  test_env_unhealthy: '测试环境健康探测异常',
+  test_env_stop: '停止测试环境',
+  git_commit: '代码提交/推送',
+  git_branch: '切换需求隔离分支',
+  test_report: '提交验收测试报告',
+  workflow_queued: '进入项目串行队列',
+  workflow_dequeued: '串行队列自动出队启动',
+  env_deploy: '环境发布部署',
+  env_rollback: '环境回滚',
+  env_stop: '停止环境服务',
 };
 
 export function formatDwell(seconds: number): string {

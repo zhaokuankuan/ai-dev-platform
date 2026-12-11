@@ -31,6 +31,7 @@ var allowedTemplateVars = map[string]bool{
 	"req_body": true, "req_category": true, "lane_no": true, "segment_no": true,
 	"workdir": true, "git_branch": true, "mcp_key": true, "mcp_url": true, "supplements": true,
 	"modules": true, "handoff_summary": true, "mode": true,
+	"rework_history": true, "recent_diff": true, "project_rules": true,
 }
 
 var varPattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
@@ -193,6 +194,9 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 	for _, m := range mods {
 		modLines = append(modLines, fmt.Sprintf("- #%d %s (进度:%d%% 泳道:%d)", m.ID, m.Name, m.Progress, m.LaneNo))
 	}
+	reworkHist := s.BuildReworkHistory(req.ID)
+	recentDiff := s.FetchQuickDiffSummary(req.TenantID, proj.ID)
+	projRules := strings.TrimSpace(proj.CodingRules)
 	repl := map[string]string{
 		"project_name":    proj.Name,
 		"project_id":      fmt.Sprintf("%d", proj.ID),
@@ -210,8 +214,11 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		"modules":         strings.Join(modLines, "\n"),
 		"handoff_summary": "",
 		"mode":            "standard",
+		"rework_history":  reworkHist,
+		"recent_diff":     recentDiff,
+		"project_rules":   projRules,
 	}
-	return varPattern.ReplaceAllStringFunc(tpl, func(match string) string {
+	rendered := varPattern.ReplaceAllStringFunc(tpl, func(match string) string {
 		sub := varPattern.FindStringSubmatch(match)
 		if len(sub) > 1 {
 			if val, ok := repl[sub[1]]; ok {
@@ -220,6 +227,18 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		}
 		return match
 	})
+	// Always auto-inject project coding rules and rework context even if an existing template omits the placeholders
+	if projRules != "" && !strings.Contains(tpl, "project_rules") {
+		rendered += "\n\n【项目级开发规范（必须遵守）】\n" + projRules
+	}
+	if req.BackCount > 0 && !strings.Contains(tpl, "rework_history") {
+		reworkBlock := fmt.Sprintf("【⚠️ 重要：本需求当前为第 %d 次返工修复，请务必优先针对以下打回原因/报错进行定位与修复】\n%s", req.BackCount, reworkHist)
+		if recentDiff != "" {
+			reworkBlock += "\n\n【当前仓库最近改动摘要】\n" + recentDiff
+		}
+		rendered = reworkBlock + "\n\n---\n\n" + rendered
+	}
+	return rendered
 }
 
 func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, workflowID uint64, preferAgentID string, laneNo int) (*model.WorkflowRun, string, error) {
@@ -241,6 +260,8 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, workflowID).First(&wf).Error; err != nil {
 			return nil, "", errors.New("工作流不存在")
 		}
+	} else if proj.DefaultWorkflowID > 0 && s.db.Where("tenant_id = ? AND id = ? AND enabled = ?", tenantID, proj.DefaultWorkflowID, true).First(&wf).Error == nil {
+		// Project-level default workflow takes precedence
 	} else {
 		kind := "general"
 		if req.ExecMode == model.ExecModeParallel {
@@ -259,6 +280,50 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 
 	if laneNo <= 0 {
 		laneNo = 1
+	}
+
+	// Item 5: Project-level concurrency guard (serial queue or max concurrent limit)
+	concMode, concLimit := s.projectConcurrencyLimit(&proj)
+	var otherActiveCnt int64
+	s.db.Model(&model.WorkflowRun{}).
+		Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
+		Count(&otherActiveCnt)
+	if int(otherActiveCnt) >= concLimit {
+		nowQ := time.Now()
+		sessNameQ := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
+		// Avoid duplicate queued runs for the same requirement
+		var existingQ model.WorkflowRun
+		if err := s.db.Where("tenant_id = ? AND requirement_id = ? AND status = ?", tenantID, req.ID, model.WfRunPending).First(&existingQ).Error; err == nil {
+			return &existingQ, "", nil
+		}
+		queuedRun := &model.WorkflowRun{
+			TenantID:      tenantID,
+			WorkflowID:    wf.ID,
+			RequirementID: req.ID,
+			ProjectID:     proj.ID,
+			AgentID:       preferAgentID,
+			SessionName:   sessNameQ,
+			Status:        model.WfRunPending,
+			BlockReason:   fmt.Sprintf("项目并发策略为「%s」（上限 %d），当前已有 %d 个需求正在开发，已进入串行等待队列，前序完成后将自动启动", concMode, concLimit, otherActiveCnt),
+			LaneNo:        laneNo,
+			SegmentNo:     1,
+		}
+		if err := s.db.Create(queuedRun).Error; err != nil {
+			return nil, "", err
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: req.ID,
+			ProjectID:     proj.ID,
+			Action:        "workflow_queued",
+			FromStatus:    req.Status,
+			ToStatus:      req.Status,
+			Note:          queuedRun.BlockReason,
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     nowQ,
+		}).Error
+		return queuedRun, "", nil
 	}
 	tempKey, plainKey, err := s.IssueTempMCPKey(tenantID, userID, req.ID, proj.ID, "workflow_temp", fmt.Sprintf("wf-req-%d", req.ID), 12*time.Hour)
 	if err != nil {
@@ -352,6 +417,37 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 	}).Error
 
 	if agentID != "" && s.termHub != nil {
+		execWorkdir := proj.LocalWorkdir
+		if s.termHub.IsAgentOnline(agentID) && strings.TrimSpace(proj.LocalWorkdir) != "" {
+			if concMode == "worktree" {
+				if wtDir, wtBranch, err := s.PrepareWorktree(tenantID, &proj, req.ID, agentID); err == nil && wtDir != "" {
+					execWorkdir = wtDir
+					_ = s.db.Create(&model.RequirementLog{
+						TenantID:      tenantID,
+						RequirementID: req.ID,
+						ProjectID:     proj.ID,
+						Action:        "git_branch",
+						Note:          fmt.Sprintf("已为需求 #%d 创建隔离 Worktree（分支 %s · 目录 %s）", req.ID, wtBranch, wtDir),
+						CreatedBy:     userID,
+						CreatedByName: userName,
+						CreatedAt:     time.Now(),
+					}).Error
+				}
+			} else if proj.GitBranchIsolate {
+				if br, err := s.EnsureReqBranch(tenantID, &proj, req.ID, agentID); err == nil && br != "" {
+					_ = s.db.Create(&model.RequirementLog{
+						TenantID:      tenantID,
+						RequirementID: req.ID,
+						ProjectID:     proj.ID,
+						Action:        "git_branch",
+						Note:          fmt.Sprintf("已自动切换至需求隔离分支 %s", br),
+						CreatedBy:     userID,
+						CreatedByName: userName,
+						CreatedAt:     time.Now(),
+					}).Error
+				}
+			}
+		}
 		env := map[string]string{
 			"AIDEV_MCP_KEY":      plainKey,
 			"AIDEV_MCP_URL":      s.resolveMCPURL(tenantID),
@@ -370,7 +466,7 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 			env["AIDEV_BASE_URL"] = strings.TrimSpace(ch.BaseURL)
 			env["AIDEV_API_KEY"] = strings.TrimSpace(ch.APIKey)
 		}
-		sess, _ := s.termHub.EnsureSession(tenantID, userID, proj.ID, req.ID, agentID, sessName, proj.LocalWorkdir, launchCmd, env)
+		sess, _ := s.termHub.EnsureSession(tenantID, userID, proj.ID, req.ID, agentID, sessName, execWorkdir, launchCmd, env)
 		if sess != nil {
 			note := fmt.Sprintf("[%s] #%d %s (%s · Run #%d)", proj.Name, req.ID, req.Title, wf.Name, run.ID)
 			if len([]rune(note)) > 120 {
@@ -590,12 +686,23 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 
 	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
 	s.termHub.AppendOutput(tenantID, agentID, sessName, banner)
-	sendCmd := cmd
+	sendCmd := strings.ReplaceAll(cmd, "{{workdir}}", proj.LocalWorkdir)
 	if !strings.HasSuffix(sendCmd, "\r") && !strings.HasSuffix(sendCmd, "\n") {
 		sendCmd += "\r"
 	}
 	if err := s.termHub.SendPTYInput(tenantID, agentID, sessName, sendCmd); err != nil {
 		return nil, err
+	}
+
+	nowStart := time.Now()
+	_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+		"test_status":     "starting",
+		"test_status_msg": "正在启动/重启测试环境并等待健康探针...",
+		"test_checked_at": &nowStart,
+	}).Error
+
+	if strings.TrimSpace(proj.TestHealthURL) != "" || strings.TrimSpace(proj.TestEnvURL) != "" {
+		go s.probeTestEnvAsync(tenantID, proj.ID, reqID)
 	}
 
 	if reqID > 0 {
@@ -622,6 +729,7 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		"agent_id":     agentID,
 		"session_name": sessName,
 		"test_env_url": strings.TrimSpace(proj.TestEnvURL),
+		"test_status":  "starting",
 	}, nil
 }
 
@@ -635,6 +743,9 @@ func (s *Service) AutoDeployTestEnvIfEnabled(tenantID, userID uint64, userName s
 	if err := s.db.First(&proj, req.ProjectID).Error; err != nil {
 		return nil, nil
 	}
+	// Trigger any multi-environment cards bound to Testing status
+	go s.AutoDeployEnvsForStatus(tenantID, userID, userName, proj.ID, req.ID, model.ReqStatusTesting)
+
 	if !proj.AutoDeployTest || strings.TrimSpace(proj.TestStartCmd) == "" {
 		return nil, nil
 	}

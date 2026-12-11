@@ -588,3 +588,79 @@ type AgentMetricRecord struct {
 	RTTMs       int64     `json:"rtt_ms"`
 	RecordedAt  time.Time `gorm:"index" json:"recorded_at"`
 }
+
+// ==================== M5: Test Reports & Multi-Environment Delivery ====================
+
+type TestCheckItem struct {
+	Name   string `json:"name"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type RequirementTestReport struct {
+	ID              uint64          `gorm:"primaryKey" json:"id"`
+	TenantID        uint64          `gorm:"index;not null;default:1" json:"tenant_id"`
+	RequirementID   uint64          `gorm:"index;not null" json:"requirement_id"`
+	ProjectID       uint64          `gorm:"index;not null" json:"project_id"`
+	WorkflowRunID   uint64          `gorm:"not null;default:0" json:"workflow_run_id"`
+	Status          string          `gorm:"size:24;not null;default:'passed'" json:"status"` // passed | failed | partial
+	Summary         string          `gorm:"size:500" json:"summary"`
+	Command         string          `gorm:"size:500" json:"command"`
+	PassedCount     int             `gorm:"not null;default:0" json:"passed_count"`
+	FailedCount     int             `gorm:"not null;default:0" json:"failed_count"`
+	SkippedCount    int             `gorm:"not null;default:0" json:"skipped_count"`
+	DurationMs      int64           `gorm:"not null;default:0" json:"duration_ms"`
+	OutputLog       string          `gorm:"type:text" json:"output_log"`
+	ChecksJSON      string          `gorm:"type:text" json:"-"`
+	Checks          []TestCheckItem `gorm:"-" json:"checks"`
+	ScreenshotsJSON string          `gorm:"type:text" json:"-"`
+	Screenshots     []string        `gorm:"-" json:"screenshots"`
+	CreatedByName   string          `gorm:"size:64" json:"created_by_name"`
+	CreatedAt       time.Time       `gorm:"index" json:"created_at"`
+}
+
+type ProjectEnvironment struct {
+	ID                 uint64     `gorm:"primaryKey" json:"id"`
+	TenantID           uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID          uint64     `gorm:"index;not null" json:"project_id"`
+	Name               string     `gorm:"size:64;not null" json:"name"`
+	EnvType            string     `gorm:"size:24;not null;default:'test'" json:"env_type"`       // test | staging | prod
+	DeployMode         string     `gorm:"size:24;not null;default:'agent_cmd'" json:"deploy_mode"` // agent_cmd | ssh_cmd | webhook
+	AgentID            string     `gorm:"size:64" json:"agent_id"`
+	SessionName        string     `gorm:"size:128" json:"session_name"`
+	DeployCmd          string     `gorm:"type:text" json:"deploy_cmd"`
+	StopCmd            string     `gorm:"type:text" json:"stop_cmd"`
+	RollbackCmd        string     `gorm:"type:text" json:"rollback_cmd"`
+	HealthURL          string     `gorm:"size:512" json:"health_url"`
+	AccessURL          string     `gorm:"size:512" json:"access_url"`
+	SSHHost            string     `gorm:"size:255" json:"ssh_host"`
+	SSHPort            int        `gorm:"not null;default:22" json:"ssh_port"`
+	SSHUser            string     `gorm:"size:64" json:"ssh_user"`
+	SSHPassword        string     `gorm:"size:255" json:"-"`
+	SSHPasswordSet     bool       `gorm:"-" json:"ssh_password_set"`
+	WebhookURL         string     `gorm:"size:512" json:"webhook_url"`
+	AutoDeployOnStatus int        `gorm:"not null;default:0" json:"auto_deploy_on_status"` // 0 off, 4 testing, 5 completed
+	LastStatus         string     `gorm:"size:24;default:'unknown'" json:"last_status"`    // unknown | deploying | healthy | failed | stopped
+	LastMessage        string     `gorm:"type:text" json:"last_message"`
+	LastDeployedAt     *time.Time `json:"last_deployed_at"`
+	Sort               int        `gorm:"not null;default:10" json:"sort"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+type DeploymentRecord struct {
+	ID              uint64     `gorm:"primaryKey" json:"id"`
+	TenantID        uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID       uint64     `gorm:"index;not null" json:"project_id"`
+	EnvID           uint64     `gorm:"index;not null" json:"env_id"`
+	EnvName         string     `gorm:"size:64" json:"env_name"`
+	EnvType         string     `gorm:"size:24" json:"env_type"`
+	RequirementID   uint64     `gorm:"index;not null;default:0" json:"requirement_id"`
+	Action          string     `gorm:"size:24;not null;default:'deploy'" json:"action"` // deploy | rollback | stop
+	Status          string     `gorm:"size:24;not null;default:'running'" json:"status"` // running | success | failed
+	GitCommit       string     `gorm:"size:64" json:"git_commit"`
+	OutputLog       string     `gorm:"type:text" json:"output_log"`
+	TriggeredByName string     `gorm:"size:64" json:"triggered_by_name"`
+	StartedAt       time.Time  `gorm:"index" json:"started_at"`
+	EndedAt         *time.Time `json:"ended_at"`
+}

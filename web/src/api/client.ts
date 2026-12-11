@@ -105,8 +105,19 @@ export interface ProjectItem {
   auto_start_dev: boolean;
   auto_deploy_test?: boolean;
   test_start_cmd?: string;
+  test_stop_cmd?: string;
   test_env_url?: string;
+  test_health_url?: string;
   test_session_name?: string;
+  test_status?: string;
+  test_status_msg?: string;
+  test_checked_at?: string;
+  git_branch_isolate?: boolean;
+  concurrency_mode?: string;
+  max_concurrent_runs?: number;
+  tech_stack?: string;
+  coding_rules?: string;
+  default_workflow_id?: number;
   created_by: number;
   creator_name?: string;
   member_count?: number;
@@ -240,6 +251,98 @@ export interface RequirementAttachment {
   created_at: string;
 }
 
+export interface TestCheckItem {
+  name: string;
+  passed: boolean;
+  detail?: string;
+}
+
+export interface RequirementTestReport {
+  id: number;
+  requirement_id: number;
+  project_id: number;
+  workflow_run_id: number;
+  status: string; // passed | failed | partial
+  summary: string;
+  command: string;
+  passed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  duration_ms: number;
+  output_log: string;
+  checks: TestCheckItem[];
+  screenshots: string[];
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface GitDiffResp {
+  repo_dir: string;
+  agent_id: string;
+  branch: string;
+  default_branch: string;
+  head_commit: string;
+  clean: boolean;
+  files: { status: string; path: string }[];
+  diff_stat: string;
+  diff: string;
+  truncated: boolean;
+  recent_commits: string;
+}
+
+export interface ProjectEnvironment {
+  id: number;
+  project_id: number;
+  name: string;
+  env_type: string; // test | staging | prod
+  deploy_mode: string; // agent_cmd | ssh_cmd | webhook
+  agent_id: string;
+  session_name: string;
+  deploy_cmd: string;
+  stop_cmd: string;
+  rollback_cmd: string;
+  health_url: string;
+  access_url: string;
+  ssh_host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password_set?: boolean;
+  webhook_url: string;
+  auto_deploy_on_status: number;
+  last_status: string;
+  last_message: string;
+  last_deployed_at?: string;
+  sort: number;
+}
+
+export interface DeploymentRecord {
+  id: number;
+  project_id: number;
+  env_id: number;
+  env_name: string;
+  env_type: string;
+  requirement_id: number;
+  action: string;
+  status: string;
+  git_commit: string;
+  output_log: string;
+  triggered_by_name: string;
+  started_at: string;
+  ended_at?: string;
+}
+
+export interface ProjectStackTemplate {
+  key: string;
+  name: string;
+  description: string;
+  test_start_cmd: string;
+  test_stop_cmd: string;
+  test_env_url: string;
+  test_health_url: string;
+  concurrency_mode: string;
+  coding_rules: string;
+}
+
 export interface RequirementDetailResp {
   requirement: RequirementItem;
   project: ProjectItem;
@@ -247,6 +350,7 @@ export interface RequirementDetailResp {
   supplements: RequirementSupplement[];
   history: RequirementLog[];
   attachments: RequirementAttachment[];
+  test_reports?: RequirementTestReport[];
   prereqs: { id: number; title: string; status: number; progress: number }[];
   downstream_reqs: { id: number; title: string; status: number; progress: number }[];
   can_review: boolean;
@@ -274,6 +378,11 @@ export interface FlowCard {
   test_env_url?: string;
   test_session_name?: string;
   has_test_cmd?: boolean;
+  test_status?: string;
+  latest_test_status?: string;
+  test_passed_count?: number;
+  test_failed_count?: number;
+  queued_workflow?: boolean;
 }
 
 export interface FlowColumn {
@@ -389,10 +498,48 @@ export const api = {
   archiveProject: (id: number) => http.post(`/projects/${id}/archive`),
   unarchiveProject: (id: number) => http.post(`/projects/${id}/unarchive`),
   deployTestEnv: (id: number, requirement_id?: number, reason?: string) =>
-    http.post<never, { triggered: boolean; agent_id: string; session_name: string; test_env_url: string }>(
+    http.post<never, { triggered: boolean; agent_id: string; session_name: string; test_env_url: string; test_status?: string }>(
       `/projects/${id}/deploy-test-env`,
       { requirement_id, reason }
     ),
+  stopTestEnv: (id: number, requirement_id?: number) =>
+    http.post<never, { stopped: boolean; session_name: string; test_status: string }>(`/projects/${id}/stop-test-env`, {
+      requirement_id,
+    }),
+  checkTestHealth: (id: number, requirement_id?: number) =>
+    http.post<never, { healthy: boolean; test_status: string; test_status_msg: string; status_code?: number; latency_ms?: number }>(
+      `/projects/${id}/check-test-health`,
+      { requirement_id }
+    ),
+  projectTemplates: () => http.get<never, { items: ProjectStackTemplate[] }>('/project-templates'),
+  listProjectEnvs: (pid: number) => http.get<never, { items: ProjectEnvironment[] }>(`/projects/${pid}/environments`),
+  createProjectEnv: (pid: number, data: Partial<ProjectEnvironment> & { ssh_password?: string }) =>
+    http.post<never, ProjectEnvironment>(`/projects/${pid}/environments`, data),
+  updateProjectEnv: (pid: number, envId: number, data: Partial<ProjectEnvironment> & { ssh_password?: string }) =>
+    http.put<never, ProjectEnvironment>(`/projects/${pid}/environments/${envId}`, data),
+  deleteProjectEnv: (pid: number, envId: number) => http.delete(`/projects/${pid}/environments/${envId}`),
+  deployProjectEnv: (pid: number, envId: number, requirement_id?: number) =>
+    http.post<never, { record: DeploymentRecord; error?: string }>(`/projects/${pid}/environments/${envId}/deploy`, { requirement_id }),
+  rollbackProjectEnv: (pid: number, envId: number, requirement_id?: number) =>
+    http.post<never, { record: DeploymentRecord; error?: string }>(`/projects/${pid}/environments/${envId}/rollback`, { requirement_id }),
+  stopProjectEnv: (pid: number, envId: number, requirement_id?: number) =>
+    http.post<never, { record: DeploymentRecord; error?: string }>(`/projects/${pid}/environments/${envId}/stop`, { requirement_id }),
+  listProjectDeployments: (pid: number) =>
+    http.get<never, { items: DeploymentRecord[] }>(`/projects/${pid}/deployments`),
+  reqGitDiff: (reqId: number) => http.get<never, GitDiffResp>(`/requirements/${reqId}/git-diff`),
+  reqGitCommit: (reqId: number, data: { message?: string; push?: boolean; merge_to_default?: boolean }) =>
+    http.post<never, { committed: boolean; merged: boolean; pushed: boolean; branch: string; commit_hash: string; output: string }>(
+      `/requirements/${reqId}/git-commit`,
+      data
+    ),
+  fixTestError: (reqId: number, note?: string) =>
+    http.post<never, { requirement: RequirementItem; run?: { id: number }; workflow_error?: string }>(
+      `/requirements/${reqId}/fix-test-error`,
+      { note }
+    ),
+  listTestReports: (reqId: number) => http.get<never, { items: RequirementTestReport[] }>(`/requirements/${reqId}/test-reports`),
+  createTestReport: (reqId: number, data: Partial<RequirementTestReport>) =>
+    http.post<never, RequirementTestReport>(`/requirements/${reqId}/test-reports`, data),
   deleteProject: (id: number) => http.delete(`/projects/${id}`),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>
@@ -438,7 +585,11 @@ export const api = {
   updateProgress: (id: number, progress: number, note?: string, attachment_ids?: number[]) =>
     http.post(`/requirements/${id}/progress`, { progress, note, attachment_ids }),
   releaseReq: (id: number, note?: string) => http.post(`/requirements/${id}/release`, { note }),
-  testConfirm: (id: number, note?: string) => http.post(`/requirements/${id}/test-confirm`, { note }),
+  testConfirm: (
+    id: number,
+    note?: string,
+    opts?: { auto_commit?: boolean; commit_message?: string; auto_push?: boolean; merge_to_default?: boolean }
+  ) => http.post(`/requirements/${id}/test-confirm`, { note, ...opts }),
   testBack: (id: number, reason: string) => http.post(`/requirements/${id}/test-back`, { reason }),
   doneBack: (id: number, reason?: string) => http.post(`/requirements/${id}/done-back`, { reason }),
   batchStartDev: (ids: number[]) => http.post<never, { succeeded: number; skipped?: { id: number; reason: string }[] }>('/requirements/batch-start-dev', { ids }),

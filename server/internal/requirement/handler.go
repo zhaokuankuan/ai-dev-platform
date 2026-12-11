@@ -3,6 +3,7 @@ package requirement
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,8 +28,11 @@ type Handler struct {
 	authSvc            *auth.Service
 	svc                *Service
 	audit              *auth.AuditLogger
-	OnRequirementReady func(tenantID, userID uint64, userName string, reqID uint64)
-	OnEnterTesting     func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnRequirementReady  func(tenantID, userID uint64, userName string, reqID uint64)
+	OnEnterTesting      func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnWorkflowSlotFreed func(tenantID, projectID uint64)
+	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
+	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -404,6 +408,23 @@ func (h *Handler) Detail(c *gin.Context) {
 	var proj model.Project
 	_ = h.db.First(&proj, req.ProjectID).Error
 
+	testReports := make([]model.RequirementTestReport, 0)
+	_ = h.db.Where("tenant_id = ? AND requirement_id = ?", p.User.TenantID, req.ID).Order("id DESC").Limit(10).Find(&testReports).Error
+	for i := range testReports {
+		if testReports[i].ChecksJSON != "" {
+			_ = json.Unmarshal([]byte(testReports[i].ChecksJSON), &testReports[i].Checks)
+		}
+		if testReports[i].Checks == nil {
+			testReports[i].Checks = []model.TestCheckItem{}
+		}
+		if testReports[i].ScreenshotsJSON != "" {
+			_ = json.Unmarshal([]byte(testReports[i].ScreenshotsJSON), &testReports[i].Screenshots)
+		}
+		if testReports[i].Screenshots == nil {
+			testReports[i].Screenshots = []string{}
+		}
+	}
+
 	httpx.OK(c, gin.H{
 		"requirement":      enriched[0],
 		"project":          proj,
@@ -411,6 +432,7 @@ func (h *Handler) Detail(c *gin.Context) {
 		"supplements":      supplements,
 		"history":          logs,
 		"attachments":      attachments,
+		"test_reports":     testReports,
 		"prereqs":          prereqReqs,
 		"downstream_reqs":  downstreamReqs,
 		"can_review":       h.svc.CanReviewRequirement(p, req),
@@ -964,6 +986,9 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 	if req.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && h.OnEnterTesting != nil {
 		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 开发完成(进度 100%%)进入待测试", req.ID))
 	}
+	if body.Progress == 100 && h.OnWorkflowSlotFreed != nil {
+		go h.OnWorkflowSlotFreed(p.User.TenantID, req.ProjectID)
+	}
 	httpx.OK(c, req)
 }
 
@@ -1016,7 +1041,11 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Note string `json:"note"`
+		Note           string `json:"note"`
+		AutoCommit     bool   `json:"auto_commit"`
+		CommitMessage  string `json:"commit_message"`
+		AutoPush       bool   `json:"auto_push"`
+		MergeToDefault bool   `json:"merge_to_default"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	now := time.Now()
@@ -1030,7 +1059,26 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "test_pass", model.ReqStatusTesting, model.ReqStatusCompleted, strings.TrimSpace(body.Note), p)
 	})
-	httpx.OK(c, req)
+	var gitResult map[string]any
+	var gitErr string
+	if body.AutoCommit && h.OnAutoCommit != nil {
+		mergeTo := ""
+		if body.MergeToDefault {
+			var proj model.Project
+			if h.db.First(&proj, req.ProjectID).Error == nil {
+				mergeTo = proj.DefaultBranch
+			}
+		}
+		if res, err := h.OnAutoCommit(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID, body.CommitMessage, body.AutoPush, mergeTo); err != nil {
+			gitErr = err.Error()
+		} else {
+			gitResult = res
+		}
+	}
+	if h.OnCompleted != nil {
+		go h.OnCompleted(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+	}
+	httpx.OK(c, gin.H{"requirement": req, "git_result": gitResult, "git_error": gitErr})
 }
 
 func (h *Handler) TestBack(c *gin.Context) {
@@ -1071,6 +1119,9 @@ func (h *Handler) TestBack(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "test_back", from, model.ReqStatusDevPending, strings.TrimSpace(body.Reason), p)
 	})
+	if h.OnRequirementReady != nil {
+		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
+	}
 	httpx.OK(c, req)
 }
 

@@ -16,7 +16,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconPlay, IconPlus, IconRefresh, IconSetting, IconUserGroup } from '@douyinfe/semi-icons';
+import { IconDelete, IconEdit, IconPlay, IconPlus, IconRefresh, IconSetting, IconStop, IconUserGroup } from '@douyinfe/semi-icons';
 import {
   api,
   FeatureCategory,
@@ -24,8 +24,18 @@ import {
   PermissionNode,
   ProjectItem,
   ProjectMemberView,
+  ProjectStackTemplate,
 } from '../api/client';
+import { v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
+import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
+
+const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
+  healthy: { label: '测试环境运行中', color: 'green' },
+  starting: { label: '测试环境启动中', color: 'blue' },
+  unhealthy: { label: '测试环境异常', color: 'red' },
+  stopped: { label: '测试环境已停止', color: 'grey' },
+};
 
 export const ProjectsPage: React.FC = () => {
   const [items, setItems] = useState<ProjectItem[]>([]);
@@ -47,9 +57,18 @@ export const ProjectsPage: React.FC = () => {
   const [autoStartDev, setAutoStartDev] = useState(false);
   const [autoDeployTest, setAutoDeployTest] = useState(false);
   const [testStartCmd, setTestStartCmd] = useState('');
+  const [testStopCmd, setTestStopCmd] = useState('');
   const [testEnvUrl, setTestEnvUrl] = useState('');
+  const [testHealthUrl, setTestHealthUrl] = useState('');
   const [testSessionName, setTestSessionName] = useState('');
+  const [gitBranchIsolate, setGitBranchIsolate] = useState(false);
+  const [concurrencyMode, setConcurrencyMode] = useState('serial');
+  const [techStack, setTechStack] = useState('custom');
+  const [codingRules, setCodingRules] = useState('');
+  const [defaultWorkflowId, setDefaultWorkflowId] = useState<number>(0);
   const [deployingId, setDeployingId] = useState<number | null>(null);
+  const [templates, setTemplates] = useState<ProjectStackTemplate[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
 
   // Project config & members drawer
   const [manageProj, setManageProj] = useState<ProjectItem | null>(null);
@@ -84,7 +103,25 @@ export const ProjectsPage: React.FC = () => {
 
   useEffect(() => {
     load();
+    api.projectTemplates().then((r) => setTemplates(r.items || [])).catch(() => {});
+    v1Api.listWorkflows().then((r) => setWorkflows(r.items || [])).catch(() => {});
   }, [load]);
+
+  const applyTemplate = (key: string) => {
+    setTechStack(key);
+    const tpl = templates.find((t) => t.key === key);
+    if (!tpl) return;
+    const wd = workdir.trim();
+    const fill = (s: string) => (wd ? s.replace(/\{\{workdir\}\}/g, wd) : s);
+    setTestStartCmd(fill(tpl.test_start_cmd));
+    setTestStopCmd(fill(tpl.test_stop_cmd));
+    setTestEnvUrl(tpl.test_env_url);
+    setTestHealthUrl(tpl.test_health_url);
+    setConcurrencyMode(tpl.concurrency_mode || 'serial');
+    setCodingRules(tpl.coding_rules);
+    setAutoDeployTest(true);
+    Toast.success(`已一键套用「${tpl.name}」配置模板`);
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -100,8 +137,15 @@ export const ProjectsPage: React.FC = () => {
     setAutoStartDev(false);
     setAutoDeployTest(false);
     setTestStartCmd('');
+    setTestStopCmd('');
     setTestEnvUrl('');
+    setTestHealthUrl('');
     setTestSessionName('');
+    setGitBranchIsolate(false);
+    setConcurrencyMode('serial');
+    setTechStack('custom');
+    setCodingRules('');
+    setDefaultWorkflowId(0);
     setFormOpen(true);
   };
 
@@ -119,8 +163,15 @@ export const ProjectsPage: React.FC = () => {
     setAutoStartDev(!!p.auto_start_dev);
     setAutoDeployTest(!!p.auto_deploy_test);
     setTestStartCmd(p.test_start_cmd || '');
+    setTestStopCmd(p.test_stop_cmd || '');
     setTestEnvUrl(p.test_env_url || '');
+    setTestHealthUrl(p.test_health_url || '');
     setTestSessionName(p.test_session_name || '');
+    setGitBranchIsolate(!!p.git_branch_isolate);
+    setConcurrencyMode(p.concurrency_mode || 'serial');
+    setTechStack(p.tech_stack || 'custom');
+    setCodingRules(p.coding_rules || '');
+    setDefaultWorkflowId(p.default_workflow_id || 0);
     setFormOpen(true);
   };
 
@@ -142,8 +193,15 @@ export const ProjectsPage: React.FC = () => {
       auto_start_dev: autoStartDev,
       auto_deploy_test: autoDeployTest,
       test_start_cmd: testStartCmd.trim(),
+      test_stop_cmd: testStopCmd.trim(),
       test_env_url: testEnvUrl.trim(),
+      test_health_url: testHealthUrl.trim(),
       test_session_name: testSessionName.trim(),
+      git_branch_isolate: gitBranchIsolate,
+      concurrency_mode: concurrencyMode,
+      tech_stack: techStack,
+      coding_rules: codingRules.trim(),
+      default_workflow_id: defaultWorkflowId,
     };
     if (editing) {
       await api.updateProject(editing.id, payload);
@@ -249,6 +307,16 @@ export const ProjectsPage: React.FC = () => {
                 {r.auto_workflow && <Tag size="small" color="cyan">自动工作流</Tag>}
                 {r.auto_start_dev && <Tag size="small" color="green">自动进开发</Tag>}
                 {r.auto_deploy_test && <Tag size="small" color="teal">自动启测试环境</Tag>}
+                {r.concurrency_mode === 'worktree' ? (
+                  <Tag size="small" color="indigo">Worktree并行</Tag>
+                ) : (
+                  <Tag size="small" color="grey">串行排队</Tag>
+                )}
+                {r.test_status && TEST_STATUS_META[r.test_status] && (
+                  <Tag size="small" color={TEST_STATUS_META[r.test_status].color} type="solid">
+                    {TEST_STATUS_META[r.test_status].label}
+                  </Tag>
+                )}
               </Space>
             ),
           },
@@ -274,7 +342,8 @@ export const ProjectsPage: React.FC = () => {
                       setDeployingId(r.id);
                       try {
                         const res = await api.deployTestEnv(r.id);
-                        Toast.success(`已触发测试环境启动（会话 ${res.session_name}）`);
+                        Toast.success(`已触发测试环境启动（会话 ${res.session_name}），正在自动健康探测`);
+                        load();
                       } finally {
                         setDeployingId(null);
                       }
@@ -283,8 +352,23 @@ export const ProjectsPage: React.FC = () => {
                     启测试
                   </Button>
                 )}
+                {r.test_stop_cmd && (
+                  <Button
+                    size="small"
+                    icon={<IconStop />}
+                    type="warning"
+                    theme="borderless"
+                    onClick={async () => {
+                      await api.stopTestEnv(r.id);
+                      Toast.success('已发送停止测试环境命令');
+                      load();
+                    }}
+                  >
+                    停测试
+                  </Button>
+                )}
                 <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
-                  成员与分类
+                  治理与发布
                 </Button>
                 <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
                   编辑
@@ -327,9 +411,23 @@ export const ProjectsPage: React.FC = () => {
         visible={formOpen}
         onCancel={() => setFormOpen(false)}
         onOk={handleSaveProject}
-        width={600}
+        width={700}
+        bodyStyle={{ maxHeight: '72vh', overflowY: 'auto' }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {templates.length > 0 && (
+            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>技术栈一键初始化模板（自动填充测试启停脚本、健康检查与开发规范）</span>
+              <Select
+                size="small"
+                style={{ width: 280 }}
+                placeholder="选择技术栈模板一键套用"
+                value={techStack !== 'custom' ? techStack : undefined}
+                onChange={(v) => applyTemplate(String(v))}
+                optionList={templates.map((t) => ({ value: t.key, label: t.name }))}
+              />
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>项目名称 *</div>
@@ -379,10 +477,41 @@ export const ProjectsPage: React.FC = () => {
               <Switch checked={autoDeployTest} onChange={setAutoDeployTest} />
               <span>开发完成自动启动/重启测试环境</span>
             </Space>
+            <Space>
+              <Switch checked={gitBranchIsolate} onChange={setGitBranchIsolate} />
+              <span>开工自动切需求分支 (feat/req-ID)</span>
+            </Space>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
+              <Select
+                style={{ width: '100%' }}
+                value={concurrencyMode}
+                onChange={(v) => setConcurrencyMode(String(v))}
+                optionList={[
+                  { value: 'serial', label: '串行排队（推荐，防多需求互相覆盖）' },
+                  { value: 'worktree', label: 'Git Worktree 隔离并行' },
+                  { value: 'parallel', label: '自由并行（不排队）' },
+                ]}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>项目专属默认工作流（可选）</div>
+              <Select
+                style={{ width: '100%' }}
+                value={defaultWorkflowId}
+                onChange={(v) => setDefaultWorkflowId(Number(v) || 0)}
+                optionList={[
+                  { value: 0, label: '使用全局默认工作流' },
+                  ...workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name} (${w.model_name || '默认'})` })),
+                ]}
+              />
+            </div>
           </div>
           <div
             style={{
-              marginTop: 6,
+              marginTop: 4,
               padding: 12,
               borderRadius: 8,
               background: 'var(--semi-color-fill-0)',
@@ -391,34 +520,38 @@ export const ProjectsPage: React.FC = () => {
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600 }}>测试环境自动启动配置（进入「待测试」时自动下发到执行节点）</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>测试环境自动启动与健康探测配置</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
               <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址（可选）</div>
-                <Input
-                  value={testEnvUrl}
-                  onChange={setTestEnvUrl}
-                  placeholder="如：http://127.0.0.1:9000/login"
-                />
+                <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址</div>
+                <Input value={testEnvUrl} onChange={setTestEnvUrl} placeholder="http://127.0.0.1:9000/login" />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址）</div>
+                <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder="http://127.0.0.1:9000/login" />
               </div>
               <div>
                 <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（可选）</div>
-                <Input
-                  value={testSessionName}
-                  onChange={setTestSessionName}
-                  placeholder="如：ai-im-test（留空自动生成）"
-                />
+                <Input value={testSessionName} onChange={setTestSessionName} placeholder="ai-im-test" />
               </div>
             </div>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（建议后台启动以免阻塞终端）</div>
-              <TextArea
-                rows={3}
-                value={testStartCmd}
-                onChange={setTestStartCmd}
-                placeholder="如：chcp 65001 >nul && powershell -NoProfile -Command ..."
-              />
+              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（支持 {'{{workdir}}'} 变量，建议后台启动）</div>
+              <TextArea rows={2} value={testStartCmd} onChange={setTestStartCmd} placeholder="chcp 65001 >nul && powershell ..." />
             </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境停止命令（可选）</div>
+              <TextArea rows={2} value={testStopCmd} onChange={setTestStopCmd} placeholder="chcp 65001 >nul && powershell ..." />
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>项目级开发规范 / 架构约束（自动注入到每次 AI 工作流 Prompt）</div>
+            <TextArea
+              rows={3}
+              value={codingRules}
+              onChange={setCodingRules}
+              placeholder="如：使用 Python 标准库 + SQLite；每次改动必须补充 unittest；端口固定 9000；完成后调用 submit_test_report"
+            />
           </div>
         </div>
       </Modal>
@@ -645,6 +778,9 @@ export const ProjectsPage: React.FC = () => {
                   ]}
                 />
               </div>
+            </TabPane>
+            <TabPane tab="环境与发布流水线" itemKey="environments">
+              <ProjectEnvironmentsPanel projectId={manageProj.id} />
             </TabPane>
           </Tabs>
         )}
