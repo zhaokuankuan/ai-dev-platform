@@ -3,6 +3,7 @@ server:
   platform_name: "AI自动化开发平台"
   web_dist_dir: "../web/dist"
   mode: "release"
+  seed_demo: true
 
 database:
   # sqlite | postgres | mysql

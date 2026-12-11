@@ -294,11 +294,19 @@ func (h *Handler) browserWS(c *gin.Context) {
 		_ = conn.Close()
 	}()
 
-	// Replay recent screen buffer
+	// Replay recent screen buffer (falls back to DB term_log_records after server restart)
 	if snap := h.hub.ReadScreen(agentID, sessName, 0); snap != "" {
 		_ = bc.sendJSON(map[string]any{"type": "pty_out", "data": snap})
 	} else if !h.hub.IsAgentOnline(agentID) {
 		_ = bc.sendJSON(map[string]any{"type": "pty_out", "data": fmt.Sprintf("\r\n\x1b[33m[提示] 节点 %s 当前离线。请在该机器运行 aidev-agent 完成上线，上线后即可实时交互。\x1b[0m\r\n", agentID)})
+	}
+	// Sync current session CLI state and active running preset to browser
+	var sess model.TermSession
+	if err := h.db.Where("agent_id = ? AND name = ?", agentID, sessName).First(&sess).Error; err == nil && sess.CLIState != "" {
+		_ = bc.sendJSON(map[string]any{"type": "cli_state", "state": sess.CLIState})
+	}
+	if pid := h.hub.GetActivePreset(agentID, sessName); pid > 0 {
+		_ = bc.sendJSON(map[string]any{"type": "preset_state", "preset_id": pid, "running": true})
 	}
 
 	for {
@@ -535,6 +543,7 @@ func (h *Handler) updateSessionNote(c *gin.Context) {
 func (h *Handler) restartSession(c *gin.Context) {
 	agentID, name := c.Param("agentId"), c.Param("name")
 	h.hub.ClearScreen(agentID, name)
+	h.hub.SetActivePreset(agentID, name, 0)
 	_ = h.hub.SendFireAndForget(agentID, "session_restart", name, nil)
 	httpx.OK(c, gin.H{"restarted": true})
 }
@@ -548,6 +557,7 @@ func (h *Handler) clearSession(c *gin.Context) {
 
 func (h *Handler) closeSession(c *gin.Context) {
 	agentID, name := c.Param("agentId"), c.Param("name")
+	h.hub.SetActivePreset(agentID, name, 0)
 	_ = h.hub.SendFireAndForget(agentID, "session_close", name, nil)
 	_ = h.db.Model(&model.TermSession{}).Where("agent_id = ? AND name = ?", agentID, name).Update("status", "closed").Error
 	httpx.OK(c, gin.H{"closed": true})
@@ -749,7 +759,10 @@ func (h *Handler) sendPresetToSession(c *gin.Context) {
 		data += "\r"
 	}
 	err := h.hub.SendPTYInput(p.User.TenantID, req.AgentID, req.SessionName, data)
-	httpx.OK(c, gin.H{"sent": err == nil, "preset": item.Name, "note": errStr(err)})
+	if err == nil {
+		h.hub.SetActivePreset(req.AgentID, req.SessionName, item.ID)
+	}
+	httpx.OK(c, gin.H{"sent": err == nil, "preset": item.Name, "preset_id": item.ID, "note": errStr(err)})
 }
 
 // ==================== Timed Inputs ====================

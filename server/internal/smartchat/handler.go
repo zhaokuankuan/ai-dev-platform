@@ -19,11 +19,12 @@ import (
 )
 
 type Handler struct {
-	db      *gorm.DB
-	authSvc *auth.Service
-	reqSvc  *requirement.Service
-	svc     *Service
-	audit   *auth.AuditLogger
+	db                   *gorm.DB
+	authSvc              *auth.Service
+	reqSvc               *requirement.Service
+	svc                  *Service
+	audit                *auth.AuditLogger
+	OnRequirementCreated func(tenantID, userID uint64, userName string, reqID uint64)
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, reqSvc *requirement.Service, svc *Service, audit *auth.AuditLogger) *Handler {
@@ -36,6 +37,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/smart-chats", h.ListChats)
 	rg.POST("/smart-chats", h.CreateChat)
 	rg.GET("/smart-chats/:id", h.GetChat)
+	rg.DELETE("/smart-chats/:id", h.DeleteChat)
 	rg.GET("/smart-chats/:id/events", h.ChatEventsSSE)
 	rg.POST("/smart-chats/:id/messages", h.SendMessage)
 	rg.POST("/smart-chats/:id/stop", h.Stop)
@@ -94,7 +96,7 @@ func (h *Handler) ChatEventsSSE(c *gin.Context) {
 	streamSSE(c, ch)
 }
 
-func streamSSE(c *gin.Context, ch <-chan string) {
+func streamSSE(c *gin.Context, ch <-chan Event) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -116,11 +118,15 @@ func streamSSE(c *gin.Context, ch <-chan string) {
 		case <-ticker.C:
 			_, _ = fmt.Fprint(c.Writer, "event: ping\ndata: {}\n\n")
 			flusher.Flush()
-		case payload, open := <-ch:
+		case ev, open := <-ch:
 			if !open {
 				return
 			}
-			_, _ = fmt.Fprintf(c.Writer, "event: message\ndata: %s\n\n", payload)
+			evName := strings.TrimSpace(ev.Type)
+			if evName == "" {
+				evName = "message"
+			}
+			_, _ = fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", evName, MarshalEventData(ev))
 			flusher.Flush()
 		}
 	}
@@ -485,6 +491,46 @@ func (h *Handler) ToggleArchive(c *gin.Context) {
 	httpx.OK(c, gin.H{"archived": req.Archived})
 }
 
+func (h *Handler) DeleteChat(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	chat, ok := h.mustLoadChat(c, p)
+	if !ok {
+		return
+	}
+	if !p.IsSystemAdmin && chat.CreatorID != p.User.ID {
+		httpx.Forbidden(c, "仅会话创建人或系统管理员可删除该会话")
+		return
+	}
+	h.svc.StopGeneration(chat.ID)
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatMessage{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatProject{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatDraft{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatReqEdit{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatShare{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("chat_id = ?", chat.ID).Delete(&model.SmartChatMember{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.SmartChat{}, chat.ID).Error
+	})
+	if err != nil {
+		httpx.InternalError(c, "删除智能会话失败")
+		return
+	}
+	h.audit.Record(c, "SmartChat", "删除会话", fmt.Sprintf("删除智能会话「%s」(#%d)", chat.Title, chat.ID), "")
+	httpx.OK(c, gin.H{"deleted": true, "id": chat.ID})
+}
+
 func (h *Handler) EndChat(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	chat, ok := h.mustLoadChat(c, p)
@@ -812,6 +858,10 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "智能会话", "草稿录入需求", fmt.Sprintf("将智能会话 #%d 草稿 #%d 录入为需求 #%d", chat.ID, d.DraftNo, req.ID), "")
+	if req.Status == model.ReqStatusDevPending && h.OnRequirementCreated != nil {
+		h.OnRequirementCreated(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
+		_ = h.db.First(&req, req.ID).Error
+	}
 	httpx.OK(c, gin.H{"requirement_id": req.ID, "requirement": req, "draft": d})
 }
 

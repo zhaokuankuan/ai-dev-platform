@@ -52,6 +52,8 @@ export const WebTermPage: React.FC = () => {
   const [timedInputs, setTimedInputs] = useState<TimedInputItem[]>([]);
   const [activeSess, setActiveSess] = useState<TermSession | null>(null);
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [runningPresetId, setRunningPresetId] = useState<number | null>(null);
+  const [sendingPresetId, setSendingPresetId] = useState<number | null>(null);
 
   // Create session modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -107,9 +109,13 @@ export const WebTermPage: React.FC = () => {
     loadAll();
   }, [loadAll]);
 
-  // Mount xterm.js & connect WebSocket when activeSess changes
+  const activeAgentId = activeSess?.agent_id || '';
+  const activeSessName = activeSess?.name || '';
+
+  // Mount xterm.js & connect WebSocket when active session identity changes
   useEffect(() => {
-    if (!activeSess || !termContainerRef.current) return;
+    if (!activeAgentId || !activeSessName || !termContainerRef.current) return;
+    setRunningPresetId(null);
 
     if (wsRef.current) {
       wsRef.current.close();
@@ -135,7 +141,7 @@ export const WebTermPage: React.FC = () => {
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const tok = getStoredToken();
-    const wsURL = `${proto}//${window.location.host}/api/v1/term/ws/${encodeURIComponent(activeSess.agent_id)}/${encodeURIComponent(activeSess.name)}?token=${encodeURIComponent(tok)}`;
+    const wsURL = `${proto}//${window.location.host}/api/v1/term/ws/${encodeURIComponent(activeAgentId)}/${encodeURIComponent(activeSessName)}?token=${encodeURIComponent(tok)}`;
     setWsStatus('connecting');
     const ws = new WebSocket(wsURL);
     wsRef.current = ws;
@@ -149,6 +155,19 @@ export const WebTermPage: React.FC = () => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'pty_out' && typeof msg.data === 'string') {
           term.write(msg.data);
+        } else if (msg.type === 'preset_state') {
+          setRunningPresetId(msg.running && msg.preset_id ? Number(msg.preset_id) : null);
+        } else if (msg.type === 'cli_state' && typeof msg.state === 'string') {
+          const nextState = msg.state;
+          setSessions((prev) =>
+            prev.map((s) => (s.agent_id === activeAgentId && s.name === activeSessName ? { ...s, cli_state: nextState } : s))
+          );
+          setPipeline((prev) =>
+            prev.map((s) => (s.agent_id === activeAgentId && s.name === activeSessName ? { ...s, cli_state: nextState } : s))
+          );
+          if (nextState === 'idle' || nextState === 'done' || nextState === 'error') {
+            setRunningPresetId(null);
+          }
         }
       } catch {
         term.write(String(ev.data));
@@ -176,7 +195,7 @@ export const WebTermPage: React.FC = () => {
       ws.close();
       term.dispose();
     };
-  }, [activeSess]);
+  }, [activeAgentId, activeSessName]);
 
   const handleCreateSession = async () => {
     if (!newAgent) {
@@ -389,21 +408,35 @@ export const WebTermPage: React.FC = () => {
           }}
         >
           <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)', flexShrink: 0 }}>预设脚本/片段:</span>
-          {presets.map((pr) => (
-            <Button
-              key={pr.id}
-              size="small"
-              theme="light"
-              icon={<IconSend />}
-              disabled={!activeSess}
-              onClick={() =>
-                activeSess &&
-                v1Api.sendPreset(pr.id, activeSess.agent_id, activeSess.name, true).then(() => Toast.success(`已投递预设「${pr.name}」`))
-              }
-            >
-              {pr.name}
-            </Button>
-          ))}
+          {presets.map((pr) => {
+            const isRunning = runningPresetId === pr.id || sendingPresetId === pr.id;
+            return (
+              <Button
+                key={pr.id}
+                size="small"
+                theme={isRunning ? 'solid' : 'light'}
+                type={isRunning ? 'primary' : 'tertiary'}
+                icon={<IconSend />}
+                loading={isRunning}
+                disabled={!activeSess}
+                onClick={async () => {
+                  if (!activeSess) return;
+                  setSendingPresetId(pr.id);
+                  try {
+                    const res = await v1Api.sendPreset(pr.id, activeSess.agent_id, activeSess.name, true);
+                    if ((res as { sent?: boolean })?.sent !== false) {
+                      setRunningPresetId(pr.id);
+                      Toast.success(`已投递预设「${pr.name}」`);
+                    }
+                  } finally {
+                    setSendingPresetId(null);
+                  }
+                }}
+              >
+                {isRunning ? `${pr.name}（运行中）` : pr.name}
+              </Button>
+            );
+          })}
           <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setPresetOpen(true)}>
             新建预设
           </Button>

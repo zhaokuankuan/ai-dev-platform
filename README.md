@@ -19,6 +19,7 @@
 
 ## 目录结构
 
+- `docs/quick_start_manual.md`：快速使用手册（含实景截图、自动化闭环与运维 FAQ）
 - `docs/architecture_and_roadmap.md`：架构设计与 M1–M4 实施蓝图
 - `devpact_platform_analysis.md`：平台功能与架构调研分析报告
 - `server/`：Go 1.23 服务端（纯 Go SQLite WAL 零依赖默认起步，支持 PostgreSQL / MySQL 与 ClickHouse 接口抽象）

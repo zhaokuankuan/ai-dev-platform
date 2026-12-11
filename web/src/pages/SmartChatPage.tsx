@@ -8,6 +8,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Progress,
   Select,
   Space,
@@ -20,6 +21,7 @@ import {
 } from '@douyinfe/semi-ui';
 import {
   IconCopy,
+  IconDelete,
   IconLink,
   IconPlus,
   IconRefresh,
@@ -28,6 +30,7 @@ import {
   IconTickCircle,
 } from '@douyinfe/semi-icons';
 import { api, getStoredToken, ProjectItem } from '../api/client';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   AgentNode,
   ModelChannel,
@@ -120,6 +123,7 @@ export const SmartChatPage: React.FC = () => {
       setReqEdits(d.req_edits || []);
       setStreamDelta('');
       setLiveSteps([]);
+      setSending(d.chat?.state === 'answering');
     } catch {
       // ignore
     }
@@ -134,48 +138,94 @@ export const SmartChatPage: React.FC = () => {
   }, [loadList]);
 
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId) {
+      setChat(null);
+      setMessages([]);
+      setDrafts([]);
+      setReqEdits([]);
+      setSending(false);
+      return;
+    }
+    setSending(false);
     loadDetail(activeId);
 
     const tok = getStoredToken();
     const url = `/api/v1/smart-chats/${activeId}/events${tok ? `?token=${encodeURIComponent(tok)}` : ''}`;
     const es = new EventSource(url);
 
-    es.addEventListener('user_message', (e) => {
-      const m = JSON.parse((e as MessageEvent).data) as SmartChatMessage;
-      setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-    });
-    es.addEventListener('step', (e) => {
-      const st = JSON.parse((e as MessageEvent).data);
-      setLiveSteps((prev) => [...prev, st]);
-    });
-    es.addEventListener('delta', (e) => {
-      const d = JSON.parse((e as MessageEvent).data);
-      setStreamDelta((prev) => prev + (d.delta || ''));
-    });
-    es.addEventListener('ai_message', (e) => {
-      const m = JSON.parse((e as MessageEvent).data) as SmartChatMessage;
-      setStreamDelta('');
-      setLiveSteps([]);
-      setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-    });
-    es.addEventListener('draft_updated', () => {
-      loadDetail(activeId);
-    });
-    es.addEventListener('done', () => {
-      setSending(false);
-      loadDetail(activeId);
-      loadList();
-    });
-    es.addEventListener('stopped', () => {
-      setSending(false);
-      setStreamDelta('');
-      loadDetail(activeId);
-    });
-    es.addEventListener('error', (e) => {
-      if ((e as MessageEvent).data) {
-        setSending(false);
-        loadDetail(activeId);
+    const handleEvent = (evType: string, payload: any) => {
+      switch (evType) {
+        case 'user_message':
+          if (payload?.id) {
+            setMessages((prev) => (prev.some((x) => x.id === payload.id) ? prev : [...prev, payload as SmartChatMessage]));
+          }
+          break;
+        case 'step':
+          if (payload) {
+            setLiveSteps((prev) => [...prev, payload]);
+          }
+          break;
+        case 'delta':
+          if (payload?.delta) {
+            setStreamDelta((prev) => prev + payload.delta);
+          }
+          break;
+        case 'ai_message':
+          setStreamDelta('');
+          setLiveSteps([]);
+          if (payload?.id) {
+            setMessages((prev) => (prev.some((x) => x.id === payload.id) ? prev : [...prev, payload as SmartChatMessage]));
+          }
+          break;
+        case 'draft_updated':
+          loadDetail(activeId);
+          break;
+        case 'done':
+          setSending(false);
+          loadDetail(activeId);
+          loadList();
+          break;
+        case 'stopped':
+          setSending(false);
+          setStreamDelta('');
+          loadDetail(activeId);
+          loadList();
+          break;
+        case 'error':
+          setSending(false);
+          loadDetail(activeId);
+          loadList();
+          break;
+      }
+    };
+
+    const bind = (name: string) => {
+      es.addEventListener(name, (e) => {
+        const raw = (e as MessageEvent).data;
+        if (!raw) return;
+        try {
+          handleEvent(name, JSON.parse(raw));
+        } catch {
+          if (name === 'done' || name === 'stopped' || name === 'error') {
+            setSending(false);
+            loadDetail(activeId);
+          }
+        }
+      });
+    };
+
+    ['user_message', 'step', 'delta', 'ai_message', 'draft_updated', 'done', 'stopped', 'error'].forEach(bind);
+    // Fallback for envelope-wrapped `event: message` payloads
+    es.addEventListener('message', (e) => {
+      const raw = (e as MessageEvent).data;
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.type) {
+          handleEvent(String(parsed.type), parsed.data);
+        }
+      } catch {
+        // ignore
       }
     });
 
@@ -199,6 +249,17 @@ export const SmartChatPage: React.FC = () => {
     setNewOpen(false);
     setNewTitle('');
     setActiveId(created.id);
+    loadList();
+  };
+
+  const handleDeleteChat = async (id: number) => {
+    await v1Api.deleteSmartChat(id);
+    Toast.success('已删除智能会话');
+    const remaining = chats.filter((x) => x.id !== id);
+    setChats(remaining);
+    if (activeId === id) {
+      setActiveId(remaining.length > 0 ? remaining[0].id : null);
+    }
     loadList();
   };
 
@@ -293,8 +354,19 @@ export const SmartChatPage: React.FC = () => {
                   background: c.id === activeId ? 'var(--semi-color-primary-light-default)' : 'transparent',
                 }}
               >
-                <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {c.title}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                    {c.title}
+                  </div>
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <Popconfirm
+                      title={`确认永久删除会话「${c.title}」？`}
+                      content="删除后该会话的消息、草稿与分享链接将一并清除，无法恢复。"
+                      onConfirm={() => handleDeleteChat(c.id)}
+                    >
+                      <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} />
+                    </Popconfirm>
+                  </div>
                 </div>
                 <Space style={{ marginTop: 4 }} spacing={4}>
                   <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
@@ -409,6 +481,13 @@ export const SmartChatPage: React.FC = () => {
                 >
                   {chat.archived ? '恢复' : '存档'}
                 </Button>
+                <Popconfirm
+                  title={`确认永久删除会话「${chat.title}」？`}
+                  content="删除后消息、草稿与分享链接将一并清除。"
+                  onConfirm={() => handleDeleteChat(chat.id)}
+                >
+                  <Button size="small" type="danger" icon={<IconDelete />}>删除</Button>
+                </Popconfirm>
               </Space>
             </div>
 
@@ -767,8 +846,7 @@ export const SmartChatPage: React.FC = () => {
                       size="small"
                       icon={<IconCopy />}
                       onClick={() => {
-                        navigator.clipboard?.writeText(url);
-                        Toast.success('链接已复制');
+                        void copyToClipboard(url, '链接已复制');
                       }}
                     />
                     <Button

@@ -44,6 +44,7 @@ export const ProjectsPage: React.FC = () => {
   const [enableRelease, setEnableRelease] = useState(true);
   const [skipReview, setSkipReview] = useState(false);
   const [autoWorkflow, setAutoWorkflow] = useState(false);
+  const [autoStartDev, setAutoStartDev] = useState(false);
 
   // Project config & members drawer
   const [manageProj, setManageProj] = useState<ProjectItem | null>(null);
@@ -91,6 +92,7 @@ export const ProjectsPage: React.FC = () => {
     setEnableRelease(true);
     setSkipReview(false);
     setAutoWorkflow(false);
+    setAutoStartDev(false);
     setFormOpen(true);
   };
 
@@ -105,6 +107,7 @@ export const ProjectsPage: React.FC = () => {
     setEnableRelease(p.enable_release_stage);
     setSkipReview(p.skip_review);
     setAutoWorkflow(p.auto_workflow);
+    setAutoStartDev(!!p.auto_start_dev);
     setFormOpen(true);
   };
 
@@ -123,6 +126,7 @@ export const ProjectsPage: React.FC = () => {
       enable_release_stage: enableRelease,
       skip_review: skipReview,
       auto_workflow: autoWorkflow,
+      auto_start_dev: autoStartDev,
     };
     if (editing) {
       await api.updateProject(editing.id, payload);
@@ -226,6 +230,7 @@ export const ProjectsPage: React.FC = () => {
                 {r.enable_release_stage && <Tag size="small" color="purple">待上线环节</Tag>}
                 {r.skip_review && <Tag size="small" color="orange">需求免审</Tag>}
                 {r.auto_workflow && <Tag size="small" color="cyan">自动工作流</Tag>}
+                {r.auto_start_dev && <Tag size="small" color="green">自动进开发</Tag>}
               </Space>
             ),
           },
@@ -315,7 +320,7 @@ export const ProjectsPage: React.FC = () => {
             <div style={{ fontSize: 12, marginBottom: 4 }}>节点默认代码目录（可选）</div>
             <Input value={workdir} onChange={setWorkdir} placeholder="如：/data/projects/smart-cs 或 D:\repos\smart-cs" />
           </div>
-          <div style={{ display: 'flex', gap: 24, paddingTop: 6 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, paddingTop: 6 }}>
             <Space>
               <Switch checked={enableRelease} onChange={setEnableRelease} />
               <span>启用「待上线」流程环节</span>
@@ -326,7 +331,11 @@ export const ProjectsPage: React.FC = () => {
             </Space>
             <Space>
               <Switch checked={autoWorkflow} onChange={setAutoWorkflow} />
-              <span>自动执行工作流</span>
+              <span>进入开发自动触发工作流</span>
+            </Space>
+            <Space>
+              <Switch checked={autoStartDev} onChange={setAutoStartDev} />
+              <span>开发待审自动进入开发</span>
             </Space>
           </div>
         </div>

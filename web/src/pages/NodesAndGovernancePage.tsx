@@ -20,6 +20,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconCopy, IconDelete, IconEyeOpened, IconPlus, IconRefresh, IconSend, IconSync } from '@douyinfe/semi-icons';
 import { AgentNode, EnrollmentCode, v1Api } from '../api/v1';
+import { copyToClipboard } from '../utils/clipboard';
 
 export const NodesAndGovernancePage: React.FC = () => {
   const [agents, setAgents] = useState<AgentNode[]>([]);
@@ -87,8 +88,7 @@ export const NodesAndGovernancePage: React.FC = () => {
   }, [loadAll]);
 
   const copyText = (txt: string) => {
-    navigator.clipboard?.writeText(txt);
-    Toast.success('已复制到剪贴板');
+    void copyToClipboard(txt, '已复制到剪贴板');
   };
 
   return (

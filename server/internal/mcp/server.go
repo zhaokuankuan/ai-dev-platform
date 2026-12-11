@@ -425,6 +425,9 @@ func (s *Server) registerAllTools() {
 				r.StatusChangedAt = now
 				r.DevDoneAt = &now
 				r.AILocked = false
+				_ = s.db.Model(&model.WorkflowRun{}).
+					Where("tenant_id = ? AND requirement_id = ? AND status IN ?", key.TenantID, r.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+					Updates(map[string]any{"status": model.WfRunCompleted, "ended_at": &now}).Error
 			}
 			_ = s.db.Save(&r).Error
 			_ = s.db.Create(&model.RequirementLog{

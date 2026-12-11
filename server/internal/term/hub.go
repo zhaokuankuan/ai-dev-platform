@@ -111,10 +111,11 @@ type Hub struct {
 	telemetry store.TelemetryStore
 	llmSvc    *llm.Service
 
-	mu       sync.RWMutex
-	agents   map[string]*agentConn
-	browsers map[string]map[*browserClient]struct{} // key: agentID + ":" + sessionName
-	screens  map[string]*ringBuffer
+	mu            sync.RWMutex
+	agents        map[string]*agentConn
+	browsers      map[string]map[*browserClient]struct{} // key: agentID + ":" + sessionName
+	screens       map[string]*ringBuffer
+	activePresets map[string]uint64 // key: agentID + ":" + sessionName -> running preset ID
 
 	rpcMu      sync.Mutex
 	rpcWaiters map[string]chan rpcResult
@@ -122,13 +123,14 @@ type Hub struct {
 
 func NewHub(db *gorm.DB, telemetry store.TelemetryStore, llmSvc *llm.Service) *Hub {
 	h := &Hub{
-		db:         db,
-		telemetry:  telemetry,
-		llmSvc:     llmSvc,
-		agents:     make(map[string]*agentConn),
-		browsers:   make(map[string]map[*browserClient]struct{}),
-		screens:    make(map[string]*ringBuffer),
-		rpcWaiters: make(map[string]chan rpcResult),
+		db:            db,
+		telemetry:     telemetry,
+		llmSvc:        llmSvc,
+		agents:        make(map[string]*agentConn),
+		browsers:      make(map[string]map[*browserClient]struct{}),
+		screens:       make(map[string]*ringBuffer),
+		activePresets: make(map[string]uint64),
+		rpcWaiters:    make(map[string]chan rpcResult),
 	}
 	// Reset stale online flags on server startup
 	_ = db.Model(&model.AgentNode{}).Where("online = ?", true).Update("online", false).Error
@@ -201,15 +203,70 @@ func (h *Hub) getOrCreateScreen(agentID, sessionName string) *ringBuffer {
 	return rb
 }
 
+func (h *Hub) broadcastToBrowsers(agentID, sessionName string, payload any) {
+	key := sessKey(agentID, sessionName)
+	h.mu.RLock()
+	clients := make([]*browserClient, 0, len(h.browsers[key]))
+	for bc := range h.browsers[key] {
+		clients = append(clients, bc)
+	}
+	h.mu.RUnlock()
+	for _, bc := range clients {
+		_ = bc.sendJSON(payload)
+	}
+}
+
+func (h *Hub) SetActivePreset(agentID, sessionName string, presetID uint64) {
+	key := sessKey(agentID, sessionName)
+	h.mu.Lock()
+	if presetID == 0 {
+		delete(h.activePresets, key)
+	} else {
+		h.activePresets[key] = presetID
+	}
+	h.mu.Unlock()
+	h.broadcastToBrowsers(agentID, sessionName, map[string]any{
+		"type":      "preset_state",
+		"preset_id": presetID,
+		"running":   presetID > 0,
+	})
+}
+
+func (h *Hub) GetActivePreset(agentID, sessionName string) uint64 {
+	key := sessKey(agentID, sessionName)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.activePresets[key]
+}
+
 func (h *Hub) ReadScreen(agentID, sessionName string, tailLines int) string {
 	key := sessKey(agentID, sessionName)
 	h.mu.RLock()
 	rb, ok := h.screens[key]
 	h.mu.RUnlock()
-	if !ok {
+	raw := ""
+	if ok {
+		raw = rb.Snapshot()
+	}
+	// Fallback to persisted term_log_records when in-memory ring buffer is empty (e.g. after server restart)
+	if raw == "" && h.db != nil {
+		var recs []model.TermLogRecord
+		_ = h.db.Where("agent_id = ? AND session_name = ? AND direction = ?", agentID, sessionName, "out").
+			Order("id DESC").Limit(120).Find(&recs).Error
+		if len(recs) > 0 {
+			var sb strings.Builder
+			for i := len(recs) - 1; i >= 0; i-- {
+				sb.WriteString(recs[i].Content)
+			}
+			raw = sb.String()
+			if raw != "" {
+				h.getOrCreateScreen(agentID, sessionName).Write(raw)
+			}
+		}
+	}
+	if raw == "" {
 		return ""
 	}
-	raw := rb.Snapshot()
 	if tailLines <= 0 {
 		return raw
 	}
@@ -451,6 +508,15 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 			_ = h.db.Model(&model.TermSession{}).
 				Where("agent_id = ? AND name = ?", ac.agentID, frame.SessionName).
 				Updates(map[string]any{"cli_state": st.State, "cli_state_since": now}).Error
+			h.broadcastToBrowsers(ac.agentID, frame.SessionName, map[string]any{
+				"type":  "cli_state",
+				"state": st.State,
+			})
+			if st.State == "idle" || st.State == "done" || st.State == "error" {
+				if h.GetActivePreset(ac.agentID, frame.SessionName) > 0 {
+					h.SetActivePreset(ac.agentID, frame.SessionName, 0)
+				}
+			}
 		}
 
 	case "token_batch":

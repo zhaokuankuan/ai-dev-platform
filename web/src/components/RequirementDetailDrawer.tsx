@@ -67,11 +67,28 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
     if (!reqId) return;
     setLoading(true);
     try {
-      const d = await api.requirementDetail(reqId);
+      const raw = await api.requirementDetail(reqId);
+      const d: RequirementDetailResp = {
+        ...raw,
+        requirement: {
+          ...raw.requirement,
+          tags: raw.requirement?.tags || [],
+        },
+        modules: raw.modules || [],
+        supplements: raw.supplements || [],
+        history: raw.history || [],
+        attachments: raw.attachments || [],
+        prereqs: raw.prereqs || [],
+        downstream_reqs: raw.downstream_reqs || [],
+      };
       setDetail(d);
       setPrereqVal(d.prereqs.map((p) => p.id));
-      const list = await api.listRequirements({ project_id: d.requirement.project_id, page_size: 200 });
-      setProjectReqs(list.items.filter((i) => i.id !== reqId));
+      try {
+        const list = await api.listRequirements({ project_id: d.requirement.project_id, page_size: 200 });
+        setProjectReqs((list.items || []).filter((i) => i.id !== reqId));
+      } catch {
+        setProjectReqs([]);
+      }
     } catch {
       setDetail(null);
     } finally {

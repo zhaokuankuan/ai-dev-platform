@@ -5,9 +5,17 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+)
+
+var (
+	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
+	winPromptRe  = regexp.MustCompile(`^[A-Za-z]:\\[^<>|"?*\r\n]*>$`)
+	unixPromptRe = regexp.MustCompile(`^[^\s@]+@[^\s:]+:[^$#]*[$#]$`)
+	pyErrLineRe  = regexp.MustCompile(`^[a-z][a-z0-9_]*(error|exception):\s`)
 )
 
 type OutputCallback func(sessionName, data string)
@@ -23,6 +31,8 @@ type Session struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	closed bool
+	state  string
+	hadErr bool
 }
 
 type Manager struct {
@@ -120,13 +130,16 @@ func (m *Manager) startSessionProc(s *Session) error {
 	s.cmd = cmd
 	s.stdin = stdin
 	s.closed = false
+	s.hadErr = false
 	s.mu.Unlock()
 
 	if m.onOut != nil {
 		m.onOut(s.Name, fmt.Sprintf("\r\n\x1b[32m[AI自动化开发平台 Agent] 已启动终端会话 %s (%s/%s)\x1b[0m\r\n", s.Name, runtime.GOOS, runtime.GOARCH))
 	}
-	if m.onState != nil {
-		m.onState(s.Name, "idle")
+	if strings.TrimSpace(s.InitScript) != "" {
+		m.setState(s, "working")
+	} else {
+		m.setState(s, "idle")
 	}
 
 	streamReader := func(r io.Reader) {
@@ -141,7 +154,7 @@ func (m *Manager) startSessionProc(s *Session) error {
 				if m.onOut != nil {
 					m.onOut(s.Name, chunk)
 				}
-				m.detectState(s.Name, chunk)
+				m.detectState(s, chunk)
 			}
 			if err != nil {
 				break
@@ -155,9 +168,7 @@ func (m *Manager) startSessionProc(s *Session) error {
 		if m.onOut != nil {
 			m.onOut(s.Name, "\r\n\x1b[33m[会话进程已退出]\x1b[0m\r\n")
 		}
-		if m.onState != nil {
-			m.onState(s.Name, "done")
-		}
+		m.setState(s, "done")
 	}()
 
 	if strings.TrimSpace(s.InitScript) != "" {
@@ -166,16 +177,125 @@ func (m *Manager) startSessionProc(s *Session) error {
 	return nil
 }
 
-func (m *Manager) detectState(name, chunk string) {
-	if m.onState == nil {
+func (m *Manager) setState(s *Session, next string) {
+	if s == nil || next == "" {
 		return
 	}
-	low := strings.ToLower(chunk)
-	switch {
-	case strings.Contains(low, "do you want to") || strings.Contains(low, "(y/n)") || strings.Contains(low, "approve"):
-		m.onState(name, "asking")
-	case strings.Contains(low, "error:") || strings.Contains(low, "panic:") || strings.Contains(low, "failed"):
-		m.onState(name, "error")
+	s.mu.Lock()
+	if s.state == next {
+		s.mu.Unlock()
+		return
+	}
+	s.state = next
+	s.mu.Unlock()
+	if m.onState != nil {
+		m.onState(s.Name, next)
+	}
+}
+
+func classifyLine(rawLine string) string {
+	clean := strings.TrimSpace(ansiRe.ReplaceAllString(rawLine, ""))
+	if clean == "" {
+		return ""
+	}
+	low := strings.ToLower(clean)
+
+	// 1. Prompt return -> idle (unless an error occurred in the same command)
+	if winPromptRe.MatchString(clean) || unixPromptRe.MatchString(clean) {
+		return "prompt"
+	}
+
+	// 2. Interactive confirmation prompts (exclude config banners like "approval: never")
+	if !strings.HasPrefix(low, "approval:") && !strings.Contains(low, "approval_policy") && !strings.Contains(low, "--approve") {
+		if strings.Contains(low, "do you want to ") ||
+			strings.Contains(low, "(y/n)") ||
+			strings.Contains(low, "[y/n]") ||
+			strings.Contains(low, "proceed? ") ||
+			strings.Contains(low, "approve this") {
+			return "asking"
+		}
+	}
+
+	// 3. Explicit healthy/success signals clear transient errors
+	if strings.Contains(low, " 200 ") ||
+		strings.Contains(low, "succeeded in ") ||
+		strings.HasPrefix(low, "listening on") ||
+		strings.HasPrefix(low, "serving http") ||
+		clean == "OK" ||
+		(strings.HasPrefix(low, "ran ") && strings.Contains(low, " test")) {
+		return "healthy"
+	}
+
+	// 4. Ignore common false-positive lines (source code, diffs, passing test names, 0 failed, PS flags)
+	if strings.HasPrefix(clean, "+") ||
+		strings.HasPrefix(clean, "-") ||
+		strings.HasPrefix(clean, "//") ||
+		strings.HasPrefix(clean, "#") ||
+		strings.HasPrefix(clean, "\"") ||
+		strings.Contains(low, "0 failed") ||
+		strings.Contains(low, "failed=0") ||
+		strings.Contains(low, "0 errors") ||
+		strings.Contains(low, "-erroraction") ||
+		strings.Contains(low, "errors='") ||
+		strings.Contains(low, "errors=\"") ||
+		strings.HasSuffix(low, "... ok") {
+		return ""
+	}
+
+	// 5. Real runtime / CLI errors anchored at line start
+	if strings.HasPrefix(low, "traceback (most recent call last):") ||
+		strings.HasPrefix(low, "error:") ||
+		strings.HasPrefix(low, "fatal:") ||
+		strings.HasPrefix(low, "panic:") ||
+		strings.HasPrefix(low, "npm err!") ||
+		strings.HasPrefix(low, "unhandled ") ||
+		pyErrLineRe.MatchString(low) ||
+		strings.Contains(low, "build failed") ||
+		strings.Contains(low, "command failed") {
+		return "error"
+	}
+
+	return ""
+}
+
+func (m *Manager) detectState(s *Session, chunk string) {
+	if s == nil {
+		return
+	}
+	normalized := strings.ReplaceAll(chunk, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	sawPrompt := false
+	for _, line := range lines {
+		kind := classifyLine(line)
+		switch kind {
+		case "asking":
+			m.setState(s, "asking")
+			return
+		case "error":
+			s.mu.Lock()
+			s.hadErr = true
+			s.mu.Unlock()
+			m.setState(s, "error")
+			return
+		case "healthy":
+			s.mu.Lock()
+			s.hadErr = false
+			cur := s.state
+			s.mu.Unlock()
+			if cur == "error" || cur == "asking" || cur == "" {
+				m.setState(s, "working")
+			}
+		case "prompt":
+			sawPrompt = true
+		}
+	}
+	if sawPrompt {
+		s.mu.Lock()
+		hadErr := s.hadErr
+		s.mu.Unlock()
+		if !hadErr {
+			m.setState(s, "idle")
+		}
 	}
 }
 
@@ -192,8 +312,8 @@ func (m *Manager) Write(name, data string) error {
 		m.mu.RUnlock()
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.stdin == nil || s.closed {
+		s.mu.Unlock()
 		return fmt.Errorf("session %s closed", name)
 	}
 	// Translate CR to LF for piped shell stdin while echoing cleanly to xterm
@@ -202,7 +322,15 @@ func (m *Manager) Write(name, data string) error {
 		echo := strings.ReplaceAll(data, "\r", "\r\n")
 		m.onOut(name, echo)
 	}
+	submitted := strings.ContainsAny(data, "\r\n")
+	if submitted {
+		s.hadErr = false
+	}
 	_, err := io.WriteString(s.stdin, wire)
+	s.mu.Unlock()
+	if err == nil && submitted {
+		m.setState(s, "working")
+	}
 	return err
 }
 

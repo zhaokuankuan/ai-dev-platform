@@ -19,6 +19,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconCopy, IconDelete, IconEyeOpened, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
 import { MCPKeyItem, MCPToolMeta, v1Api } from '../api/v1';
+import { copyToClipboard } from '../utils/clipboard';
 
 export const MCPPage: React.FC = () => {
   const [keys, setKeys] = useState<MCPKeyItem[]>([]);
@@ -78,8 +79,7 @@ export const MCPPage: React.FC = () => {
               size="small"
               icon={<IconCopy />}
               onClick={() => {
-                navigator.clipboard?.writeText(res.plaintext);
-                Toast.success('已复制');
+                void copyToClipboard(res.plaintext, '已复制密钥');
               }}
             >
               复制密钥
@@ -134,8 +134,7 @@ export const MCPPage: React.FC = () => {
                 size="small"
                 icon={<IconCopy />}
                 onClick={() => {
-                  navigator.clipboard?.writeText(newPlainKey);
-                  Toast.success('已复制到剪贴板');
+                  void copyToClipboard(newPlainKey, '已复制到剪贴板');
                 }}
               >
                 复制
@@ -202,8 +201,7 @@ export const MCPPage: React.FC = () => {
                 size="small"
                 icon={<IconCopy />}
                 onClick={() => {
-                  navigator.clipboard?.writeText(sampleConfig);
-                  Toast.success('配置 JSON 已复制');
+                  void copyToClipboard(sampleConfig, '配置 JSON 已复制');
                 }}
               >
                 复制 JSON

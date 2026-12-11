@@ -438,6 +438,8 @@ export const v1Api = {
       is_owner: boolean;
       my_perms: string[];
     }>(`/smart-chats/${id}`),
+  deleteSmartChat: (id: number) =>
+    http.delete<never, { deleted: boolean; id: number }>(`/smart-chats/${id}`),
   sendSmartChatMessage: (id: number, content: string, tool_mode?: string) =>
     http.post<never, SmartChatMessage>(`/smart-chats/${id}/messages`, { content, tool_mode }),
   stopSmartChat: (id: number) => http.post(`/smart-chats/${id}/stop`),

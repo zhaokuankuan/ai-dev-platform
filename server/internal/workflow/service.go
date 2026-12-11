@@ -3,6 +3,7 @@ package workflow
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -306,13 +307,16 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 
 	if agentID != "" && s.termHub != nil {
 		env := map[string]string{
-			"AIDEV_MCP_KEY":       plainKey,
-			"AIDEV_REQ_ID":        fmt.Sprintf("%d", req.ID),
-			"AIDEV_PROJECT_ID":    fmt.Sprintf("%d", proj.ID),
-			"AIDEV_WORKFLOW_RUN":  fmt.Sprintf("%d", run.ID),
+			"AIDEV_MCP_KEY":      plainKey,
+			"AIDEV_REQ_ID":       fmt.Sprintf("%d", req.ID),
+			"AIDEV_PROJECT_ID":   fmt.Sprintf("%d", proj.ID),
+			"AIDEV_WORKFLOW_RUN": fmt.Sprintf("%d", run.ID),
+			"AIDEV_PROMPT_B64":   base64.StdEncoding.EncodeToString([]byte(renderedPrompt)),
 		}
 		_, _ = s.termHub.EnsureSession(tenantID, userID, proj.ID, req.ID, agentID, sessName, proj.LocalWorkdir, wf.LaunchCmd, env)
-		if s.termHub.IsAgentOnline(agentID) && renderedPrompt != "" {
+		// When LaunchCmd consumes AIDEV_PROMPT_B64 directly (non-TTY / Windows exec mode),
+		// do not inject multi-line prompt text into shell stdin.
+		if s.termHub.IsAgentOnline(agentID) && renderedPrompt != "" && !strings.Contains(wf.LaunchCmd, "AIDEV_PROMPT_B64") {
 			_ = s.termHub.SendPTYInput(tenantID, agentID, sessName, renderedPrompt+"\r")
 		}
 	}
@@ -325,4 +329,106 @@ func fallbackStr(s, def string) string {
 		return def
 	}
 	return s
+}
+
+// AutoTriggerIfEnabled evaluates project automation settings (AutoStartDev / AutoWorkflow)
+// and automatically starts a workflow run when conditions are satisfied.
+// It is idempotent and never fails the caller's HTTP transition if no online agent is available.
+func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string, reqID uint64) (*model.WorkflowRun, error) {
+	if s.GetDevControl(tenantID).Mode != "enabled" {
+		return nil, nil
+	}
+	var req model.Requirement
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&req).Error; err != nil {
+		return nil, nil
+	}
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, req.ProjectID).First(&proj).Error; err != nil {
+		return nil, nil
+	}
+	if !proj.AutoWorkflow {
+		return nil, nil
+	}
+
+	// Ensure all prerequisite requirements are completed before auto-starting dev/workflow
+	var prereqLinks []model.RequirementPrereq
+	_ = s.db.Where("requirement_id = ?", req.ID).Find(&prereqLinks).Error
+	if len(prereqLinks) > 0 {
+		prereqIDs := make([]uint64, 0, len(prereqLinks))
+		for _, l := range prereqLinks {
+			prereqIDs = append(prereqIDs, l.PrereqID)
+		}
+		var unfinished int64
+		s.db.Model(&model.Requirement{}).
+			Where("id IN ? AND status NOT IN ?", prereqIDs, []int{model.ReqStatusCompleted, model.ReqStatusDeleted}).
+			Count(&unfinished)
+		if unfinished > 0 {
+			return nil, nil
+		}
+	}
+
+	// Optional zero-click transition: DevPending -> InDev when project enables AutoStartDev
+	if req.Status == model.ReqStatusDevPending && proj.AutoStartDev {
+		now := time.Now()
+		req.Status = model.ReqStatusInDev
+		if req.DeveloperID == 0 {
+			req.DeveloperID = userID
+		}
+		if req.DevStartedAt == nil {
+			req.DevStartedAt = &now
+		}
+		req.StatusChangedAt = now
+		if err := s.db.Save(&req).Error; err != nil {
+			return nil, err
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: req.ID,
+			ProjectID:     req.ProjectID,
+			Action:        "start_dev",
+			FromStatus:    model.ReqStatusDevPending,
+			ToStatus:      model.ReqStatusInDev,
+			Note:          "项目已开启自动进入开发，自动推进至开发中",
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     now,
+		}).Error
+	}
+
+	if req.Status != model.ReqStatusInDev {
+		return nil, nil
+	}
+
+	// Avoid duplicate concurrent runs for the same requirement
+	var activeRunCnt int64
+	s.db.Model(&model.WorkflowRun{}).
+		Where("tenant_id = ? AND requirement_id = ? AND status IN ?", tenantID, req.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+		Count(&activeRunCnt)
+	if activeRunCnt > 0 {
+		return nil, nil
+	}
+
+	// Only auto-dispatch when an eligible agent is actually online
+	node, err := s.pickEligibleAgent(tenantID, "")
+	if err != nil || node == nil || s.termHub == nil || !s.termHub.IsAgentOnline(node.AgentID) {
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: req.ID,
+			ProjectID:     req.ProjectID,
+			Action:        "workflow_auto_skipped",
+			FromStatus:    req.Status,
+			ToStatus:      req.Status,
+			Note:          "项目已开启自动工作流，但当前无在线执行节点；待节点上线后可在详情「工作流」页手动启动",
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     time.Now(),
+		}).Error
+		return nil, nil
+	}
+
+	run, _, err := s.StartRun(tenantID, userID, userName, req.ID, 0, node.AgentID, 1)
+	if err != nil {
+		return nil, err
+	}
+	return run, nil
 }

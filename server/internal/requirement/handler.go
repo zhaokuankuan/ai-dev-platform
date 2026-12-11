@@ -22,11 +22,12 @@ import (
 )
 
 type Handler struct {
-	db      *gorm.DB
-	cfg     *config.Config
-	authSvc *auth.Service
-	svc     *Service
-	audit   *auth.AuditLogger
+	db                 *gorm.DB
+	cfg                *config.Config
+	authSvc            *auth.Service
+	svc                *Service
+	audit              *auth.AuditLogger
+	OnRequirementReady func(tenantID, userID uint64, userName string, reqID uint64)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -343,6 +344,10 @@ func (h *Handler) Create(c *gin.Context) {
 	}
 
 	h.audit.Record(c, "需求管理", "录入需求", fmt.Sprintf("项目 #%d 录入需求 #%d「%s」", proj.ID, item.ID, item.Title), "")
+	if item.Status == model.ReqStatusDevPending && h.OnRequirementReady != nil {
+		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, item.ID)
+		_ = h.db.First(&item, item.ID).Error
+	}
 	httpx.OK(c, item)
 }
 
@@ -357,19 +362,19 @@ func (h *Handler) Detail(c *gin.Context) {
 		return
 	}
 
-	var modules []model.RequirementModule
+	modules := make([]model.RequirementModule, 0)
 	_ = h.db.Where("requirement_id = ?", req.ID).Order("sort ASC, id ASC").Find(&modules).Error
 	for i := range modules {
 		modules[i].DependsOn = auth.DecodeUint64Slice(modules[i].DependsOnJSON)
 	}
 
-	var supplements []model.RequirementSupplement
+	supplements := make([]model.RequirementSupplement, 0)
 	_ = h.db.Where("requirement_id = ?", req.ID).Order("id ASC").Find(&supplements).Error
 
-	var logs []model.RequirementLog
+	logs := make([]model.RequirementLog, 0)
 	_ = h.db.Where("requirement_id = ?", req.ID).Order("created_at ASC, id ASC").Find(&logs).Error
 
-	var attachments []model.RequirementAttachment
+	attachments := make([]model.RequirementAttachment, 0)
 	_ = h.db.Where("requirement_id = ?", req.ID).Order("id ASC").Find(&attachments).Error
 
 	var prereqLinks []model.RequirementPrereq
@@ -378,7 +383,7 @@ func (h *Handler) Detail(c *gin.Context) {
 	for _, l := range prereqLinks {
 		prereqIDs = append(prereqIDs, l.PrereqID)
 	}
-	var prereqReqs []model.Requirement
+	prereqReqs := make([]model.Requirement, 0)
 	if len(prereqIDs) > 0 {
 		_ = h.db.Select("id, title, status, progress").Where("id IN ?", prereqIDs).Find(&prereqReqs).Error
 	}
@@ -389,7 +394,7 @@ func (h *Handler) Detail(c *gin.Context) {
 	for _, l := range downstreamLinks {
 		downstreamIDs = append(downstreamIDs, l.RequirementID)
 	}
-	var downstreamReqs []model.Requirement
+	downstreamReqs := make([]model.Requirement, 0)
 	if len(downstreamIDs) > 0 {
 		_ = h.db.Select("id, title, status, progress").Where("id IN ? AND status != ?", downstreamIDs, model.ReqStatusDeleted).Find(&downstreamReqs).Error
 	}
@@ -598,6 +603,10 @@ func (h *Handler) SubmitDraft(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "draft_submit", model.ReqStatusDraft, target, "提交草稿", p)
 	})
+	if req.Status == model.ReqStatusDevPending && h.OnRequirementReady != nil {
+		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
+		_ = h.db.First(req, req.ID).Error
+	}
 	httpx.OK(c, req)
 }
 
@@ -654,6 +663,10 @@ func (h *Handler) ReviewPass(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "review_pass", model.ReqStatusReviewPending, model.ReqStatusDevPending, body.Note, p)
 	})
+	if h.OnRequirementReady != nil {
+		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
+		_ = h.db.First(req, req.ID).Error
+	}
 	httpx.OK(c, req)
 }
 
@@ -793,6 +806,10 @@ func (h *Handler) StartDev(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "start_dev", model.ReqStatusDevPending, model.ReqStatusInDev, body.Note, p)
 	})
+	if h.OnRequirementReady != nil {
+		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
+		_ = h.db.First(req, req.ID).Error
+	}
 	httpx.OK(c, req)
 }
 
@@ -909,11 +926,18 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 		req.Status = TargetStatusAfterDevDone(&proj, req.Category)
 		req.DevDoneAt = &now
 		req.StatusChangedAt = now
+		req.AILocked = false
 		action = "dev_done"
 	}
 	_ = h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(req).Error; err != nil {
 			return err
+		}
+		if body.Progress == 100 {
+			now := time.Now()
+			_ = tx.Model(&model.WorkflowRun{}).
+				Where("tenant_id = ? AND requirement_id = ? AND status IN ?", p.User.TenantID, req.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+				Updates(map[string]any{"status": model.WfRunCompleted, "ended_at": &now}).Error
 		}
 		logEntry := model.RequirementLog{
 			TenantID:      req.TenantID,
@@ -1168,6 +1192,9 @@ func (h *Handler) BatchStartDev(c *gin.Context) {
 			}
 			return h.svc.AppendLog(tx, r, "start_dev", model.ReqStatusDevPending, model.ReqStatusInDev, "批量进入开发", p)
 		})
+		if h.OnRequirementReady != nil {
+			h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, r.ID)
+		}
 		okCount++
 	}
 	httpx.OK(c, gin.H{"succeeded": okCount, "skipped": skipped})

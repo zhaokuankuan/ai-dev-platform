@@ -28,6 +28,7 @@ type ServerConfig struct {
 	PlatformName string `yaml:"platform_name"`
 	WebDistDir   string `yaml:"web_dist_dir"`
 	Mode         string `yaml:"mode"` // debug | release
+	SeedDemo     bool   `yaml:"seed_demo"`
 }
 
 type DatabaseConfig struct {
@@ -73,6 +74,7 @@ func Default() *Config {
 			PlatformName: DefaultPlatformName,
 			WebDistDir:   "../web/dist",
 			Mode:         "release",
+			SeedDemo:     true,
 		},
 		Database: DatabaseConfig{
 			Driver: "sqlite",
@@ -133,6 +135,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("AIDEV_MODE"); v != "" {
 		cfg.Server.Mode = v
+	}
+	if v := os.Getenv("AIDEV_SEED_DEMO"); v == "false" || v == "0" {
+		cfg.Server.SeedDemo = false
 	}
 }
 

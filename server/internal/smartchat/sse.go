@@ -12,22 +12,22 @@ type Event struct {
 
 type Hub struct {
 	mu       sync.RWMutex
-	chatSubs map[uint64]map[chan string]struct{}
-	listSubs map[chan string]struct{}
+	chatSubs map[uint64]map[chan Event]struct{}
+	listSubs map[chan Event]struct{}
 }
 
 func NewHub() *Hub {
 	return &Hub{
-		chatSubs: make(map[uint64]map[chan string]struct{}),
-		listSubs: make(map[chan string]struct{}),
+		chatSubs: make(map[uint64]map[chan Event]struct{}),
+		listSubs: make(map[chan Event]struct{}),
 	}
 }
 
-func (h *Hub) SubscribeChat(chatID uint64) (chan string, func()) {
-	ch := make(chan string, 64)
+func (h *Hub) SubscribeChat(chatID uint64) (chan Event, func()) {
+	ch := make(chan Event, 512)
 	h.mu.Lock()
 	if h.chatSubs[chatID] == nil {
-		h.chatSubs[chatID] = make(map[chan string]struct{})
+		h.chatSubs[chatID] = make(map[chan Event]struct{})
 	}
 	h.chatSubs[chatID][ch] = struct{}{}
 	h.mu.Unlock()
@@ -42,8 +42,8 @@ func (h *Hub) SubscribeChat(chatID uint64) (chan string, func()) {
 	}
 }
 
-func (h *Hub) SubscribeList() (chan string, func()) {
-	ch := make(chan string, 64)
+func (h *Hub) SubscribeList() (chan Event, func()) {
+	ch := make(chan Event, 256)
 	h.mu.Lock()
 	h.listSubs[ch] = struct{}{}
 	h.mu.Unlock()
@@ -56,27 +56,31 @@ func (h *Hub) SubscribeList() (chan string, func()) {
 }
 
 func (h *Hub) PublishChat(chatID uint64, ev Event) {
-	b, _ := json.Marshal(ev)
-	payload := string(b)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for ch := range h.chatSubs[chatID] {
 		select {
-		case ch <- payload:
+		case ch <- ev:
 		default:
 		}
 	}
 }
 
 func (h *Hub) PublishList(ev Event) {
-	b, _ := json.Marshal(ev)
-	payload := string(b)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for ch := range h.listSubs {
 		select {
-		case ch <- payload:
+		case ch <- ev:
 		default:
 		}
 	}
+}
+
+func MarshalEventData(ev Event) string {
+	b, _ := json.Marshal(ev.Data)
+	if len(b) == 0 {
+		return "{}"
+	}
+	return string(b)
 }

@@ -75,6 +75,13 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	mcpSrv := mcp.NewServer(db, reqHandler.Service(), scSvc, termHub, telemetry)
 	mcpHandler := mcp.NewHandler(db, mcpSrv, audit)
 
+	// Wire project auto-workflow trigger into requirement transitions & SmartChat draft entry
+	autoTrigger := func(tenantID, userID uint64, userName string, reqID uint64) {
+		_, _ = wfSvc.AutoTriggerIfEnabled(tenantID, userID, userName, reqID)
+	}
+	reqHandler.OnRequirementReady = autoTrigger
+	scHandler.OnRequirementCreated = autoTrigger
+
 	// Wire SmartChat CLI-mode dispatch into TermHub
 	scSvc.OnCLIDispatch = func(chat *model.SmartChat, msg *model.SmartChatMessage) error {
 		if chat.AgentID == "" || !termHub.IsAgentOnline(chat.AgentID) {
