@@ -103,6 +103,10 @@ export interface ProjectItem {
   skip_review: boolean;
   auto_workflow: boolean;
   auto_start_dev: boolean;
+  auto_deploy_test?: boolean;
+  test_start_cmd?: string;
+  test_env_url?: string;
+  test_session_name?: string;
   created_by: number;
   creator_name?: string;
   member_count?: number;
@@ -267,6 +271,9 @@ export interface FlowCard {
   prereq_count: number;
   downstream_count: number;
   status_changed_at: string;
+  test_env_url?: string;
+  test_session_name?: string;
+  has_test_cmd?: boolean;
 }
 
 export interface FlowColumn {
@@ -381,6 +388,11 @@ export const api = {
   updateProject: (id: number, data: Partial<ProjectItem>) => http.put<never, ProjectItem>(`/projects/${id}`, data),
   archiveProject: (id: number) => http.post(`/projects/${id}/archive`),
   unarchiveProject: (id: number) => http.post(`/projects/${id}/unarchive`),
+  deployTestEnv: (id: number, requirement_id?: number, reason?: string) =>
+    http.post<never, { triggered: boolean; agent_id: string; session_name: string; test_env_url: string }>(
+      `/projects/${id}/deploy-test-env`,
+      { requirement_id, reason }
+    ),
   deleteProject: (id: number) => http.delete(`/projects/${id}`),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>

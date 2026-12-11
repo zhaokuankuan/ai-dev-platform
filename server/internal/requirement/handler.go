@@ -28,6 +28,7 @@ type Handler struct {
 	svc                *Service
 	audit              *auth.AuditLogger
 	OnRequirementReady func(tenantID, userID uint64, userName string, reqID uint64)
+	OnEnterTesting     func(tenantID, userID uint64, userName string, reqID uint64, reason string)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -960,6 +961,9 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 		}
 		return nil
 	})
+	if req.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && h.OnEnterTesting != nil {
+		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 开发完成(进度 100%%)进入待测试", req.ID))
+	}
 	httpx.OK(c, req)
 }
 
@@ -991,6 +995,9 @@ func (h *Handler) Release(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "release", model.ReqStatusPendingRelease, model.ReqStatusTesting, strings.TrimSpace(body.Note), p)
 	})
+	if h.OnEnterTesting != nil {
+		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 发布上线进入待测试", req.ID))
+	}
 	httpx.OK(c, req)
 }
 
@@ -1214,6 +1221,7 @@ func (h *Handler) BatchRelease(c *gin.Context) {
 	_ = h.db.Where("tenant_id = ? AND id IN ?", p.User.TenantID, body.IDs).Find(&reqs).Error
 	okCount := 0
 	var skipped []gin.H
+	deployedProj := map[uint64]bool{}
 	now := time.Now()
 	for i := range reqs {
 		r := &reqs[i]
@@ -1234,6 +1242,10 @@ func (h *Handler) BatchRelease(c *gin.Context) {
 			}
 			return h.svc.AppendLog(tx, r, "release", model.ReqStatusPendingRelease, model.ReqStatusTesting, strings.TrimSpace(body.Note), p)
 		})
+		if h.OnEnterTesting != nil && !deployedProj[r.ProjectID] {
+			deployedProj[r.ProjectID] = true
+			h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, r.ID, fmt.Sprintf("批量发布上线需求 #%d 进入待测试", r.ID))
+		}
 		okCount++
 	}
 	httpx.OK(c, gin.H{"succeeded": okCount, "skipped": skipped})
@@ -1441,6 +1453,9 @@ func (h *Handler) UpdateModuleProgress(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, &req, action, from, req.Status, note, p)
 	})
+	if req.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && h.OnEnterTesting != nil {
+		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 模块全部完成进入待测试", req.ID))
+	}
 	httpx.OK(c, gin.H{"module": mod, "requirement": req})
 }
 

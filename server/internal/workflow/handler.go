@@ -473,6 +473,9 @@ func (h *Handler) completeRun(c *gin.Context) {
 				CreatedByName: p.User.Nickname,
 				CreatedAt:     now,
 			}).Error
+			if req.Status == model.ReqStatusTesting && h.svc != nil {
+				_, _ = h.svc.AutoDeployTestEnvIfEnabled(run.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("工作流 Run #%d 完结进入待测试", run.ID))
+			}
 		} else {
 			_ = h.db.Model(&model.Requirement{}).Where("id = ?", req.ID).Update("ai_locked", false).Error
 		}

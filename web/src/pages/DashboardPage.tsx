@@ -285,6 +285,35 @@ export const DashboardPage: React.FC = () => {
                                         返工×{card.back_count}
                                       </Tag>
                                     )}
+                                    {card.status === 4 && card.test_env_url && (
+                                      <Tag
+                                        size="small"
+                                        color="teal"
+                                        type="solid"
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          window.open(card.test_env_url, '_blank', 'noopener,noreferrer');
+                                        }}
+                                      >
+                                        打开测试环境
+                                      </Tag>
+                                    )}
+                                    {card.status === 4 && (card.test_session_name || card.has_test_cmd) && (
+                                      <Tag
+                                        size="small"
+                                        color="cyan"
+                                        type="light"
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const sess = card.test_session_name || `p${card.project_id}-test`;
+                                          navigate(`/exec?session=${encodeURIComponent(sess)}`);
+                                        }}
+                                      >
+                                        测试终端
+                                      </Tag>
+                                    )}
                                   </Space>
                                   {hasChain && (
                                     <Button

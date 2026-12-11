@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -20,7 +21,7 @@ import {
   Typography,
   Upload,
 } from '@douyinfe/semi-ui';
-import { IconEyeOpened, IconDelete, IconDownload, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
+import { IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { api, RequirementDetailResp, RequirementItem } from '../api/client';
 import {
@@ -40,8 +41,10 @@ interface Props {
 }
 
 export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onChanged, onSelectReq }) => {
+  const navigate = useNavigate();
   const [detail, setDetail] = useState<RequirementDetailResp | null>(null);
   const [loading, setLoading] = useState(false);
+  const [deployingTest, setDeployingTest] = useState(false);
 
   // Action modal state
   const [actionModal, setActionModal] = useState<{
@@ -349,6 +352,80 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                 type="info"
                 description="本需求处于 AI 开发锁定状态，需求正文暂不可直接修改；可通过下方「补充信息」实时追加变更。"
               />
+            )}
+
+            {(detail.project.test_env_url || detail.project.test_start_cmd) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: req.status === REQ_STATUS.TESTING ? 'rgba(0, 180, 42, 0.08)' : 'var(--semi-color-fill-0)',
+                  border: req.status === REQ_STATUS.TESTING ? '1px solid rgba(0, 180, 42, 0.25)' : '1px solid var(--semi-color-border)',
+                }}
+              >
+                <Space spacing={6} wrap>
+                  <Tag size="small" color={detail.project.auto_deploy_test ? 'teal' : 'grey'}>
+                    {detail.project.auto_deploy_test ? '开发完成自动启测试' : '测试环境'}
+                  </Tag>
+                  {detail.project.test_env_url && (
+                    <Typography.Text size="small" type="secondary">
+                      {detail.project.test_env_url}
+                    </Typography.Text>
+                  )}
+                </Space>
+                <Space spacing={6} wrap>
+                  {detail.project.test_env_url && (
+                    <Button
+                      size="small"
+                      theme="solid"
+                      type="secondary"
+                      icon={<IconExternalOpen />}
+                      onClick={() => window.open(detail.project.test_env_url, '_blank', 'noopener,noreferrer')}
+                    >
+                      打开测试环境
+                    </Button>
+                  )}
+                  {detail.project.test_start_cmd && (
+                    <Button
+                      size="small"
+                      theme="light"
+                      icon={<IconPlay />}
+                      loading={deployingTest}
+                      onClick={async () => {
+                        setDeployingTest(true);
+                        try {
+                          const res = await api.deployTestEnv(detail.project.id, req.id, `需求 #${req.id} 详情页手动重启测试环境`);
+                          Toast.success(`已触发测试环境启动/重启（会话 ${res.session_name}）`);
+                          load();
+                        } finally {
+                          setDeployingTest(false);
+                        }
+                      }}
+                    >
+                      重启测试环境
+                    </Button>
+                  )}
+                  {(detail.project.test_session_name || detail.project.test_start_cmd) && (
+                    <Button
+                      size="small"
+                      theme="borderless"
+                      icon={<IconTerminal />}
+                      onClick={() => {
+                        const sess = detail.project.test_session_name || `${detail.project.code || `p${detail.project.id}`}-test`;
+                        onClose();
+                        navigate(`/exec?session=${encodeURIComponent(sess)}`);
+                      }}
+                    >
+                      看测试终端
+                    </Button>
+                  )}
+                </Space>
+              </div>
             )}
 
             {/* Metadata grid */}

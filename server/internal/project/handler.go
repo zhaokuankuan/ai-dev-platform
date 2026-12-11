@@ -14,9 +14,10 @@ import (
 )
 
 type Handler struct {
-	db      *gorm.DB
-	authSvc *auth.Service
-	audit   *auth.AuditLogger
+	db              *gorm.DB
+	authSvc         *auth.Service
+	audit           *auth.AuditLogger
+	OnDeployTestEnv func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -31,6 +32,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/projects/:id", h.UpdateProject)
 	rg.POST("/projects/:id/archive", h.ArchiveProject)
 	rg.POST("/projects/:id/unarchive", h.UnarchiveProject)
+	rg.POST("/projects/:id/deploy-test-env", h.DeployTestEnv)
 	rg.DELETE("/projects/:id", auth.RequireGlobalPerm(auth.PermProjectDelete), h.DeleteProject)
 
 	// Members & project-scoped RBAC
@@ -141,6 +143,10 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		SkipReview         bool   `json:"skip_review"`
 		AutoWorkflow       bool   `json:"auto_workflow"`
 		AutoStartDev       bool   `json:"auto_start_dev"`
+		AutoDeployTest     bool   `json:"auto_deploy_test"`
+		TestStartCmd       string `json:"test_start_cmd"`
+		TestEnvURL         string `json:"test_env_url"`
+		TestSessionName    string `json:"test_session_name"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		httpx.BadRequest(c, "项目名称不能为空")
@@ -167,6 +173,10 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		SkipReview:         req.SkipReview,
 		AutoWorkflow:       req.AutoWorkflow,
 		AutoStartDev:       req.AutoStartDev,
+		AutoDeployTest:     req.AutoDeployTest,
+		TestStartCmd:       strings.TrimSpace(req.TestStartCmd),
+		TestEnvURL:         strings.TrimSpace(req.TestEnvURL),
+		TestSessionName:    strings.TrimSpace(req.TestSessionName),
 		CreatedBy:          p.User.ID,
 	}
 	if err := h.db.Create(&proj).Error; err != nil {
@@ -244,6 +254,10 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		SkipReview         *bool   `json:"skip_review"`
 		AutoWorkflow       *bool   `json:"auto_workflow"`
 		AutoStartDev       *bool   `json:"auto_start_dev"`
+		AutoDeployTest     *bool   `json:"auto_deploy_test"`
+		TestStartCmd       *string `json:"test_start_cmd"`
+		TestEnvURL         *string `json:"test_env_url"`
+		TestSessionName    *string `json:"test_session_name"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "参数错误")
@@ -279,12 +293,59 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if req.AutoStartDev != nil {
 		proj.AutoStartDev = *req.AutoStartDev
 	}
+	if req.AutoDeployTest != nil {
+		proj.AutoDeployTest = *req.AutoDeployTest
+	}
+	if req.TestStartCmd != nil {
+		proj.TestStartCmd = strings.TrimSpace(*req.TestStartCmd)
+	}
+	if req.TestEnvURL != nil {
+		proj.TestEnvURL = strings.TrimSpace(*req.TestEnvURL)
+	}
+	if req.TestSessionName != nil {
+		proj.TestSessionName = strings.TrimSpace(*req.TestSessionName)
+	}
 	if err := h.db.Save(&proj).Error; err != nil {
 		httpx.InternalError(c, "保存项目失败")
 		return
 	}
 	h.audit.Record(c, "项目管理", "编辑项目", fmt.Sprintf("更新项目「%s」(#%d)配置", proj.Name, proj.ID), "")
 	httpx.OK(c, proj)
+}
+
+func (h *Handler) DeployTestEnv(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	_, isMember, _ := h.authSvc.EffectiveProjectPerms(p, pid)
+	if !isMember && !p.IsSystemAdmin && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+		httpx.Forbidden(c, "您不是该项目成员")
+		return
+	}
+	var body struct {
+		RequirementID uint64 `json:"requirement_id"`
+		Reason        string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if h.OnDeployTestEnv == nil {
+		httpx.InternalError(c, "测试环境部署服务未初始化")
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = "手动触发启动/重启测试环境"
+	}
+	res, err := h.OnDeployTestEnv(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.RequirementID, reason)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "项目管理", "启动测试环境", fmt.Sprintf("项目「%s」(#%d) %s", proj.Name, proj.ID, reason), "")
+	httpx.OK(c, res)
 }
 
 func (h *Handler) ArchiveProject(c *gin.Context) {

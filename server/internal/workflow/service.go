@@ -524,3 +524,122 @@ func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string,
 	}
 	return run, nil
 }
+
+// DeployTestEnv starts or restarts a project's configured test environment in a WebTerm session on an online agent.
+func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error) {
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, errors.New("项目不存在")
+	}
+	cmd := strings.TrimSpace(proj.TestStartCmd)
+	if cmd == "" {
+		return nil, errors.New("项目尚未配置「测试环境启动命令」")
+	}
+	sessName := strings.TrimSpace(proj.TestSessionName)
+	if sessName == "" {
+		slug := strings.TrimSpace(proj.Code)
+		if slug == "" {
+			slug = fmt.Sprintf("p%d", proj.ID)
+		}
+		sessName = slug + "-test"
+	}
+
+	// Prefer the online agent that already hosts this test session
+	var existingSess model.TermSession
+	hasExistingSess := false
+	agentID := ""
+	if err := s.db.Where("tenant_id = ? AND name = ?", tenantID, sessName).Order("id DESC").First(&existingSess).Error; err == nil {
+		if s.termHub != nil && s.termHub.IsAgentOnline(existingSess.AgentID) {
+			agentID = existingSess.AgentID
+			hasExistingSess = existingSess.Status == "active"
+		}
+	}
+	if agentID == "" {
+		node, err := s.pickEligibleAgent(tenantID, "")
+		if err == nil && node != nil && s.termHub != nil && s.termHub.IsAgentOnline(node.AgentID) {
+			agentID = node.AgentID
+		}
+	}
+	if agentID == "" || s.termHub == nil || !s.termHub.IsAgentOnline(agentID) {
+		if reqID > 0 {
+			_ = s.db.Create(&model.RequirementLog{
+				TenantID:      tenantID,
+				RequirementID: reqID,
+				ProjectID:     proj.ID,
+				Action:        "test_env_deploy_skipped",
+				FromStatus:    model.ReqStatusTesting,
+				ToStatus:      model.ReqStatusTesting,
+				Note:          "已开启开发完成自动启动测试环境，但当前无在线执行节点；节点上线后可点击「重启测试环境」手动触发",
+				CreatedBy:     userID,
+				CreatedByName: userName,
+				CreatedAt:     time.Now(),
+			}).Error
+		}
+		return nil, errors.New("当前无在线执行节点，无法启动测试环境")
+	}
+
+	// Ensure the WebTerm session exists without killing an already-live session
+	if !hasExistingSess {
+		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, proj.LocalWorkdir, "", nil); err != nil {
+			return nil, err
+		}
+		time.Sleep(350 * time.Millisecond)
+	} else if existingSess.ProjectID == 0 {
+		_ = s.db.Model(&existingSess).Update("project_id", proj.ID).Error
+	}
+
+	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
+	s.termHub.AppendOutput(tenantID, agentID, sessName, banner)
+	sendCmd := cmd
+	if !strings.HasSuffix(sendCmd, "\r") && !strings.HasSuffix(sendCmd, "\n") {
+		sendCmd += "\r"
+	}
+	if err := s.termHub.SendPTYInput(tenantID, agentID, sessName, sendCmd); err != nil {
+		return nil, err
+	}
+
+	if reqID > 0 {
+		note := fmt.Sprintf("系统已自动触发测试环境启动/重启（会话 %s · %s）", sessName, reason)
+		if strings.TrimSpace(proj.TestEnvURL) != "" {
+			note += "，测试地址：" + strings.TrimSpace(proj.TestEnvURL)
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: reqID,
+			ProjectID:     proj.ID,
+			Action:        "test_env_deploy",
+			FromStatus:    model.ReqStatusTesting,
+			ToStatus:      model.ReqStatusTesting,
+			Note:          note,
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     time.Now(),
+		}).Error
+	}
+
+	return map[string]any{
+		"triggered":    true,
+		"agent_id":     agentID,
+		"session_name": sessName,
+		"test_env_url": strings.TrimSpace(proj.TestEnvURL),
+	}, nil
+}
+
+// AutoDeployTestEnvIfEnabled automatically launches/restarts the project's test environment when a requirement enters Testing.
+func (s *Service) AutoDeployTestEnvIfEnabled(tenantID, userID uint64, userName string, reqID uint64, reason string) (map[string]any, error) {
+	var req model.Requirement
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&req).Error; err != nil {
+		return nil, nil
+	}
+	var proj model.Project
+	if err := s.db.First(&proj, req.ProjectID).Error; err != nil {
+		return nil, nil
+	}
+	if !proj.AutoDeployTest || strings.TrimSpace(proj.TestStartCmd) == "" {
+		return nil, nil
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("需求 #%d「%s」进入待测试", req.ID, req.Title)
+	}
+	return s.DeployTestEnv(tenantID, userID, userName, proj.ID, req.ID, reason)
+}

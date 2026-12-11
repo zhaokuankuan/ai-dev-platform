@@ -16,7 +16,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconPlus, IconRefresh, IconSetting, IconUserGroup } from '@douyinfe/semi-icons';
+import { IconDelete, IconEdit, IconPlay, IconPlus, IconRefresh, IconSetting, IconUserGroup } from '@douyinfe/semi-icons';
 import {
   api,
   FeatureCategory,
@@ -45,6 +45,11 @@ export const ProjectsPage: React.FC = () => {
   const [skipReview, setSkipReview] = useState(false);
   const [autoWorkflow, setAutoWorkflow] = useState(false);
   const [autoStartDev, setAutoStartDev] = useState(false);
+  const [autoDeployTest, setAutoDeployTest] = useState(false);
+  const [testStartCmd, setTestStartCmd] = useState('');
+  const [testEnvUrl, setTestEnvUrl] = useState('');
+  const [testSessionName, setTestSessionName] = useState('');
+  const [deployingId, setDeployingId] = useState<number | null>(null);
 
   // Project config & members drawer
   const [manageProj, setManageProj] = useState<ProjectItem | null>(null);
@@ -93,6 +98,10 @@ export const ProjectsPage: React.FC = () => {
     setSkipReview(false);
     setAutoWorkflow(false);
     setAutoStartDev(false);
+    setAutoDeployTest(false);
+    setTestStartCmd('');
+    setTestEnvUrl('');
+    setTestSessionName('');
     setFormOpen(true);
   };
 
@@ -108,6 +117,10 @@ export const ProjectsPage: React.FC = () => {
     setSkipReview(p.skip_review);
     setAutoWorkflow(p.auto_workflow);
     setAutoStartDev(!!p.auto_start_dev);
+    setAutoDeployTest(!!p.auto_deploy_test);
+    setTestStartCmd(p.test_start_cmd || '');
+    setTestEnvUrl(p.test_env_url || '');
+    setTestSessionName(p.test_session_name || '');
     setFormOpen(true);
   };
 
@@ -127,6 +140,10 @@ export const ProjectsPage: React.FC = () => {
       skip_review: skipReview,
       auto_workflow: autoWorkflow,
       auto_start_dev: autoStartDev,
+      auto_deploy_test: autoDeployTest,
+      test_start_cmd: testStartCmd.trim(),
+      test_env_url: testEnvUrl.trim(),
+      test_session_name: testSessionName.trim(),
     };
     if (editing) {
       await api.updateProject(editing.id, payload);
@@ -231,6 +248,7 @@ export const ProjectsPage: React.FC = () => {
                 {r.skip_review && <Tag size="small" color="orange">需求免审</Tag>}
                 {r.auto_workflow && <Tag size="small" color="cyan">自动工作流</Tag>}
                 {r.auto_start_dev && <Tag size="small" color="green">自动进开发</Tag>}
+                {r.auto_deploy_test && <Tag size="small" color="teal">自动启测试环境</Tag>}
               </Space>
             ),
           },
@@ -242,9 +260,29 @@ export const ProjectsPage: React.FC = () => {
           { title: '创建时间', dataIndex: 'created_at', width: 145, render: (v) => formatDateTime(v) },
           {
             title: '操作',
-            width: 240,
+            width: 310,
             render: (_, r) => (
-              <Space spacing={4}>
+              <Space spacing={4} wrap>
+                {r.test_start_cmd && (
+                  <Button
+                    size="small"
+                    icon={<IconPlay />}
+                    type="secondary"
+                    theme="light"
+                    loading={deployingId === r.id}
+                    onClick={async () => {
+                      setDeployingId(r.id);
+                      try {
+                        const res = await api.deployTestEnv(r.id);
+                        Toast.success(`已触发测试环境启动（会话 ${res.session_name}）`);
+                      } finally {
+                        setDeployingId(null);
+                      }
+                    }}
+                  >
+                    启测试
+                  </Button>
+                )}
                 <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                   成员与分类
                 </Button>
@@ -337,6 +375,50 @@ export const ProjectsPage: React.FC = () => {
               <Switch checked={autoStartDev} onChange={setAutoStartDev} />
               <span>开发待审自动进入开发</span>
             </Space>
+            <Space>
+              <Switch checked={autoDeployTest} onChange={setAutoDeployTest} />
+              <span>开发完成自动启动/重启测试环境</span>
+            </Space>
+          </div>
+          <div
+            style={{
+              marginTop: 6,
+              padding: 12,
+              borderRadius: 8,
+              background: 'var(--semi-color-fill-0)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 600 }}>测试环境自动启动配置（进入「待测试」时自动下发到执行节点）</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址（可选）</div>
+                <Input
+                  value={testEnvUrl}
+                  onChange={setTestEnvUrl}
+                  placeholder="如：http://127.0.0.1:9000/login"
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（可选）</div>
+                <Input
+                  value={testSessionName}
+                  onChange={setTestSessionName}
+                  placeholder="如：ai-im-test（留空自动生成）"
+                />
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（建议后台启动以免阻塞终端）</div>
+              <TextArea
+                rows={3}
+                value={testStartCmd}
+                onChange={setTestStartCmd}
+                placeholder="如：chcp 65001 >nul && powershell -NoProfile -Command ..."
+              />
+            </div>
           </div>
         </div>
       </Modal>

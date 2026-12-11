@@ -52,6 +52,8 @@ type Server struct {
 
 	sseMu      sync.Mutex
 	sseClients map[string]chan []byte
+
+	OnEnterTesting func(tenantID, userID uint64, userName string, reqID uint64, reason string)
 }
 
 func NewServer(db *gorm.DB, reqSvc *requirement.Service, scSvc *smartchat.Service, termHub *term.Hub, telemetry store.TelemetryStore) *Server {
@@ -436,6 +438,9 @@ func (s *Server) registerAllTools() {
 				Note: fmt.Sprintf("进度更新为 %d%%：%s", prog, argStr(args, "note")),
 				CreatedBy: key.UserID, CreatedByName: "MCP:" + key.Name, CreatedAt: now,
 			}).Error
+			if r.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && s.OnEnterTesting != nil {
+				s.OnEnterTesting(key.TenantID, key.UserID, "MCP:"+key.Name, r.ID, fmt.Sprintf("需求 #%d 开发完成(MCP 100%%)进入待测试", r.ID))
+			}
 			return r, nil
 		},
 	})
@@ -487,6 +492,9 @@ func (s *Server) registerAllTools() {
 				Action: "mcp_release", FromStatus: from, ToStatus: r.Status, Note: argStr(args, "note"),
 				CreatedBy: key.UserID, CreatedByName: "MCP:" + key.Name, CreatedAt: now,
 			}).Error
+			if r.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && s.OnEnterTesting != nil {
+				s.OnEnterTesting(key.TenantID, key.UserID, "MCP:"+key.Name, r.ID, fmt.Sprintf("需求 #%d 发布上线(MCP)进入待测试", r.ID))
+			}
 			return r, nil
 		},
 	})

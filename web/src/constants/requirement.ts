@@ -85,6 +85,13 @@ export const ACTION_LABELS: Record<string, string> = {
   change_assignee: '修改职责人',
   delete: '移入回收站',
   restore: '从回收站恢复',
+  workflow_start: '启动自动化工作流',
+  workflow_complete: '工作流完结',
+  workflow_auto_skipped: '自动工作流跳过',
+  mcp_progress: 'MCP 进度回写',
+  mcp_release: 'MCP 发布上线',
+  test_env_deploy: '自动启动/重启测试环境',
+  test_env_deploy_skipped: '测试环境自动启动跳过',
 };
 
 export function formatDwell(seconds: number): string {

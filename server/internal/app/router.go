@@ -82,6 +82,14 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	reqHandler.OnRequirementReady = autoTrigger
 	scHandler.OnRequirementCreated = autoTrigger
 
+	// Wire project auto test-env deployment when requirements enter Testing or manual trigger
+	autoDeployTest := func(tenantID, userID uint64, userName string, reqID uint64, reason string) {
+		_, _ = wfSvc.AutoDeployTestEnvIfEnabled(tenantID, userID, userName, reqID, reason)
+	}
+	reqHandler.OnEnterTesting = autoDeployTest
+	mcpSrv.OnEnterTesting = autoDeployTest
+	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
+
 	// Wire SmartChat CLI-mode dispatch into TermHub
 	scSvc.OnCLIDispatch = func(chat *model.SmartChat, msg *model.SmartChatMessage) error {
 		if chat.AgentID == "" || !termHub.IsAgentOnline(chat.AgentID) {

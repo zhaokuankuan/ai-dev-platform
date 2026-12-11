@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"ai-dev-platform/server/internal/auth"
@@ -170,10 +171,10 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		uMap[u.ID] = u.Nickname
 	}
 	var projs []model.Project
-	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
-	pMap := map[uint64]string{}
+	_ = h.db.Select("id, name, test_env_url, test_session_name, test_start_cmd").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
+	pMap := map[uint64]model.Project{}
 	for _, pr := range projs {
-		pMap[pr.ID] = pr.Name
+		pMap[pr.ID] = pr
 	}
 
 	reqIDs := make([]uint64, 0, len(reqs))
@@ -215,6 +216,9 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		PrereqCount     int       `json:"prereq_count"`
 		DownstreamCount int       `json:"downstream_count"`
 		StatusChangedAt time.Time `json:"status_changed_at"`
+		TestEnvURL      string    `json:"test_env_url"`
+		TestSessionName string    `json:"test_session_name"`
+		HasTestCmd      bool      `json:"has_test_cmd"`
 	}
 
 	byStatus := map[int][]cardDTO{}
@@ -228,10 +232,11 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		if dwell < 0 {
 			dwell = 0
 		}
+		pr := pMap[r.ProjectID]
 		byStatus[r.Status] = append(byStatus[r.Status], cardDTO{
 			ID:              r.ID,
 			ProjectID:       r.ProjectID,
-			ProjectName:     pMap[r.ProjectID],
+			ProjectName:     pr.Name,
 			Title:           r.Title,
 			Category:        r.Category,
 			Status:          r.Status,
@@ -246,6 +251,9 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			PrereqCount:     upCount[r.ID],
 			DownstreamCount: downCount[r.ID],
 			StatusChangedAt: ref,
+			TestEnvURL:      pr.TestEnvURL,
+			TestSessionName: pr.TestSessionName,
+			HasTestCmd:      strings.TrimSpace(pr.TestStartCmd) != "",
 		})
 	}
 
@@ -515,10 +523,10 @@ func (h *Handler) Gantt(c *gin.Context) {
 		uMap[u.ID] = u.Nickname
 	}
 	var projs []model.Project
-	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
-	pMap := map[uint64]string{}
+	_ = h.db.Select("id, name, test_env_url, test_session_name, test_start_cmd").Where("tenant_id = ?", p.User.TenantID).Find(&projs).Error
+	pMap := map[uint64]model.Project{}
 	for _, pr := range projs {
-		pMap[pr.ID] = pr.Name
+		pMap[pr.ID] = pr
 	}
 	type ganttRow struct {
 		ID              uint64    `json:"id"`
@@ -563,7 +571,7 @@ func (h *Handler) Gantt(c *gin.Context) {
 		rows = append(rows, ganttRow{
 			ID:              r.ID,
 			ProjectID:       r.ProjectID,
-			ProjectName:     pMap[r.ProjectID],
+			ProjectName:     pMap[r.ProjectID].Name,
 			Title:           r.Title,
 			Status:          r.Status,
 			Progress:        r.Progress,

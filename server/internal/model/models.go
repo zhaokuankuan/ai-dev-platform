@@ -113,6 +113,10 @@ type Project struct {
 	SkipReview         bool       `gorm:"not null;default:false" json:"skip_review"`
 	AutoWorkflow       bool       `gorm:"not null;default:false" json:"auto_workflow"`
 	AutoStartDev       bool       `gorm:"not null;default:false" json:"auto_start_dev"`
+	AutoDeployTest     bool       `gorm:"not null;default:false" json:"auto_deploy_test"`
+	TestStartCmd       string     `gorm:"type:text" json:"test_start_cmd"`
+	TestEnvURL         string     `gorm:"size:512" json:"test_env_url"`
+	TestSessionName    string     `gorm:"size:128" json:"test_session_name"`
 	CreatedBy          uint64     `gorm:"index;not null" json:"created_by"`
 	ArchivedAt         *time.Time `json:"archived_at"`
 	CreatedAt          time.Time  `json:"created_at"`
