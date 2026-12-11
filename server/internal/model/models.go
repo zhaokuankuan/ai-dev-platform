@@ -114,6 +114,7 @@ type Project struct {
 	AutoWorkflow       bool       `gorm:"not null;default:false" json:"auto_workflow"`
 	AutoStartDev       bool       `gorm:"not null;default:false" json:"auto_start_dev"`
 	AutoDeployTest     bool       `gorm:"not null;default:false" json:"auto_deploy_test"`
+	AutoSmokeTest      bool       `gorm:"not null;default:false" json:"auto_smoke_test"`
 	TestStartCmd       string     `gorm:"type:text" json:"test_start_cmd"`
 	TestStopCmd        string     `gorm:"type:text" json:"test_stop_cmd"`
 	TestEnvURL         string     `gorm:"size:512" json:"test_env_url"`
@@ -386,6 +387,12 @@ func AllModels() []any {
 		&RequirementTestReport{},
 		&ProjectEnvironment{},
 		&DeploymentRecord{},
+		// M6: QA Center & Automated Test Repository
+		&TestSuite{},
+		&TestCase{},
+		&TestFixture{},
+		&TestRun{},
+		&TestRunItem{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

@@ -56,6 +56,7 @@ export const ProjectsPage: React.FC = () => {
   const [autoWorkflow, setAutoWorkflow] = useState(false);
   const [autoStartDev, setAutoStartDev] = useState(false);
   const [autoDeployTest, setAutoDeployTest] = useState(false);
+  const [autoSmokeTest, setAutoSmokeTest] = useState(false);
   const [testStartCmd, setTestStartCmd] = useState('');
   const [testStopCmd, setTestStopCmd] = useState('');
   const [testEnvUrl, setTestEnvUrl] = useState('');
@@ -136,6 +137,7 @@ export const ProjectsPage: React.FC = () => {
     setAutoWorkflow(false);
     setAutoStartDev(false);
     setAutoDeployTest(false);
+    setAutoSmokeTest(false);
     setTestStartCmd('');
     setTestStopCmd('');
     setTestEnvUrl('');
@@ -162,6 +164,7 @@ export const ProjectsPage: React.FC = () => {
     setAutoWorkflow(p.auto_workflow);
     setAutoStartDev(!!p.auto_start_dev);
     setAutoDeployTest(!!p.auto_deploy_test);
+    setAutoSmokeTest(!!p.auto_smoke_test);
     setTestStartCmd(p.test_start_cmd || '');
     setTestStopCmd(p.test_stop_cmd || '');
     setTestEnvUrl(p.test_env_url || '');
@@ -192,6 +195,7 @@ export const ProjectsPage: React.FC = () => {
       auto_workflow: autoWorkflow,
       auto_start_dev: autoStartDev,
       auto_deploy_test: autoDeployTest,
+      auto_smoke_test: autoSmokeTest,
       test_start_cmd: testStartCmd.trim(),
       test_stop_cmd: testStopCmd.trim(),
       test_env_url: testEnvUrl.trim(),
@@ -307,6 +311,7 @@ export const ProjectsPage: React.FC = () => {
                 {r.auto_workflow && <Tag size="small" color="cyan">自动工作流</Tag>}
                 {r.auto_start_dev && <Tag size="small" color="green">自动进开发</Tag>}
                 {r.auto_deploy_test && <Tag size="small" color="teal">自动启测试环境</Tag>}
+                {r.auto_smoke_test && <Tag size="small" color="lime">自动冒烟门禁</Tag>}
                 {r.concurrency_mode === 'worktree' ? (
                   <Tag size="small" color="indigo">Worktree并行</Tag>
                 ) : (
@@ -476,6 +481,10 @@ export const ProjectsPage: React.FC = () => {
             <Space>
               <Switch checked={autoDeployTest} onChange={setAutoDeployTest} />
               <span>开发完成自动启动/重启测试环境</span>
+            </Space>
+            <Space>
+              <Switch checked={autoSmokeTest} onChange={setAutoSmokeTest} />
+              <span>测试环境就绪自动执行冒烟回归</span>
             </Space>
             <Space>
               <Switch checked={gitBranchIsolate} onChange={setGitBranchIsolate} />

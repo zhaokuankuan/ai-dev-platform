@@ -22,6 +22,7 @@ import {
   IconSidebar,
   IconSun,
   IconTerminal,
+  IconTickCircle,
   IconUser,
   IconUserGroup,
 } from '@douyinfe/semi-icons';
@@ -55,6 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
       { key: '/requirements', text: '需求开发', path: '/requirements', icon: <IconList />, perm: 'requirement:view' },
+      { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle /> },
       { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment /> },
       { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
     ],

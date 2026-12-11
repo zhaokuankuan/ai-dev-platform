@@ -31,7 +31,7 @@ var allowedTemplateVars = map[string]bool{
 	"req_body": true, "req_category": true, "lane_no": true, "segment_no": true,
 	"workdir": true, "git_branch": true, "mcp_key": true, "mcp_url": true, "supplements": true,
 	"modules": true, "handoff_summary": true, "mode": true,
-	"rework_history": true, "recent_diff": true, "project_rules": true,
+	"rework_history": true, "recent_diff": true, "project_rules": true, "test_fixtures": true,
 }
 
 var varPattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
@@ -51,8 +51,9 @@ func ValidateTemplateVars(tpl string) []string {
 }
 
 type Service struct {
-	db      *gorm.DB
-	termHub *term.Hub
+	db               *gorm.DB
+	termHub          *term.Hub
+	OnTestEnvHealthy func(tenantID, projectID, reqID uint64)
 }
 
 func NewService(db *gorm.DB, termHub *term.Hub) *Service {
@@ -197,6 +198,13 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 	reworkHist := s.BuildReworkHistory(req.ID)
 	recentDiff := s.FetchQuickDiffSummary(req.TenantID, proj.ID)
 	projRules := strings.TrimSpace(proj.CodingRules)
+	var fixRows []model.TestFixture
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND enabled = ?", req.TenantID, proj.ID, true).Order("id ASC").Limit(20).Find(&fixRows).Error
+	var fixLines []string
+	for _, f := range fixRows {
+		fixLines = append(fixLines, fmt.Sprintf("- [%s] %s (%s): %s", f.Category, f.Name, f.KeyName, strings.TrimSpace(f.Content)))
+	}
+	testFixturesStr := strings.Join(fixLines, "\n")
 	repl := map[string]string{
 		"project_name":    proj.Name,
 		"project_id":      fmt.Sprintf("%d", proj.ID),
@@ -217,6 +225,7 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		"rework_history":  reworkHist,
 		"recent_diff":     recentDiff,
 		"project_rules":   projRules,
+		"test_fixtures":   testFixturesStr,
 	}
 	rendered := varPattern.ReplaceAllStringFunc(tpl, func(match string) string {
 		sub := varPattern.FindStringSubmatch(match)
@@ -227,9 +236,12 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		}
 		return match
 	})
-	// Always auto-inject project coding rules and rework context even if an existing template omits the placeholders
+	// Always auto-inject project coding rules, test fixtures, and rework context even if an existing template omits the placeholders
 	if projRules != "" && !strings.Contains(tpl, "project_rules") {
 		rendered += "\n\n【项目级开发规范（必须遵守）】\n" + projRules
+	}
+	if testFixturesStr != "" && !strings.Contains(tpl, "test_fixtures") {
+		rendered += "\n\n【项目测试资料与账号夹具（可供自测参考）】\n" + testFixturesStr
 	}
 	if req.BackCount > 0 && !strings.Contains(tpl, "rework_history") {
 		reworkBlock := fmt.Sprintf("【⚠️ 重要：本需求当前为第 %d 次返工修复，请务必优先针对以下打回原因/报错进行定位与修复】\n%s", req.BackCount, reworkHist)

@@ -103,6 +103,7 @@ export const ACTION_LABELS: Record<string, string> = {
   env_deploy: '环境发布部署',
   env_rollback: '环境回滚',
   env_stop: '停止环境服务',
+  qa_auto_run: 'QA 自动化回归测试',
 };
 
 export function formatDwell(seconds: number): string {

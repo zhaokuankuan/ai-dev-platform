@@ -19,6 +19,7 @@ import (
 	"ai-dev-platform/server/internal/metering"
 	"ai-dev-platform/server/internal/model"
 	"ai-dev-platform/server/internal/project"
+	"ai-dev-platform/server/internal/qa"
 	"ai-dev-platform/server/internal/requirement"
 	"ai-dev-platform/server/internal/smartchat"
 	"ai-dev-platform/server/internal/store"
@@ -72,6 +73,9 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler := term.NewHandler(db, termHub, authSvc, audit, telemetry)
 	wfSvc := workflow.NewService(db, termHub)
 	wfHandler := workflow.NewHandler(db, wfSvc, termHub, audit)
+	qaSvc := qa.NewService(db, cfg, termHub, llmSvc, wfSvc)
+	qaHandler := qa.NewHandler(db, qaSvc, audit)
+	wfSvc.OnTestEnvHealthy = qaSvc.RunAutoSmokeGate
 	mcpSrv := mcp.NewServer(db, reqHandler.Service(), scSvc, termHub, telemetry)
 	mcpHandler := mcp.NewHandler(db, mcpSrv, audit)
 
@@ -125,6 +129,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	apiV1 := r.Group("/api/v1")
 	authHandler.RegisterPublicRoutes(apiV1)
 	termHandler.RegisterPublicRoutes(apiV1)
+	qaHandler.RegisterPublicRoutes(apiV1)
 	mcpHandler.RegisterPublicRoutes(r, apiV1)
 	llmHandler.RegisterProxyRoutes(r, authSvc)
 
@@ -139,6 +144,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	scHandler.RegisterRoutes(protected)
 	termHandler.RegisterProtectedRoutes(protected)
 	wfHandler.RegisterRoutes(protected)
+	qaHandler.RegisterProtectedRoutes(protected)
 	mcpHandler.RegisterProtectedRoutes(protected)
 	complexHandler.RegisterRoutes(protected)
 	govHandler.RegisterRoutes(protected)

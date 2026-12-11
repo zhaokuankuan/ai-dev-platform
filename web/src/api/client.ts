@@ -104,6 +104,7 @@ export interface ProjectItem {
   auto_workflow: boolean;
   auto_start_dev: boolean;
   auto_deploy_test?: boolean;
+  auto_smoke_test?: boolean;
   test_start_cmd?: string;
   test_stop_cmd?: string;
   test_env_url?: string;
@@ -343,6 +344,89 @@ export interface ProjectStackTemplate {
   coding_rules: string;
 }
 
+export interface QATestSuite {
+  id: number;
+  project_id: number;
+  name: string;
+  description: string;
+  is_smoke: boolean;
+  sort: number;
+  case_count?: number;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface QATestCase {
+  id: number;
+  project_id: number;
+  suite_id: number;
+  name: string;
+  case_type: 'api' | 'unit' | 'e2e' | 'manual' | string;
+  priority: 'P0' | 'P1' | 'P2' | string;
+  description: string;
+  config_json: string;
+  source_req_id: number;
+  enabled: boolean;
+  sort: number;
+  last_status: string;
+  last_run_at?: string;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface QATestFixture {
+  id: number;
+  project_id: number;
+  name: string;
+  category: 'account' | 'env' | 'dataset' | 'doc' | string;
+  key_name: string;
+  content: string;
+  description: string;
+  enabled: boolean;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface QATestRun {
+  id: number;
+  project_id: number;
+  suite_id: number;
+  suite_name: string;
+  requirement_id: number;
+  trigger_source: string;
+  agent_id: string;
+  base_url: string;
+  status: string;
+  total_count: number;
+  passed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  duration_ms: number;
+  screenshots: string[];
+  summary: string;
+  triggered_by_name: string;
+  started_at: string;
+  ended_at?: string;
+}
+
+export interface QATestRunItem {
+  id: number;
+  run_id: number;
+  case_id: number;
+  case_name: string;
+  case_type: string;
+  status: string;
+  duration_ms: number;
+  status_code: number;
+  request_info: string;
+  response_snippet: string;
+  assertions_json: string;
+  screenshots: string[];
+  output_log: string;
+  error_msg: string;
+  created_at: string;
+}
+
 export interface RequirementDetailResp {
   requirement: RequirementItem;
   project: ProjectItem;
@@ -544,6 +628,40 @@ export const api = {
   listTestReports: (reqId: number) => http.get<never, { items: RequirementTestReport[] }>(`/requirements/${reqId}/test-reports`),
   createTestReport: (reqId: number, data: Partial<RequirementTestReport>) =>
     http.post<never, RequirementTestReport>(`/requirements/${reqId}/test-reports`, data),
+
+  // M6: QA Center & Test Repository
+  qaListSuites: (pid: number) => http.get<never, { items: QATestSuite[] }>(`/projects/${pid}/qa/suites`),
+  qaCreateSuite: (pid: number, data: Partial<QATestSuite>) => http.post<never, QATestSuite>(`/projects/${pid}/qa/suites`, data),
+  qaUpdateSuite: (pid: number, sid: number, data: Partial<QATestSuite>) =>
+    http.put<never, QATestSuite>(`/projects/${pid}/qa/suites/${sid}`, data),
+  qaDeleteSuite: (pid: number, sid: number) => http.delete(`/projects/${pid}/qa/suites/${sid}`),
+
+  qaListCases: (pid: number, params?: { suite_id?: number; case_type?: string; keyword?: string }) =>
+    http.get<never, { items: QATestCase[] }>(`/projects/${pid}/qa/cases`, { params }),
+  qaCreateCase: (pid: number, data: Partial<QATestCase>) => http.post<never, QATestCase>(`/projects/${pid}/qa/cases`, data),
+  qaUpdateCase: (pid: number, cid: number, data: Partial<QATestCase>) =>
+    http.put<never, QATestCase>(`/projects/${pid}/qa/cases/${cid}`, data),
+  qaDeleteCase: (pid: number, cid: number) => http.delete(`/projects/${pid}/qa/cases/${cid}`),
+
+  qaListFixtures: (pid: number) => http.get<never, { items: QATestFixture[] }>(`/projects/${pid}/qa/fixtures`),
+  qaCreateFixture: (pid: number, data: Partial<QATestFixture>) =>
+    http.post<never, QATestFixture>(`/projects/${pid}/qa/fixtures`, data),
+  qaUpdateFixture: (pid: number, fid: number, data: Partial<QATestFixture>) =>
+    http.put<never, QATestFixture>(`/projects/${pid}/qa/fixtures/${fid}`, data),
+  qaDeleteFixture: (pid: number, fid: number) => http.delete(`/projects/${pid}/qa/fixtures/${fid}`),
+
+  qaRunTests: (
+    pid: number,
+    data: { suite_id?: number; case_ids?: number[]; smoke_only?: boolean; requirement_id?: number; base_url?: string }
+  ) => http.post<never, { run: QATestRun; items: QATestRunItem[] }>(`/projects/${pid}/qa/run`, data),
+  qaAIGenerateCases: (pid: number, data: { suite_id?: number; requirement_id?: number; extra_prompt?: string }) =>
+    http.post<never, { items: QATestCase[]; count: number }>(`/projects/${pid}/qa/ai-generate-cases`, data),
+  qaListRuns: (pid: number) => http.get<never, { items: QATestRun[] }>(`/projects/${pid}/qa/runs`),
+  qaGetRunDetail: (runId: number) => http.get<never, { run: QATestRun; items: QATestRunItem[] }>(`/qa/runs/${runId}`),
+  qaFixWithAI: (runId: number) =>
+    http.post<never, { requirement: RequirementItem; workflow_run?: { id: number }; workflow_error?: string }>(
+      `/qa/runs/${runId}/fix-with-ai`
+    ),
   deleteProject: (id: number) => http.delete(`/projects/${id}`),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>

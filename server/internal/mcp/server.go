@@ -519,6 +519,99 @@ func (s *Server) registerAllTools() {
 		},
 	})
 	s.register(ToolDef{
+		Name: "list_test_cases", Category: "质量与测试", WriteOp: false, Description: "查询项目测试资料库中的测试套件与测试用例",
+		InputSchema: objSchema(map[string]any{
+			"project_id": intProp("项目 ID"),
+			"suite_id":   intProp("测试套件 ID（可选）"),
+			"case_type":  strProp("api | unit | e2e | manual（可选）"),
+		}, "project_id"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			var suites []model.TestSuite
+			_ = s.db.Where("tenant_id = ? AND project_id = ?", key.TenantID, pid).Order("is_smoke DESC, sort ASC, id ASC").Find(&suites).Error
+			q := s.db.Where("tenant_id = ? AND project_id = ?", key.TenantID, pid)
+			if sid := argUint(args, "suite_id"); sid > 0 {
+				q = q.Where("suite_id = ?", sid)
+			}
+			if ct := strings.TrimSpace(argStr(args, "case_type")); ct != "" {
+				q = q.Where("case_type = ?", ct)
+			}
+			var cases []model.TestCase
+			_ = q.Order("sort ASC, id ASC").Limit(100).Find(&cases).Error
+			return map[string]any{"suites": suites, "cases": cases}, nil
+		},
+	})
+	s.register(ToolDef{
+		Name: "upsert_test_case", Category: "质量与测试", WriteOp: true, Description: "向项目测试资料库新增或更新自动化测试用例（api / unit / e2e / manual）",
+		InputSchema: objSchema(map[string]any{
+			"project_id":    intProp("项目 ID"),
+			"suite_id":      intProp("所属测试套件 ID（0 则自动放入或创建默认套件）"),
+			"case_id":       intProp("用例 ID（传 0 表示新建）"),
+			"name":          strProp("用例名称"),
+			"case_type":     strProp("api | unit | e2e | manual"),
+			"priority":      strProp("P0 | P1 | P2"),
+			"description":   strProp("用例描述"),
+			"config_json":   strProp("用例配置 JSON 字符串"),
+			"source_req_id": intProp("关联需求 ID"),
+		}, "project_id", "name", "case_type"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			sid := argUint(args, "suite_id")
+			cid := argUint(args, "case_id")
+			name := strings.TrimSpace(argStr(args, "name"))
+			ct := strings.TrimSpace(argStr(args, "case_type"))
+			pr := strings.TrimSpace(argStr(args, "priority"))
+			if pr == "" {
+				pr = "P1"
+			}
+			cfg := strings.TrimSpace(argStr(args, "config_json"))
+			if cfg == "" {
+				cfg = "{}"
+			}
+			if sid == 0 {
+				var st model.TestSuite
+				if s.db.Where("tenant_id = ? AND project_id = ?", key.TenantID, pid).Order("is_smoke DESC, id ASC").First(&st).Error == nil {
+					sid = st.ID
+				} else {
+					st = model.TestSuite{TenantID: key.TenantID, ProjectID: pid, Name: "AI 沉淀回归套件", IsSmoke: true, CreatedByName: "MCP:" + key.Name}
+					_ = s.db.Create(&st).Error
+					sid = st.ID
+				}
+			}
+			if cid > 0 {
+				var tc model.TestCase
+				if err := s.db.Where("tenant_id = ? AND id = ?", key.TenantID, cid).First(&tc).Error; err == nil {
+					tc.Name = name
+					tc.CaseType = ct
+					tc.Priority = pr
+					tc.Description = argStr(args, "description")
+					tc.ConfigJSON = cfg
+					_ = s.db.Save(&tc).Error
+					return tc, nil
+				}
+			}
+			tc := model.TestCase{
+				TenantID: key.TenantID, ProjectID: pid, SuiteID: sid, Name: name, CaseType: ct, Priority: pr,
+				Description: argStr(args, "description"), ConfigJSON: cfg, SourceReqID: argUint(args, "source_req_id"),
+				Enabled: true, LastStatus: "untested", CreatedByName: "MCP:" + key.Name,
+			}
+			if err := s.db.Create(&tc).Error; err != nil {
+				return nil, err
+			}
+			return tc, nil
+		},
+	})
+	s.register(ToolDef{
+		Name: "get_test_fixtures", Category: "质量与测试", WriteOp: false, Description: "读取项目测试资料库中的测试账号、环境变量、测试数据夹具与说明文档",
+		InputSchema: objSchema(map[string]any{"project_id": intProp("项目 ID")}, "project_id"),
+		Handler: func(ctx context.Context, key *model.MCPKey, args map[string]any) (any, error) {
+			pid := argUint(args, "project_id")
+			var items []model.TestFixture
+			_ = s.db.Where("tenant_id = ? AND project_id = ? AND enabled = ?", key.TenantID, pid, true).Order("category ASC, id ASC").Find(&items).Error
+			return map[string]any{"items": items}, nil
+		},
+	})
+	s.register(ToolDef{
 		Name: "submit_requirement_review", Category: "需求管理", WriteOp: true, Description: "审核需求（通过进入开发待审，或打回）",
 		InputSchema: objSchema(map[string]any{
 			"requirement_id": intProp("需求 ID"), "approve": boolProp("true 通过 / false 打回"), "note": strProp("审核意见"),

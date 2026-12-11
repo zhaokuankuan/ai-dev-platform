@@ -17,6 +17,7 @@ import (
 	"ai-dev-platform/agent/internal/gitops"
 	"ai-dev-platform/agent/internal/pty"
 	"ai-dev-platform/agent/internal/syncer"
+	"ai-dev-platform/agent/internal/testrunner"
 	"github.com/gorilla/websocket"
 )
 
@@ -293,6 +294,24 @@ func (c *Client) handleFrame(f Frame) {
 		}
 		_ = json.Unmarshal(f.Payload, &p)
 		res, err := gitops.HealthCheck(p.URL, p.TimeoutSec, p.Workdir)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "run_api_suite":
+		var p testrunner.APISuiteReq
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := testrunner.RunAPISuite(p)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "run_test_cmd":
+		var p testrunner.TestCmdReq
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := testrunner.RunTestCmd(p)
+		c.replyRPC(f.ReqID, res, err)
+
+	case "run_e2e_playwright":
+		var p testrunner.E2EReq
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := testrunner.RunE2EPlaywright(p)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "sync_rules":

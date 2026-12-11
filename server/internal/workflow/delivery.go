@@ -278,6 +278,9 @@ func (s *Service) probeTestEnvAsync(tenantID, projectID, reqID uint64) {
 						CreatedAt:     time.Now(),
 					}).Error
 				}
+				if s.OnTestEnvHealthy != nil {
+					go s.OnTestEnvHealthy(tenantID, projectID, reqID)
+				}
 				return
 			}
 		}

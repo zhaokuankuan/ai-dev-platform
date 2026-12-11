@@ -664,3 +664,98 @@ type DeploymentRecord struct {
 	StartedAt       time.Time  `gorm:"index" json:"started_at"`
 	EndedAt         *time.Time `json:"ended_at"`
 }
+
+// ==================== M6: QA Center & Automated Test Repository ====================
+
+type TestSuite struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64    `gorm:"index;not null" json:"project_id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	Description   string    `gorm:"size:500" json:"description"`
+	IsSmoke       bool      `gorm:"not null;default:false" json:"is_smoke"`
+	Sort          int       `gorm:"not null;default:10" json:"sort"`
+	CaseCount     int64     `gorm:"-" json:"case_count"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type TestCase struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64     `gorm:"index;not null" json:"project_id"`
+	SuiteID       uint64     `gorm:"index;not null;default:0" json:"suite_id"`
+	Name          string     `gorm:"size:200;not null" json:"name"`
+	CaseType      string     `gorm:"size:24;not null;default:'api'" json:"case_type"` // api | unit | e2e | manual
+	Priority      string     `gorm:"size:8;not null;default:'P1'" json:"priority"`    // P0 | P1 | P2
+	Description   string     `gorm:"type:text" json:"description"`
+	ConfigJSON    string     `gorm:"type:text" json:"config_json"`
+	SourceReqID   uint64     `gorm:"index;not null;default:0" json:"source_req_id"`
+	Enabled       bool       `gorm:"not null;default:true" json:"enabled"`
+	Sort          int        `gorm:"not null;default:10" json:"sort"`
+	LastStatus    string     `gorm:"size:24;default:'untested'" json:"last_status"` // untested | passed | failed | skipped
+	LastRunAt     *time.Time `json:"last_run_at"`
+	CreatedByName string     `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type TestFixture struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64    `gorm:"index;not null" json:"project_id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	Category      string    `gorm:"size:24;not null;default:'env'" json:"category"` // account | env | dataset | doc
+	KeyName       string    `gorm:"size:64" json:"key_name"`
+	Content       string    `gorm:"type:text" json:"content"`
+	Description   string    `gorm:"size:500" json:"description"`
+	Enabled       bool      `gorm:"not null;default:true" json:"enabled"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type TestRun struct {
+	ID              uint64     `gorm:"primaryKey" json:"id"`
+	TenantID        uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID       uint64     `gorm:"index;not null" json:"project_id"`
+	SuiteID         uint64     `gorm:"not null;default:0" json:"suite_id"`
+	SuiteName       string     `gorm:"size:128" json:"suite_name"`
+	RequirementID   uint64     `gorm:"index;not null;default:0" json:"requirement_id"`
+	TriggerSource   string     `gorm:"size:24;default:'manual'" json:"trigger_source"` // manual | auto_gate | ai
+	AgentID         string     `gorm:"size:64" json:"agent_id"`
+	BaseURL         string     `gorm:"size:512" json:"base_url"`
+	Status          string     `gorm:"size:24;not null;default:'running'" json:"status"` // running | passed | failed
+	TotalCount      int        `gorm:"not null;default:0" json:"total_count"`
+	PassedCount     int        `gorm:"not null;default:0" json:"passed_count"`
+	FailedCount     int        `gorm:"not null;default:0" json:"failed_count"`
+	SkippedCount    int        `gorm:"not null;default:0" json:"skipped_count"`
+	DurationMs      int64      `gorm:"not null;default:0" json:"duration_ms"`
+	ScreenshotsJSON string     `gorm:"type:text" json:"-"`
+	Screenshots     []string   `gorm:"-" json:"screenshots"`
+	Summary         string     `gorm:"size:500" json:"summary"`
+	TriggeredByName string     `gorm:"size:64" json:"triggered_by_name"`
+	StartedAt       time.Time  `gorm:"index" json:"started_at"`
+	EndedAt         *time.Time `json:"ended_at"`
+}
+
+type TestRunItem struct {
+	ID              uint64    `gorm:"primaryKey" json:"id"`
+	TenantID        uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	RunID           uint64    `gorm:"index;not null" json:"run_id"`
+	CaseID          uint64    `gorm:"not null;default:0" json:"case_id"`
+	CaseName        string    `gorm:"size:200" json:"case_name"`
+	CaseType        string    `gorm:"size:24" json:"case_type"`
+	Status          string    `gorm:"size:24" json:"status"`
+	DurationMs      int64     `gorm:"not null;default:0" json:"duration_ms"`
+	StatusCode      int       `gorm:"not null;default:0" json:"status_code"`
+	RequestInfo     string    `gorm:"size:512" json:"request_info"`
+	ResponseSnippet string    `gorm:"type:text" json:"response_snippet"`
+	AssertionsJSON  string    `gorm:"type:text" json:"assertions_json"`
+	ScreenshotsJSON string    `gorm:"type:text" json:"-"`
+	Screenshots     []string  `gorm:"-" json:"screenshots"`
+	OutputLog       string    `gorm:"type:text" json:"output_log"`
+	ErrorMsg        string    `gorm:"type:text" json:"error_msg"`
+	CreatedAt       time.Time `json:"created_at"`
+}
