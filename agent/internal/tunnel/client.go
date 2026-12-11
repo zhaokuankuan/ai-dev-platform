@@ -297,22 +297,28 @@ func (c *Client) handleFrame(f Frame) {
 		c.replyRPC(f.ReqID, res, err)
 
 	case "run_api_suite":
-		var p testrunner.APISuiteReq
-		_ = json.Unmarshal(f.Payload, &p)
-		res, err := testrunner.RunAPISuite(p)
-		c.replyRPC(f.ReqID, res, err)
+		go func(fr Frame) {
+			var p testrunner.APISuiteReq
+			_ = json.Unmarshal(fr.Payload, &p)
+			res, err := testrunner.RunAPISuite(p)
+			c.replyRPC(fr.ReqID, res, err)
+		}(f)
 
 	case "run_test_cmd":
-		var p testrunner.TestCmdReq
-		_ = json.Unmarshal(f.Payload, &p)
-		res, err := testrunner.RunTestCmd(p)
-		c.replyRPC(f.ReqID, res, err)
+		go func(fr Frame) {
+			var p testrunner.TestCmdReq
+			_ = json.Unmarshal(fr.Payload, &p)
+			res, err := testrunner.RunTestCmd(p)
+			c.replyRPC(fr.ReqID, res, err)
+		}(f)
 
 	case "run_e2e_playwright":
-		var p testrunner.E2EReq
-		_ = json.Unmarshal(f.Payload, &p)
-		res, err := testrunner.RunE2EPlaywright(p)
-		c.replyRPC(f.ReqID, res, err)
+		go func(fr Frame) {
+			var p testrunner.E2EReq
+			_ = json.Unmarshal(fr.Payload, &p)
+			res, err := testrunner.RunE2EPlaywright(p)
+			c.replyRPC(fr.ReqID, res, err)
+		}(f)
 
 	case "sync_rules":
 		var p struct {

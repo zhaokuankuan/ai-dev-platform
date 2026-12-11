@@ -574,9 +574,22 @@ def take_shot(page, label):
     page.screenshot(path=fpath, full_page=False)
     return fname
 
+def launch_browser(p):
+    last_err = None
+    for kwargs in (
+        {'headless': True},
+        {'headless': True, 'channel': 'msedge'},
+        {'headless': True, 'channel': 'chrome'},
+    ):
+        try:
+            return p.chromium.launch(**kwargs)
+        except Exception as ex:
+            last_err = ex
+    raise last_err
+
 try:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_browser(p)
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, ignore_https_errors=True)
         page = context.new_page()
         page.set_default_timeout(15000)

@@ -403,14 +403,18 @@ func (h *Hub) CallAgentRPC(ctx context.Context, agentID, frameType, sessionName 
 		return nil, err
 	}
 
+	var fallbackTimer <-chan time.Time
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		fallbackTimer = time.After(20 * time.Second)
+	}
 	select {
 	case res := <-ch:
 		return res.Payload, res.Err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, errors.New("节点响应超时")
 	case <-ac.closed:
 		return nil, errors.New("节点连接已断开")
-	case <-time.After(20 * time.Second):
+	case <-fallbackTimer:
 		return nil, errors.New("节点响应超时")
 	}
 }
