@@ -8,6 +8,7 @@ import {
   Progress,
   Select,
   Space,
+  Spin,
   Switch,
   Tag,
   TextArea,
@@ -25,6 +26,32 @@ import {
   WorkflowItem,
   WorkflowRunItem,
 } from '../api/v1';
+import { formatDateTime } from '../constants/requirement';
+
+const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 'orange' | 'green' | 'red' }> = {
+  1: { label: '排队中', color: 'grey' },
+  2: { label: '启动中', color: 'blue' },
+  3: { label: '运行中', color: 'blue' },
+  4: { label: '需人工关注', color: 'orange' },
+  5: { label: '已完成', color: 'green' },
+  6: { label: '失败', color: 'red' },
+  7: { label: '已重置', color: 'grey' },
+};
+
+function formatRunDuration(startedAt?: string, endedAt?: string, nowMs = Date.now()): string {
+  if (!startedAt) return '-';
+  const start = new Date(startedAt).getTime();
+  if (Number.isNaN(start)) return '-';
+  const end = endedAt ? new Date(endedAt).getTime() : nowMs;
+  const sec = Math.max(0, Math.floor((end - start) / 1000));
+  if (sec < 60) return `${sec}秒`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return `${min}分${remSec}秒`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return `${hr}小时${remMin}分`;
+}
 
 export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () => void }> = ({ reqId, onChanged }) => {
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
@@ -35,6 +62,14 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
   const [selAgent, setSelAgent] = useState<string | undefined>(undefined);
   const [takeoverReason, setTakeoverReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasActiveRun = runs.some((r) => r.status === 2 || r.status === 3);
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(t);
+  }, [hasActiveRun]);
 
   const load = useCallback(async () => {
     try {
@@ -164,38 +199,74 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
         )}
       </Card>
 
-      <Typography.Title heading={6} style={{ margin: '4px 0 0' }}>
-        运行历史 ({runs.length})
-      </Typography.Title>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+        <Space>
+          <Typography.Title heading={6} style={{ margin: 0 }}>
+            运行历史 ({runs.length})
+          </Typography.Title>
+          {hasActiveRun && (
+            <Tag size="small" color="blue" type="solid">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />
+                工作流运行中
+              </span>
+            </Tag>
+          )}
+        </Space>
+      </div>
       {runs.length === 0 ? (
         <Empty description="暂无工作流运行记录" />
       ) : (
-        runs.map((r) => (
-          <Card key={r.id} bodyStyle={{ padding: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Space>
-                <strong>Run #{r.id}</strong>
-                <Tag size="small" color={r.status === 5 ? 'green' : r.status === 4 ? 'orange' : 'blue'}>
-                  状态 {r.status}
-                </Tag>
-                <span style={{ fontSize: 12 }}>
-                  {r.agent_id || '待分配'} / <code>{r.session_name}</code> (L{r.lane_no}-S{r.segment_no})
-                </span>
-              </Space>
-              {r.status <= 4 && (
-                <Space>
-                  <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
-                    完结
-                  </Button>
-                  <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
-                    重置
-                  </Button>
+        runs.map((r) => {
+          const isRunning = r.status === 2 || r.status === 3;
+          const stMeta = RUN_STATUS_META[r.status] || { label: `状态 ${r.status}`, color: 'grey' as const };
+          const startStr = formatDateTime(r.started_at || r.created_at);
+          const endStr = r.ended_at ? formatDateTime(r.ended_at) : isRunning ? '进行中' : '-';
+          const durStr = formatRunDuration(r.started_at || r.created_at, r.ended_at, nowMs);
+          return (
+            <Card
+              key={r.id}
+              bodyStyle={{ padding: 10 }}
+              style={isRunning ? { borderColor: 'var(--semi-color-primary)', background: 'var(--semi-color-primary-light-default)' } : undefined}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Space wrap spacing={6}>
+                  <strong>Run #{r.id}</strong>
+                  {r.workflow_name && (
+                    <Tag size="small" color="cyan" type="light">
+                      {r.workflow_name}
+                    </Tag>
+                  )}
+                  <Tag size="small" color={stMeta.color} type={isRunning ? 'solid' : 'light'}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {isRunning && <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />}
+                      {stMeta.label}
+                    </span>
+                  </Tag>
+                  <span style={{ fontSize: 12 }}>
+                    {r.agent_id || '待分配'} / <code>{r.session_name}</code> (L{r.lane_no}-S{r.segment_no})
+                  </span>
                 </Space>
-              )}
-            </div>
-            {r.block_reason && <div style={{ fontSize: 12, color: 'var(--semi-color-danger)', marginTop: 4 }}>{r.block_reason}</div>}
-          </Card>
-        ))
+                {r.status <= 4 && (
+                  <Space>
+                    <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
+                      完结
+                    </Button>
+                    <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
+                      重置
+                    </Button>
+                  </Space>
+                )}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                <span>启动：{startStr}</span>
+                <span>结束：{endStr}</span>
+                <span>{isRunning ? `已运行：${durStr}` : `耗时：${durStr}`}</span>
+              </div>
+              {r.block_reason && <div style={{ fontSize: 12, color: 'var(--semi-color-danger)', marginTop: 4 }}>{r.block_reason}</div>}
+            </Card>
+          );
+        })
       )}
     </div>
   );

@@ -178,6 +178,11 @@ export interface TermSession {
   cli_state_since?: string;
   note: string;
   init_script: string;
+  display_name?: string;
+  project_name?: string;
+  requirement_title?: string;
+  workflow_name?: string;
+  active_run_id?: number;
   updated_at: string;
 }
 
@@ -212,6 +217,8 @@ export interface WorkflowItem {
   launch_cmd: string;
   ready_pattern: string;
   prompt_template: string;
+  cli_tool?: string;
+  channel_id?: number;
   model_name: string;
   effort: string;
   destroy_on_done: boolean;
@@ -244,6 +251,9 @@ export interface WorkflowRunItem {
   block_reason: string;
   started_at?: string;
   ended_at?: string;
+  workflow_name?: string;
+  project_name?: string;
+  requirement_title?: string;
   created_at: string;
 }
 
@@ -513,7 +523,8 @@ export const v1Api = {
     http.post(`/term/agents/${agentId}/fs/write`, { path, content }),
 
   // M3: Workflows, Takeover & Bypass Auth
-  listWorkflows: () => http.get<never, { items: WorkflowItem[]; allowed_vars: string[] }>('/workflows'),
+  listWorkflows: () =>
+    http.get<never, { items: WorkflowItem[]; allowed_vars: string[]; cli_presets?: Record<string, string> }>('/workflows'),
   createWorkflow: (data: Partial<WorkflowItem>) => http.post<never, WorkflowItem>('/workflows', data),
   updateWorkflow: (id: number, data: Partial<WorkflowItem> & { note?: string }) => http.put<never, WorkflowItem>(`/workflows/${id}`, data),
   deleteWorkflow: (id: number) => http.delete(`/workflows/${id}`),

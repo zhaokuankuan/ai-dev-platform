@@ -486,6 +486,104 @@ func (h *Handler) fsMkdir(c *gin.Context) {
 
 // ==================== Sessions & Pipeline ====================
 
+func (h *Handler) enrichSessions(items []model.TermSession) {
+	if len(items) == 0 {
+		return
+	}
+	projIDs := make([]uint64, 0, len(items))
+	reqIDs := make([]uint64, 0, len(items))
+	sessNames := make([]string, 0, len(items))
+	projSet := map[uint64]bool{}
+	reqSet := map[uint64]bool{}
+	nameSet := map[string]bool{}
+	for _, s := range items {
+		if s.ProjectID > 0 && !projSet[s.ProjectID] {
+			projSet[s.ProjectID] = true
+			projIDs = append(projIDs, s.ProjectID)
+		}
+		if s.RequirementID > 0 && !reqSet[s.RequirementID] {
+			reqSet[s.RequirementID] = true
+			reqIDs = append(reqIDs, s.RequirementID)
+		}
+		if s.Name != "" && !nameSet[s.Name] {
+			nameSet[s.Name] = true
+			sessNames = append(sessNames, s.Name)
+		}
+	}
+
+	projNames := map[uint64]string{}
+	if len(projIDs) > 0 {
+		var projs []model.Project
+		_ = h.db.Select("id, name").Where("id IN ?", projIDs).Find(&projs).Error
+		for _, p := range projs {
+			projNames[p.ID] = p.Name
+		}
+	}
+
+	reqTitles := map[uint64]string{}
+	if len(reqIDs) > 0 {
+		var reqs []model.Requirement
+		_ = h.db.Select("id, title").Where("id IN ?", reqIDs).Find(&reqs).Error
+		for _, r := range reqs {
+			reqTitles[r.ID] = r.Title
+		}
+	}
+
+	// Latest workflow run per session_name
+	latestRunBySess := map[string]model.WorkflowRun{}
+	wfIDs := make([]uint64, 0)
+	wfSet := map[uint64]bool{}
+	if len(sessNames) > 0 {
+		var runs []model.WorkflowRun
+		_ = h.db.Where("session_name IN ?", sessNames).Order("id DESC").Find(&runs).Error
+		for _, rn := range runs {
+			if _, exists := latestRunBySess[rn.SessionName]; !exists {
+				latestRunBySess[rn.SessionName] = rn
+				if rn.WorkflowID > 0 && !wfSet[rn.WorkflowID] {
+					wfSet[rn.WorkflowID] = true
+					wfIDs = append(wfIDs, rn.WorkflowID)
+				}
+			}
+		}
+	}
+	wfNames := map[uint64]string{}
+	if len(wfIDs) > 0 {
+		var wfs []model.Workflow
+		_ = h.db.Select("id, name").Where("id IN ?", wfIDs).Find(&wfs).Error
+		for _, w := range wfs {
+			wfNames[w.ID] = w.Name
+		}
+	}
+
+	for i := range items {
+		s := &items[i]
+		if pn := projNames[s.ProjectID]; pn != "" {
+			s.ProjectName = pn
+		}
+		if rt := reqTitles[s.RequirementID]; rt != "" {
+			s.RequirementTitle = rt
+		}
+		if rn, ok := latestRunBySess[s.Name]; ok {
+			if wn := wfNames[rn.WorkflowID]; wn != "" {
+				s.WorkflowName = wn
+			}
+			if rn.Status == model.WfRunPending || rn.Status == model.WfRunStarting || rn.Status == model.WfRunRunning {
+				s.ActiveRunID = rn.ID
+			}
+		}
+		switch {
+		case s.RequirementID > 0 && s.RequirementTitle != "":
+			s.DisplayName = fmt.Sprintf("#%d %s", s.RequirementID, s.RequirementTitle)
+		case strings.TrimSpace(s.Note) != "":
+			s.DisplayName = strings.TrimSpace(s.Note)
+		case s.ProjectName != "":
+			s.DisplayName = fmt.Sprintf("%s · %s", s.ProjectName, s.Name)
+		default:
+			s.DisplayName = s.Name
+		}
+	}
+}
+
 func (h *Handler) listSessions(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	q := h.db.Where("tenant_id = ? AND status != ?", p.User.TenantID, "closed")
@@ -494,6 +592,7 @@ func (h *Handler) listSessions(c *gin.Context) {
 	}
 	var items []model.TermSession
 	_ = q.Order("updated_at DESC").Find(&items).Error
+	h.enrichSessions(items)
 	httpx.OK(c, gin.H{"items": items})
 }
 
@@ -614,6 +713,7 @@ func (h *Handler) pipeline(c *gin.Context) {
 			}
 		}
 	}
+	h.enrichSessions(sessions)
 	httpx.OK(c, gin.H{"items": sessions})
 }
 

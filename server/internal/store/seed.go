@@ -307,7 +307,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 				TriggerStatus: model.ReqStatusInDev, BatchSize: 1,
 				LaunchCmd: "IS_SANDBOX=1 claude --no-chrome --dangerously-skip-permissions",
 				ReadyPattern: ">", ModelName: "claude-sonnet-4", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
-				PromptTemplate: "你是 AI自动化开发平台 派发的研发 Agent。\n\n【项目】{{project_name}}\n【需求编号】#{{req_id}}\n【需求标题】{{req_title}}\n【需求全文】\n{{req_body}}\n\n请先阅读项目代码，完成代码实现与自测，然后通过临时 MCP 密钥调用 requirements_update_progress 回写进度至 100。",
+				PromptTemplate: "你是 AI自动化开发平台 派发的研发 Agent。\n\n【项目】{{project_name}}\n【需求编号】#{{req_id}}\n【需求标题】{{req_title}}\n【需求全文】\n{{req_body}}\n\n请先阅读项目代码，完成代码实现与自测。\n完成后必须通过 HTTP POST 调用平台 MCP 接口将进度回写至 100（工具名 update_requirement_progress）：\n- URL：{{mcp_url}}\n- Header：Authorization: Bearer {{mcp_key}}，Content-Type: application/json\n- JSON Body：{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"update_requirement_progress\",\"arguments\":{\"requirement_id\":{{req_id}},\"progress\":100,\"note\":\"简要交付与自测总结\"}}}",
 			},
 			{
 				TenantID: model.DefaultTenantID, Name: "复杂功能分模块并行工作流", Kind: "complex",
@@ -323,7 +323,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 				TriggerStatus: model.ReqStatusDevPending, BatchSize: 1,
 				LaunchCmd: "IS_SANDBOX=1 claude --no-chrome --permission-mode plan",
 				ReadyPattern: ">", ModelName: "claude-sonnet-4", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
-				PromptTemplate: "【只读问题查询】项目：{{project_name}}，需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}\n\n只读分析代码并给出结论，完成后调用 requirements_update_progress(progress=100, note=完整答复)。",
+				PromptTemplate: "【只读问题查询】项目：{{project_name}}，需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}\n\n只读分析代码并给出结论，完成后必须通过 HTTP POST 调用平台 MCP 接口回写进度 100（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，工具名 update_requirement_progress，参数 requirement_id={{req_id}}、progress=100、note=完整答复）。",
 			},
 		}
 		for _, w := range wfs {

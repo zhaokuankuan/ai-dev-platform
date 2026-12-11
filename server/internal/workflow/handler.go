@@ -63,7 +63,20 @@ func (h *Handler) listWorkflows(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var items []model.Workflow
 	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("is_default DESC, id ASC").Find(&items).Error
-	httpx.OK(c, gin.H{"items": items, "allowed_vars": allowedVarsList()})
+	for i := range items {
+		if items[i].CLITool == "" {
+			items[i].CLITool = DetectCLITool(items[i].LaunchCmd)
+		}
+	}
+	httpx.OK(c, gin.H{
+		"items":        items,
+		"allowed_vars": allowedVarsList(),
+		"cli_presets": map[string]string{
+			"agy":    DefaultLaunchCmdForTool("agy"),
+			"codex":  DefaultLaunchCmdForTool("codex"),
+			"claude": DefaultLaunchCmdForTool("claude"),
+		},
+	})
 }
 
 func allowedVarsList() []string {
@@ -89,6 +102,12 @@ func (h *Handler) createWorkflow(c *gin.Context) {
 	req.TenantID = p.User.TenantID
 	if req.Kind == "" {
 		req.Kind = "general"
+	}
+	if req.CLITool == "" {
+		req.CLITool = DetectCLITool(req.LaunchCmd)
+	}
+	if strings.TrimSpace(req.LaunchCmd) == "" && (req.CLITool == "agy" || req.CLITool == "codex" || req.CLITool == "claude") {
+		req.LaunchCmd = DefaultLaunchCmdForTool(req.CLITool)
 	}
 	if req.BatchSize <= 0 {
 		req.BatchSize = 1
@@ -128,6 +147,8 @@ func (h *Handler) updateWorkflow(c *gin.Context) {
 		LaunchCmd      *string `json:"launch_cmd"`
 		ReadyPattern   *string `json:"ready_pattern"`
 		PromptTemplate *string `json:"prompt_template"`
+		CLITool        *string `json:"cli_tool"`
+		ChannelID      *uint64 `json:"channel_id"`
 		ModelName      *string `json:"model_name"`
 		Effort         *string `json:"effort"`
 		DestroyOnDone  *bool   `json:"destroy_on_done"`
@@ -172,11 +193,17 @@ func (h *Handler) updateWorkflow(c *gin.Context) {
 	if req.ReadyPattern != nil {
 		wf.ReadyPattern = *req.ReadyPattern
 	}
+	if req.CLITool != nil && strings.TrimSpace(*req.CLITool) != "" {
+		wf.CLITool = strings.TrimSpace(*req.CLITool)
+	}
+	if req.ChannelID != nil {
+		wf.ChannelID = *req.ChannelID
+	}
 	if req.ModelName != nil {
-		wf.ModelName = *req.ModelName
+		wf.ModelName = strings.TrimSpace(*req.ModelName)
 	}
 	if req.Effort != nil {
-		wf.Effort = *req.Effort
+		wf.Effort = strings.TrimSpace(*req.Effort)
 	}
 	if req.DestroyOnDone != nil {
 		wf.DestroyOnDone = *req.DestroyOnDone
@@ -273,10 +300,62 @@ func (h *Handler) setDevControl(c *gin.Context) {
 
 // ==================== Workflow Runs ====================
 
+func (h *Handler) enrichRuns(runs []model.WorkflowRun) {
+	if len(runs) == 0 {
+		return
+	}
+	wfIDs, projIDs, reqIDs := make([]uint64, 0), make([]uint64, 0), make([]uint64, 0)
+	wfSet, projSet, reqSet := map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
+	for _, r := range runs {
+		if r.WorkflowID > 0 && !wfSet[r.WorkflowID] {
+			wfSet[r.WorkflowID] = true
+			wfIDs = append(wfIDs, r.WorkflowID)
+		}
+		if r.ProjectID > 0 && !projSet[r.ProjectID] {
+			projSet[r.ProjectID] = true
+			projIDs = append(projIDs, r.ProjectID)
+		}
+		if r.RequirementID > 0 && !reqSet[r.RequirementID] {
+			reqSet[r.RequirementID] = true
+			reqIDs = append(reqIDs, r.RequirementID)
+		}
+	}
+	wfNames := map[uint64]string{}
+	if len(wfIDs) > 0 {
+		var wfs []model.Workflow
+		_ = h.db.Select("id, name").Where("id IN ?", wfIDs).Find(&wfs).Error
+		for _, w := range wfs {
+			wfNames[w.ID] = w.Name
+		}
+	}
+	projNames := map[uint64]string{}
+	if len(projIDs) > 0 {
+		var projs []model.Project
+		_ = h.db.Select("id, name").Where("id IN ?", projIDs).Find(&projs).Error
+		for _, p := range projs {
+			projNames[p.ID] = p.Name
+		}
+	}
+	reqTitles := map[uint64]string{}
+	if len(reqIDs) > 0 {
+		var reqs []model.Requirement
+		_ = h.db.Select("id, title").Where("id IN ?", reqIDs).Find(&reqs).Error
+		for _, rq := range reqs {
+			reqTitles[rq.ID] = rq.Title
+		}
+	}
+	for i := range runs {
+		runs[i].WorkflowName = wfNames[runs[i].WorkflowID]
+		runs[i].ProjectName = projNames[runs[i].ProjectID]
+		runs[i].RequirementTitle = reqTitles[runs[i].RequirementID]
+	}
+}
+
 func (h *Handler) listRuns(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var runs []model.WorkflowRun
 	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("id DESC").Limit(100).Find(&runs).Error
+	h.enrichRuns(runs)
 	httpx.OK(c, gin.H{"items": runs})
 }
 
@@ -284,6 +363,7 @@ func (h *Handler) listReqRuns(c *gin.Context) {
 	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	var runs []model.WorkflowRun
 	_ = h.db.Where("requirement_id = ?", reqID).Order("id DESC").Find(&runs).Error
+	h.enrichRuns(runs)
 	httpx.OK(c, gin.H{"items": runs})
 }
 
@@ -350,6 +430,7 @@ func (h *Handler) reportBlock(c *gin.Context) {
 }
 
 func (h *Handler) completeRun(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	var run model.WorkflowRun
 	if err := h.db.First(&run, id).Error; err != nil {
@@ -360,9 +441,41 @@ func (h *Handler) completeRun(c *gin.Context) {
 	run.Status = model.WfRunCompleted
 	run.EndedAt = &now
 	_ = h.db.Save(&run).Error
-	_ = h.db.Model(&model.Requirement{}).Where("id = ?", run.RequirementID).Update("ai_locked", false).Error
 	if run.TempMCPKeyID > 0 {
 		_ = h.db.Model(&model.MCPKey{}).Where("id = ?", run.TempMCPKeyID).Update("enabled", false).Error
+	}
+
+	var req model.Requirement
+	if err := h.db.First(&req, run.RequirementID).Error; err == nil {
+		fromStatus := req.Status
+		req.AILocked = false
+		if req.Status == model.ReqStatusInDev {
+			var proj model.Project
+			_ = h.db.First(&proj, req.ProjectID).Error
+			req.Progress = 100
+			if proj.EnableReleaseStage {
+				req.Status = model.ReqStatusPendingRelease
+			} else {
+				req.Status = model.ReqStatusTesting
+			}
+			req.StatusChangedAt = now
+			req.DevDoneAt = &now
+			_ = h.db.Save(&req).Error
+			_ = h.db.Create(&model.RequirementLog{
+				TenantID:      run.TenantID,
+				RequirementID: req.ID,
+				ProjectID:     req.ProjectID,
+				Action:        "workflow_complete",
+				FromStatus:    fromStatus,
+				ToStatus:      req.Status,
+				Note:          fmt.Sprintf("人工完结工作流 Run #%d，进度置为 100%% 并自动流转", run.ID),
+				CreatedBy:     p.User.ID,
+				CreatedByName: p.User.Nickname,
+				CreatedAt:     now,
+			}).Error
+		} else {
+			_ = h.db.Model(&model.Requirement{}).Where("id = ?", req.ID).Update("ai_locked", false).Error
+		}
 	}
 	httpx.OK(c, run)
 }

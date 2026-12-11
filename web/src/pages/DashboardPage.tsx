@@ -258,6 +258,14 @@ export const DashboardPage: React.FC = () => {
                                         {EXEC_MODE_META[2].name}
                                       </Tag>
                                     )}
+                                    {card.ai_locked && (
+                                      <Tag size="small" color="blue" type="solid">
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                          <Spin size="small" style={{ transform: 'scale(0.6)', margin: -4 }} />
+                                          AI 运行中
+                                        </span>
+                                      </Tag>
+                                    )}
                                     {card.back_count > 0 && (
                                       <Tag size="small" color="red">
                                         返工×{card.back_count}

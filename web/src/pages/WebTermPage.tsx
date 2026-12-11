@@ -9,6 +9,7 @@ import {
   Select,
   SideSheet,
   Space,
+  Spin,
   Switch,
   TabPane,
   Table,
@@ -35,14 +36,36 @@ import '@xterm/xterm/css/xterm.css';
 import { getStoredToken } from '../api/client';
 import { AgentNode, PresetItem, TermSession, TimedInputItem, v1Api } from '../api/v1';
 
-const CLI_STATE_COLORS: Record<string, 'green' | 'orange' | 'red' | 'blue' | 'grey'> = {
-  working: 'blue',
-  asking: 'red',
-  waiting: 'orange',
-  error: 'red',
-  idle: 'grey',
-  done: 'green',
+const CLI_STATE_META: Record<string, { label: string; color: 'green' | 'orange' | 'red' | 'blue' | 'grey' }> = {
+  working: { label: '运行中', color: 'blue' },
+  asking: { label: '待确认', color: 'red' },
+  waiting: { label: '等待输入', color: 'orange' },
+  error: { label: '异常', color: 'red' },
+  idle: { label: '空闲', color: 'grey' },
+  done: { label: '已完成', color: 'green' },
 };
+
+const TIMED_STATUS_META: Record<string, { label: string; color: 'orange' | 'green' | 'grey' | 'red' }> = {
+  pending: { label: '待执行', color: 'orange' },
+  sent: { label: '已发送', color: 'green' },
+  cancelled: { label: '已取消', color: 'grey' },
+  failed: { label: '发送失败', color: 'red' },
+};
+
+function renderCliStateTag(s: TermSession) {
+  const isWorkflowRunning = !!(s.active_run_id && (s.cli_state === 'working' || s.cli_state === 'idle'));
+  const key = isWorkflowRunning ? 'working' : s.cli_state || 'idle';
+  const meta = CLI_STATE_META[key] || { label: key || '空闲', color: 'grey' as const };
+  const spinning = key === 'working';
+  return (
+    <Tag size="small" color={meta.color} type={spinning ? 'solid' : 'light'} style={{ flexShrink: 0 }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        {spinning && <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />}
+        {meta.label}
+      </span>
+    </Tag>
+  );
+}
 
 export const WebTermPage: React.FC = () => {
   const [agents, setAgents] = useState<AgentNode[]>([]);
@@ -270,16 +293,31 @@ export const WebTermPage: React.FC = () => {
                           : 'transparent',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 500, fontSize: 13 }}>
-                        <IconTerminal style={{ marginRight: 4 }} />
-                        {s.name}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <span
+                        title={s.display_name || s.name}
+                        style={{
+                          fontWeight: 500,
+                          fontSize: 13,
+                          lineHeight: 1.35,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                        }}
+                      >
+                        <IconTerminal style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                        {s.display_name || s.name}
                       </span>
-                      <Tag size="small" color={CLI_STATE_COLORS[s.cli_state] || 'grey'}>
-                        {s.cli_state || 'idle'}
-                      </Tag>
+                      {renderCliStateTag(s)}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
+                      {s.project_name ? `${s.project_name} · ` : ''}
+                      {s.workflow_name ? `${s.workflow_name} · ` : ''}
+                      <code>{s.name}</code>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)', marginTop: 1 }}>
                       节点: {s.agent_id} {s.workdir ? `· ${s.workdir}` : ''}
                     </div>
                   </div>
@@ -293,11 +331,28 @@ export const WebTermPage: React.FC = () => {
               {pipeline.map((s) => (
                 <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => setActiveSess(s)}>
                   <Card bodyStyle={{ padding: 8 }}>
-                    <Space style={{ justifyContent: 'space-between', width: '100%' }}>
-                      <strong>{s.name}</strong>
-                      <Tag size="small" color={CLI_STATE_COLORS[s.cli_state] || 'grey'}>{s.cli_state}</Tag>
-                    </Space>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>{s.agent_id}</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <strong
+                        title={s.display_name || s.name}
+                        style={{
+                          fontSize: 12,
+                          lineHeight: 1.35,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                        }}
+                      >
+                        {s.display_name || s.name}
+                      </strong>
+                      {renderCliStateTag(s)}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
+                      {s.project_name ? `${s.project_name} · ` : ''}
+                      <code>{s.name}</code>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)' }}>节点: {s.agent_id}</div>
                   </Card>
                 </div>
               ))}
@@ -306,22 +361,25 @@ export const WebTermPage: React.FC = () => {
 
           <TabPane tab={`定时 (${timedInputs.filter((x) => x.status === 'pending').length})`} itemKey="timed">
             <div style={{ padding: 8 }}>
-              {timedInputs.map((ti) => (
-                <Card key={ti.id} style={{ marginBottom: 6 }} bodyStyle={{ padding: 8 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Tag size="small" color={ti.status === 'pending' ? 'orange' : ti.status === 'sent' ? 'green' : 'grey'}>
-                      {ti.status}
-                    </Tag>
-                    {ti.status === 'pending' && (
-                      <Button size="small" type="danger" theme="borderless" onClick={() => v1Api.cancelTimedInput(ti.id).then(loadAll)}>
-                        取消
-                      </Button>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 12, marginTop: 4 }}>{ti.content}</div>
-                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>{ti.session_name}</div>
-                </Card>
-              ))}
+              {timedInputs.map((ti) => {
+                const tm = TIMED_STATUS_META[ti.status] || { label: ti.status, color: 'grey' as const };
+                return (
+                  <Card key={ti.id} style={{ marginBottom: 6 }} bodyStyle={{ padding: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <Tag size="small" color={tm.color}>
+                        {tm.label}
+                      </Tag>
+                      {ti.status === 'pending' && (
+                        <Button size="small" type="danger" theme="borderless" onClick={() => v1Api.cancelTimedInput(ti.id).then(loadAll)}>
+                          取消
+                        </Button>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, marginTop: 4 }}>{ti.content}</div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>{ti.session_name}</div>
+                  </Card>
+                );
+              })}
             </div>
           </TabPane>
         </Tabs>
@@ -350,8 +408,18 @@ export const WebTermPage: React.FC = () => {
             gap: 8,
           }}
         >
-          <Space>
-            <strong>{activeSess ? `${activeSess.agent_id} / ${activeSess.name}` : '未选择会话'}</strong>
+          <Space wrap>
+            <strong>
+              {activeSess
+                ? `${activeSess.display_name || activeSess.name}`
+                : '未选择会话'}
+            </strong>
+            {activeSess && (
+              <Tag size="small" color="white">
+                {activeSess.agent_id} / {activeSess.name}
+              </Tag>
+            )}
+            {activeSess && renderCliStateTag(activeSess)}
             {activeSess && (
               <Tag size="small" color={wsStatus === 'connected' ? 'green' : wsStatus === 'connecting' ? 'orange' : 'grey'}>
                 {wsStatus === 'connected' ? 'WSS 已连接' : wsStatus === 'connecting' ? '连接中...' : '未连接'}

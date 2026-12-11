@@ -230,10 +230,15 @@ type TermSession struct {
 	Status        string     `gorm:"size:24;default:'active'" json:"status"` // active | closed
 	CLIState      string     `gorm:"size:24;default:'idle'" json:"cli_state"` // working | waiting | asking | idle | done | error
 	CLIStateSince *time.Time `json:"cli_state_since"`
-	Note          string     `gorm:"size:255" json:"note"`
-	InitScript    string     `gorm:"type:text" json:"init_script"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	Note             string     `gorm:"size:255" json:"note"`
+	InitScript       string     `gorm:"type:text" json:"init_script"`
+	DisplayName      string     `gorm:"-" json:"display_name,omitempty"`
+	ProjectName      string     `gorm:"-" json:"project_name,omitempty"`
+	RequirementTitle string     `gorm:"-" json:"requirement_title,omitempty"`
+	WorkflowName     string     `gorm:"-" json:"workflow_name,omitempty"`
+	ActiveRunID      uint64     `gorm:"-" json:"active_run_id,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type SessionGroup struct {
@@ -295,9 +300,11 @@ type Workflow struct {
 	TriggerStatus  int       `gorm:"not null;default:3" json:"trigger_status"`
 	RepeatTrigger  bool      `gorm:"not null;default:false" json:"repeat_trigger"`
 	BatchSize      int       `gorm:"not null;default:1" json:"batch_size"`
-	LaunchCmd      string    `gorm:"size:512" json:"launch_cmd"`
+	LaunchCmd      string    `gorm:"type:text" json:"launch_cmd"`
 	ReadyPattern   string    `gorm:"size:128" json:"ready_pattern"`
 	PromptTemplate string    `gorm:"type:text" json:"prompt_template"`
+	CLITool        string    `gorm:"size:32;default:'codex'" json:"cli_tool"`     // agy | codex | claude | custom
+	ChannelID      uint64    `gorm:"not null;default:0" json:"channel_id"`        // 0 = local CLI config; >0 = inject ModelChannel base_url/api_key
 	ModelName      string    `gorm:"size:64;default:'opus'" json:"model_name"`
 	Effort         string    `gorm:"size:16;default:'high'" json:"effort"`
 	DestroyOnDone  bool      `gorm:"not null;default:true" json:"destroy_on_done"`
@@ -335,10 +342,13 @@ type WorkflowRun struct {
 	BlockReason   string     `gorm:"type:text" json:"block_reason"`
 	ErrorMsg      string     `gorm:"type:text" json:"error_msg"`
 	ResumeAfter   *time.Time `json:"resume_after"`
-	StartedAt     *time.Time `json:"started_at"`
-	EndedAt       *time.Time `json:"ended_at"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	StartedAt        *time.Time `json:"started_at"`
+	EndedAt          *time.Time `json:"ended_at"`
+	WorkflowName     string     `gorm:"-" json:"workflow_name,omitempty"`
+	ProjectName      string     `gorm:"-" json:"project_name,omitempty"`
+	RequirementTitle string     `gorm:"-" json:"requirement_title,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type RequirementTakeover struct {

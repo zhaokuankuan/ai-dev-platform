@@ -8,6 +8,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Switch,
   TabPane,
   Table,
@@ -18,7 +19,36 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield } from '@douyinfe/semi-icons';
-import { BypassAuthReq, v1Api, WorkflowItem, WorkflowRevision, WorkflowRunItem } from '../api/v1';
+import { BypassAuthReq, ModelChannel, v1Api, WorkflowItem, WorkflowRevision, WorkflowRunItem } from '../api/v1';
+import { formatDateTime } from '../constants/requirement';
+
+const CLI_TOOL_LABELS: Record<string, string> = {
+  agy: 'Antigravity CLI (agy)',
+  codex: 'Codex CLI',
+  claude: 'Claude Code',
+  custom: '自定义命令',
+};
+
+const EFFORT_OPTIONS = [
+  { value: 'low', label: 'low（低推理）' },
+  { value: 'medium', label: 'medium（标准）' },
+  { value: 'high', label: 'high（高推理）' },
+  { value: 'xhigh', label: 'xhigh / max（极限）' },
+];
+
+const COMMON_LOCAL_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-neon-high',
+  'gemini-4-neon-xhigh',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
+  'gemini-4-carbon-high',
+  'gemini-4-hydrogen-high',
+  'claude-sonnet-5-5',
+  'claude-opus-5-5',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+];
 
 const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 'orange' | 'green' | 'red' }> = {
   1: { label: '排队中', color: 'grey' },
@@ -33,6 +63,8 @@ const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 
 export const WorkflowsPage: React.FC = () => {
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [allowedVars, setAllowedVars] = useState<string[]>([]);
+  const [cliPresets, setCliPresets] = useState<Record<string, string>>({});
+  const [channels, setChannels] = useState<ModelChannel[]>([]);
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
   const [bypassReqs, setBypassReqs] = useState<BypassAuthReq[]>([]);
   const [devControl, setDevControl] = useState<{ mode: string; reason: string; updated_by_name: string }>({
@@ -48,8 +80,10 @@ export const WorkflowsPage: React.FC = () => {
     name: '',
     kind: 'general',
     description: '',
-    launch_cmd: 'claude --dangerously-skip-permissions',
-    model_name: 'opus',
+    cli_tool: 'codex',
+    channel_id: 0,
+    launch_cmd: '',
+    model_name: 'gemini-4-neon',
     effort: 'high',
     prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
     enabled: true,
@@ -67,14 +101,17 @@ export const WorkflowsPage: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [wfs, rns, dc, bpr] = await Promise.all([
+      const [wfs, rns, dc, bpr, chs] = await Promise.all([
         v1Api.listWorkflows(),
         v1Api.listWorkflowRuns(),
         v1Api.getDevControl(),
         v1Api.listBypassRequests(),
+        v1Api.listModelChannels().catch(() => [] as ModelChannel[]),
       ]);
       setWorkflows(wfs.items || []);
       setAllowedVars(wfs.allowed_vars || []);
+      setCliPresets(wfs.cli_presets || {});
+      setChannels((chs || []).filter((c) => c.enabled));
       setRuns(rns.items || []);
       setDevControl(dc);
       setBypassReqs(bpr.items || []);
@@ -89,6 +126,14 @@ export const WorkflowsPage: React.FC = () => {
     load();
   }, [load]);
 
+  const inferTool = (cmd?: string) => {
+    const low = (cmd || '').toLowerCase();
+    if (low.includes('agy.exe') || low.includes(' agy ') || low.trim().startsWith('agy ')) return 'agy';
+    if (low.includes('claude')) return 'claude';
+    if (low.includes('codex')) return 'codex';
+    return 'custom';
+  };
+
   const openEdit = (wf?: WorkflowItem) => {
     if (wf) {
       setEditTarget(wf);
@@ -96,9 +141,11 @@ export const WorkflowsPage: React.FC = () => {
         name: wf.name,
         kind: wf.kind,
         description: wf.description,
+        cli_tool: wf.cli_tool || inferTool(wf.launch_cmd),
+        channel_id: wf.channel_id || 0,
         launch_cmd: wf.launch_cmd,
-        model_name: wf.model_name,
-        effort: wf.effort,
+        model_name: wf.model_name || '',
+        effort: wf.effort || 'high',
         prompt_template: wf.prompt_template,
         enabled: wf.enabled,
         note: '',
@@ -109,8 +156,10 @@ export const WorkflowsPage: React.FC = () => {
         name: '',
         kind: 'general',
         description: '',
-        launch_cmd: 'claude --dangerously-skip-permissions',
-        model_name: 'opus',
+        cli_tool: 'agy',
+        channel_id: 0,
+        launch_cmd: cliPresets.agy || '',
+        model_name: 'gemini-4-neon',
         effort: 'high',
         prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
         enabled: true,
@@ -212,7 +261,24 @@ export const WorkflowsPage: React.FC = () => {
                 ),
               },
               { title: '类别', dataIndex: 'kind', render: (v) => <Tag>{v}</Tag> },
-              { title: '模型 / 推理档', render: (_, r) => `${r.model_name} / ${r.effort}` },
+              {
+                title: '执行工具 / 渠道',
+                render: (_, r) => {
+                  const tool = r.cli_tool || inferTool(r.launch_cmd);
+                  const ch = channels.find((c) => c.id === (r.channel_id || 0));
+                  return (
+                    <Space spacing={4}>
+                      <Tag color={tool === 'agy' ? 'green' : tool === 'claude' ? 'purple' : tool === 'codex' ? 'cyan' : 'grey'}>
+                        {CLI_TOOL_LABELS[tool] || tool}
+                      </Tag>
+                      <Tag size="small" color={ch ? 'blue' : 'white'}>
+                        {ch ? ch.name : '本机CLI配置'}
+                      </Tag>
+                    </Space>
+                  );
+                },
+              },
+              { title: '模型 / 推理档', render: (_, r) => `${r.model_name || '默认'} / ${r.effort || '默认'}` },
               { title: '版本', dataIndex: 'version', render: (v) => `v${v}` },
               { title: '状态', dataIndex: 'enabled', render: (v) => <Tag color={v ? 'green' : 'grey'}>{v ? '启用' : '停用'}</Tag> },
               {
@@ -239,16 +305,49 @@ export const WorkflowsPage: React.FC = () => {
             pagination={{ pageSize: 15 }}
             columns={[
               { title: 'Run #', dataIndex: 'id', width: 80 },
-              { title: '需求 #', dataIndex: 'requirement_id', width: 90 },
+              {
+                title: '工作流 / 需求',
+                render: (_, r) => (
+                  <div>
+                    <div style={{ fontWeight: 500 }}>
+                      {r.requirement_title ? `#${r.requirement_id} ${r.requirement_title}` : `需求 #${r.requirement_id}`}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>
+                      {r.project_name ? `${r.project_name} · ` : ''}
+                      {r.workflow_name || `工作流 #${r.workflow_id}`}
+                    </div>
+                  </div>
+                ),
+              },
               { title: '节点 / 会话', render: (_, r) => `${r.agent_id || '待分配'} / ${r.session_name}` },
-              { title: '泳道 / 段', render: (_, r) => `L${r.lane_no}-S${r.segment_no}`, width: 90 },
               {
                 title: '状态',
                 dataIndex: 'status',
+                width: 115,
                 render: (v) => {
                   const m = RUN_STATUS_META[v] || { label: String(v), color: 'grey' as const };
-                  return <Tag color={m.color}>{m.label}</Tag>;
+                  const running = v === 2 || v === 3;
+                  return (
+                    <Tag color={m.color} type={running ? 'solid' : 'light'}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {running && <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />}
+                        {m.label}
+                      </span>
+                    </Tag>
+                  );
                 },
+              },
+              {
+                title: '起止时间',
+                width: 195,
+                render: (_, r) => (
+                  <div style={{ fontSize: 12, lineHeight: 1.45 }}>
+                    <div>启：{formatDateTime(r.started_at || r.created_at)}</div>
+                    <div style={{ color: 'var(--semi-color-text-2)' }}>
+                      止：{r.ended_at ? formatDateTime(r.ended_at) : r.status === 2 || r.status === 3 ? '运行中...' : '-'}
+                    </div>
+                  </div>
+                ),
               },
               { title: '阻塞 / 备注', dataIndex: 'block_reason' },
               {
@@ -303,35 +402,197 @@ export const WorkflowsPage: React.FC = () => {
       </Tabs>
 
       {/* Create / Edit Workflow Modal */}
-      <Modal title={editTarget ? `编辑工作流（v${editTarget.version}）` : '新建工作流'} visible={editOpen} onOk={saveWorkflow} onCancel={() => setEditOpen(false)} width={680}>
-        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <Space style={{ width: '100%' }}>
-            <Input style={{ width: 260 }} value={form.name} onChange={(v) => setForm({ ...form, name: v })} placeholder="工作流名称 *" />
-            <Select
-              style={{ width: 170 }}
-              value={form.kind}
-              onChange={(v) => setForm({ ...form, kind: String(v) })}
-              optionList={[
-                { value: 'general', label: '通用开发 (general)' },
-                { value: 'complex', label: '复杂并行 (complex)' },
-                { value: 'auto_test', label: '自动化测试 (auto_test)' },
-                { value: 'query', label: '问题查询 (query)' },
-                { value: 'security_scan', label: '安全扫描 (security_scan)' },
-                { value: 'doc_gen', label: '文档生成 (doc_gen)' },
-              ]}
-            />
-            <Switch checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
-          </Space>
-          <Input value={form.launch_cmd} onChange={(v) => setForm({ ...form, launch_cmd: v })} placeholder="CLI 启动命令" />
-          <div style={{ width: '100%' }}>
-            <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
-              支持的模板变量：{allowedVars.map((v) => `{{${v}}}`).join(' ')}
-            </div>
-            <TextArea rows={10} value={form.prompt_template} onChange={(v) => setForm({ ...form, prompt_template: v })} style={{ fontFamily: 'monospace' }} />
-          </div>
-          {editTarget && <Input value={form.note} onChange={(v) => setForm({ ...form, note: v })} placeholder="本次修改说明（记录到修订历史）" />}
-        </Space>
-      </Modal>
+      {(() => {
+        const selectedCh = channels.find((c) => c.id === form.channel_id);
+        const chIsLocalLoopback =
+          !!selectedCh && /(127\.0\.0\.1|localhost)/i.test(selectedCh.base_url || '');
+        const modelCandidates = Array.from(
+          new Set([
+            ...(selectedCh?.models || []),
+            ...COMMON_LOCAL_MODELS,
+            ...(form.model_name ? [form.model_name] : []),
+          ])
+        );
+        return (
+          <Modal
+            title={editTarget ? `编辑工作流（v${editTarget.version}）` : '新建工作流'}
+            visible={editOpen}
+            onOk={saveWorkflow}
+            onCancel={() => setEditOpen(false)}
+            width={740}
+          >
+            <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+              <Space style={{ width: '100%' }}>
+                <Input
+                  style={{ width: 280 }}
+                  value={form.name}
+                  onChange={(v) => setForm({ ...form, name: v })}
+                  placeholder="工作流名称 *"
+                />
+                <Select
+                  style={{ width: 190 }}
+                  value={form.kind}
+                  onChange={(v) => setForm({ ...form, kind: String(v) })}
+                  optionList={[
+                    { value: 'general', label: '通用开发 (general)' },
+                    { value: 'complex', label: '复杂并行 (complex)' },
+                    { value: 'auto_test', label: '自动化测试 (auto_test)' },
+                    { value: 'query', label: '问题查询 (query)' },
+                    { value: 'security_scan', label: '安全扫描 (security_scan)' },
+                    { value: 'doc_gen', label: '文档生成 (doc_gen)' },
+                  ]}
+                />
+                <Space spacing={6}>
+                  <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>启用</span>
+                  <Switch checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+                </Space>
+              </Space>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 10, width: '100%' }}>
+                <div>
+                  <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>执行 CLI 工具</div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={form.cli_tool}
+                    onChange={(v) => {
+                      const nextTool = String(v);
+                      const nextCmd =
+                        nextTool === 'agy' || nextTool === 'codex' || nextTool === 'claude'
+                          ? cliPresets[nextTool] || form.launch_cmd
+                          : form.launch_cmd;
+                      setForm({
+                        ...form,
+                        cli_tool: nextTool,
+                        channel_id: nextTool === 'agy' ? 0 : form.channel_id,
+                        launch_cmd: nextCmd,
+                      });
+                    }}
+                    optionList={[
+                      { value: 'agy', label: 'Antigravity CLI (agy.exe · 原生 Gemini 4)' },
+                      { value: 'codex', label: 'Codex CLI (codex.cmd)' },
+                      { value: 'claude', label: 'Claude Code (claude.cmd)' },
+                      { value: 'custom', label: '自定义命令 (custom)' },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                    模型渠道（联动「模型接入」）
+                  </div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={form.channel_id}
+                    onChange={(v) => {
+                      const nextId = Number(v) || 0;
+                      const ch = channels.find((c) => c.id === nextId);
+                      const nextModel =
+                        ch && ch.models?.length && !ch.models.includes(form.model_name)
+                          ? ch.models[0]
+                          : form.model_name;
+                      setForm({ ...form, channel_id: nextId, model_name: nextModel });
+                    }}
+                    optionList={[
+                      { value: 0, label: '使用节点本机 CLI 默认配置（~/.codex 或 ~/.claude）' },
+                      ...channels.map((c) => ({
+                        value: c.id,
+                        label: `${c.name}${c.is_default ? ' [默认]' : ''} (${c.base_url})`,
+                      })),
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {chIsLocalLoopback && (
+                <Banner
+                  type="warning"
+                  fullMode={false}
+                  style={{ width: '100%' }}
+                  description="当前所选渠道地址为 127.0.0.1 / localhost（仅云服务器本机可达），远程 Windows 执行节点无法直接访问该地址；如需远程节点走该渠道，请在「模型接入」填入外部可达地址（如 https://服务器IP/v1），或改选「使用节点本机 CLI 默认配置」。"
+                />
+              )}
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 10, width: '100%' }}>
+                <div>
+                  <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                    模型名称（注入 AIDEV_MODEL，支持手动输入）
+                  </div>
+                  <Select
+                    style={{ width: '100%' }}
+                    filter
+                    allowCreate
+                    value={form.model_name}
+                    onChange={(v) => setForm({ ...form, model_name: String(v || '') })}
+                    optionList={modelCandidates.map((m) => ({ value: m, label: m }))}
+                    placeholder="如 claude-sonnet-5-5 / gemini-4-neon / gpt-6.2-sol"
+                  />
+                </div>
+                <div>
+                  <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                    推理档位（注入 AIDEV_EFFORT）
+                  </div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={form.effort}
+                    onChange={(v) => setForm({ ...form, effort: String(v || '') })}
+                    optionList={EFFORT_OPTIONS}
+                  />
+                </div>
+              </div>
+
+              <div style={{ width: '100%' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: 4,
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                    CLI 启动命令（已自动注入 AIDEV_MODEL / AIDEV_EFFORT / AIDEV_BASE_URL / AIDEV_API_KEY / AIDEV_PROMPT_B64）
+                  </span>
+                  {(form.cli_tool === 'agy' || form.cli_tool === 'codex' || form.cli_tool === 'claude') &&
+                    cliPresets[form.cli_tool] && (
+                    <Button
+                      size="small"
+                      type="tertiary"
+                      onClick={() => setForm({ ...form, launch_cmd: cliPresets[form.cli_tool] })}
+                    >
+                      重置为 {CLI_TOOL_LABELS[form.cli_tool]} 标准命令
+                    </Button>
+                  )}
+                </div>
+                <TextArea
+                  rows={3}
+                  value={form.launch_cmd}
+                  onChange={(v) => setForm({ ...form, launch_cmd: v })}
+                  placeholder="CLI 启动命令"
+                  style={{ fontFamily: 'monospace', fontSize: 12 }}
+                />
+              </div>
+
+              <div style={{ width: '100%' }}>
+                <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                  支持的模板变量：{allowedVars.map((v) => `{{${v}}}`).join(' ')}
+                </div>
+                <TextArea
+                  rows={8}
+                  value={form.prompt_template}
+                  onChange={(v) => setForm({ ...form, prompt_template: v })}
+                  style={{ fontFamily: 'monospace' }}
+                />
+              </div>
+              {editTarget && (
+                <Input
+                  value={form.note}
+                  onChange={(v) => setForm({ ...form, note: v })}
+                  placeholder="本次修改说明（记录到修订历史）"
+                />
+              )}
+            </Space>
+          </Modal>
+        );
+      })()}
 
       {/* Revisions Modal */}
       <Modal title="提示词修订历史与回滚" visible={revOpen} onCancel={() => setRevOpen(false)} footer={null} width={640}>
