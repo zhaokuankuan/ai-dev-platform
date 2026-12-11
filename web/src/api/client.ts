@@ -420,6 +420,7 @@ export interface UserItem {
   id: number;
   username: string;
   nickname: string;
+  avatar?: string;
   source: string;
   role_id: number;
   role_name: string;
@@ -456,6 +457,9 @@ export const api = {
   oauthAuthorize: (provider: 'feishu' | 'dingtalk') =>
     http.get<never, { authorize_url: string }>(`/auth/oauth/${provider}/authorize`),
   updateMyNickname: (nickname: string) => http.put('/auth/me/nickname', { nickname }),
+  updateMyAvatar: (avatar: string) => http.put('/auth/me/avatar', { avatar }),
+  updateMyProfile: (data: { nickname?: string; avatar?: string }) =>
+    http.put<never, { nickname: string; avatar: string }>('/auth/me/profile', data),
   updateMyPassword: (old_password: string, new_password: string) =>
     http.put('/auth/me/password', { old_password, new_password }),
 

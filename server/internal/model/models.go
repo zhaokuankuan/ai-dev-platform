@@ -72,7 +72,7 @@ type User struct {
 	Username     string     `gorm:"size:64;uniqueIndex:idx_tenant_username;not null" json:"username"`
 	Nickname     string     `gorm:"size:64;not null" json:"nickname"`
 	PasswordHash string     `gorm:"size:255;not null" json:"-"`
-	Avatar       string     `gorm:"size:255" json:"avatar"`
+	Avatar       string     `gorm:"type:text" json:"avatar"`
 	Source       string     `gorm:"size:32;default:'password'" json:"source"` // password | feishu | dingtalk
 	ExternalID   string     `gorm:"size:128;index" json:"external_id,omitempty"`
 	RoleID       uint64     `gorm:"index;not null" json:"role_id"`

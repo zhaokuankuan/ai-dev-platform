@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Avatar, Button, Dropdown, Nav, Tag, Tooltip } from '@douyinfe/semi-ui';
+import { Button, Dropdown, Nav, Tag, Tooltip } from '@douyinfe/semi-ui';
 import {
   IconApps,
   IconBolt,
@@ -8,6 +8,7 @@ import {
   IconChevronRight,
   IconCode,
   IconComment,
+  IconEdit,
   IconExit,
   IconFolder,
   IconHistogram,
@@ -26,6 +27,7 @@ import {
 } from '@douyinfe/semi-icons';
 import { useAuthStore } from '../stores/authStore';
 import { UIStyle, useUIStore } from '../stores/uiStore';
+import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
 
 interface NavEntry {
   key: string;
@@ -39,6 +41,7 @@ interface NavEntry {
 interface NavGroup {
   key: string;
   title: string;
+  accent: 'blue' | 'purple' | 'teal' | 'amber';
   icon: React.ReactNode;
   items: NavEntry[];
 }
@@ -47,6 +50,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'group-delivery',
     title: '项目交付',
+    accent: 'blue',
     icon: <IconApps />,
     items: [
       { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
@@ -58,6 +62,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'group-exec',
     title: 'AI 执行与节点',
+    accent: 'purple',
     icon: <IconTerminal />,
     items: [
       { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal /> },
@@ -69,6 +74,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'group-observe',
     title: '接入与观测',
+    accent: 'teal',
     icon: <IconBolt />,
     items: [
       { key: '/model-access', text: '模型接入', path: '/model-access', icon: <IconBolt /> },
@@ -79,6 +85,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'group-system',
     title: '账号与系统',
+    accent: 'amber',
     icon: <IconSetting />,
     items: [
       { key: '/users', text: '用户管理', path: '/users', icon: <IconUserGroup />, perm: 'user:view' },
@@ -97,13 +104,14 @@ const UI_STYLES: { key: UIStyle; label: string }[] = [
 ];
 
 export const AppShell: React.FC = () => {
-  const { user, platformName, hasPerm, logout } = useAuthStore();
+  const { user, platformName, hasPerm, fetchUser, logout } = useAuthStore();
   const { theme, uiStyle, siderCollapsed, setTheme, setUIStyle, toggleSider, applyDOM } = useUIStore();
   const location = useLocation();
   const navigate = useNavigate();
 
   // Default to empty: only Level-1 menus are shown until user clicks a Level-1 menu to expand Level-2
   const [openKeys, setOpenKeys] = useState<string[]>([]);
+  const [avatarOpen, setAvatarOpen] = useState(false);
 
   useEffect(() => {
     applyDOM();
@@ -140,11 +148,14 @@ export const AppShell: React.FC = () => {
         const isExpanded = openKeys.includes(g.key);
         return {
           itemKey: g.key,
-          icon: g.icon,
+          icon: <span className={`app-nav-l1-icon accent-${g.accent}`}>{g.icon}</span>,
           text: (
             <span className={`app-nav-l1-label ${isCurrentGroup ? 'is-current-group' : ''}`}>
               <span>{g.title}</span>
-              {isCurrentGroup && !isExpanded && <span className="app-nav-active-dot" title="当前所在模块" />}
+              <span className="app-nav-l1-right">
+                {isCurrentGroup && !isExpanded && <span className="app-nav-active-dot" title="当前所在模块" />}
+                <span className="app-nav-l1-count">{g.items.length}</span>
+              </span>
             </span>
           ),
           items: g.items.map((it) => ({
@@ -290,6 +301,9 @@ export const AppShell: React.FC = () => {
                   <Dropdown.Title>
                     {user?.nickname}（{user?.role_name}）
                   </Dropdown.Title>
+                  <Dropdown.Item icon={<IconEdit />} onClick={() => setAvatarOpen(true)}>
+                    修改头像与昵称
+                  </Dropdown.Item>
                   <Dropdown.Item icon={<IconUser />} onClick={() => navigate('/settings')}>
                     账号与系统设置
                   </Dropdown.Item>
@@ -301,9 +315,7 @@ export const AppShell: React.FC = () => {
               }
             >
               <div className="app-user-chip">
-                <Avatar size="extra-small" color="blue" className="app-user-avatar">
-                  {(user?.nickname || 'U').slice(0, 1)}
-                </Avatar>
+                <UserAvatar avatar={user?.avatar} nickname={user?.nickname} size="extra-small" className="app-user-avatar" />
                 <span className="app-user-name">{user?.nickname}</span>
               </div>
             </Dropdown>
@@ -314,6 +326,16 @@ export const AppShell: React.FC = () => {
           <Outlet />
         </main>
       </div>
+
+      <AvatarPickerModal
+        visible={avatarOpen}
+        currentAvatar={user?.avatar}
+        currentNickname={user?.nickname}
+        onCancel={() => setAvatarOpen(false)}
+        onSaved={() => {
+          fetchUser();
+        }}
+      />
     </div>
   );
 };

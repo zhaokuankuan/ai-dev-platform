@@ -20,6 +20,7 @@ import {
 import { IconDelete, IconEdit, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
 import { api, OpLogItem, PermissionNode, RoleItem, UserItem } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
+import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
 import { useAuthStore } from '../stores/authStore';
 
 // ==================== UsersPage ====================
@@ -83,6 +84,7 @@ export const UsersPage: React.FC = () => {
             dataIndex: 'nickname',
             render: (v, r) => (
               <Space>
+                <UserAvatar avatar={r.avatar} nickname={v} size="extra-small" />
                 <b>{v}</b>
                 {r.is_seed_admin && <Tag size="small" color="blue">种子管理员</Tag>}
               </Space>
@@ -462,6 +464,7 @@ export const SettingsPage: React.FC = () => {
   const [dtRedirect, setDtRedirect] = useState('');
 
   const [myNick, setMyNick] = useState(user?.nickname || '');
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
 
@@ -490,20 +493,37 @@ export const SettingsPage: React.FC = () => {
       <Tabs type="line">
         <TabPane tab="个人账号" itemKey="me">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 14 }}>
-            <Card title="基本资料">
-              <Space>
-                <Input value={myNick} onChange={setMyNick} style={{ width: 260 }} placeholder="昵称" />
-                <Button
-                  theme="solid"
-                  onClick={async () => {
-                    await api.updateMyNickname(myNick);
-                    Toast.success('昵称已更新');
-                    fetchUser();
-                  }}
-                >
-                  保存昵称
-                </Button>
-              </Space>
+            <Card title="基本资料与头像">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <UserAvatar avatar={user?.avatar} nickname={user?.nickname} size="large" />
+                  <Button theme="light" onClick={() => setAvatarPickerOpen(true)}>
+                    更换头像（内置多款可选）
+                  </Button>
+                </div>
+                <Space>
+                  <Input value={myNick} onChange={setMyNick} style={{ width: 220 }} placeholder="昵称" />
+                  <Button
+                    theme="solid"
+                    onClick={async () => {
+                      await api.updateMyNickname(myNick);
+                      Toast.success('昵称已更新');
+                      fetchUser();
+                    }}
+                  >
+                    保存昵称
+                  </Button>
+                </Space>
+              </div>
+              <AvatarPickerModal
+                visible={avatarPickerOpen}
+                currentAvatar={user?.avatar}
+                currentNickname={user?.nickname}
+                onCancel={() => setAvatarPickerOpen(false)}
+                onSaved={() => {
+                  fetchUser();
+                }}
+              />
             </Card>
             <Card title="修改登录密码">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 360 }}>

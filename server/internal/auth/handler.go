@@ -40,6 +40,8 @@ func (h *Handler) RegisterProtectedRoutes(rg *gin.RouterGroup) {
 	rg.POST("/auth/logout", h.Logout)
 	rg.GET("/auth/current-user", h.CurrentUser)
 	rg.PUT("/auth/me/nickname", h.UpdateMyNickname)
+	rg.PUT("/auth/me/avatar", h.UpdateMyAvatar)
+	rg.PUT("/auth/me/profile", h.UpdateMyProfile)
 	rg.PUT("/auth/me/password", h.UpdateMyPassword)
 
 	// Users
@@ -370,6 +372,65 @@ func (h *Handler) UpdateMyNickname(c *gin.Context) {
 	_ = h.db.Model(&model.User{}).Where("id = ?", p.User.ID).Update("nickname", req.Nickname).Error
 	h.audit.Record(c, "个人设置", "修改昵称", fmt.Sprintf("昵称变更为 %s", req.Nickname), "")
 	httpx.OK(c, gin.H{"nickname": req.Nickname})
+}
+
+func (h *Handler) UpdateMyAvatar(c *gin.Context) {
+	p := MustPrincipal(c)
+	var req struct {
+		Avatar string `json:"avatar"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数无效")
+		return
+	}
+	av := strings.TrimSpace(req.Avatar)
+	if len(av) > 200*1024 {
+		httpx.BadRequest(c, "头像数据过大，请选择内置头像或不超过 150KB 的图片")
+		return
+	}
+	_ = h.db.Model(&model.User{}).Where("id = ?", p.User.ID).Update("avatar", av).Error
+	h.audit.Record(c, "个人设置", "修改头像", "更新个人头像", "")
+	httpx.OK(c, gin.H{"avatar": av})
+}
+
+func (h *Handler) UpdateMyProfile(c *gin.Context) {
+	p := MustPrincipal(c)
+	var req struct {
+		Nickname *string `json:"nickname"`
+		Avatar   *string `json:"avatar"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数无效")
+		return
+	}
+	updates := map[string]any{}
+	if req.Nickname != nil {
+		nick := strings.TrimSpace(*req.Nickname)
+		if nick == "" {
+			httpx.BadRequest(c, "昵称不能为空")
+			return
+		}
+		if len([]rune(nick)) > 32 {
+			httpx.BadRequest(c, "昵称最长 32 个字符")
+			return
+		}
+		updates["nickname"] = nick
+	}
+	if req.Avatar != nil {
+		av := strings.TrimSpace(*req.Avatar)
+		if len(av) > 200*1024 {
+			httpx.BadRequest(c, "头像数据过大，请选择内置头像或不超过 150KB 的图片")
+			return
+		}
+		updates["avatar"] = av
+	}
+	if len(updates) > 0 {
+		_ = h.db.Model(&model.User{}).Where("id = ?", p.User.ID).Updates(updates).Error
+		h.audit.Record(c, "个人设置", "更新资料", "更新个人头像或昵称", "")
+	}
+	var u model.User
+	_ = h.db.First(&u, p.User.ID).Error
+	httpx.OK(c, gin.H{"nickname": u.Nickname, "avatar": u.Avatar})
 }
 
 func (h *Handler) UpdateMyPassword(c *gin.Context) {
