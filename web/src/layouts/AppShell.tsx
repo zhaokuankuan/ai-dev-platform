@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Avatar, Button, Dropdown, Nav, Tag, Tooltip } from '@douyinfe/semi-ui';
 import {
   IconApps,
   IconBolt,
   IconBranch,
+  IconChevronRight,
   IconCode,
   IconComment,
   IconExit,
@@ -35,9 +36,18 @@ interface NavEntry {
   badge?: string;
 }
 
-const NAV_SECTIONS: { title: string; items: NavEntry[] }[] = [
+interface NavGroup {
+  key: string;
+  title: string;
+  icon: React.ReactNode;
+  items: NavEntry[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
   {
+    key: 'group-delivery',
     title: '项目交付',
+    icon: <IconApps />,
     items: [
       { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
       { key: '/requirements', text: '需求开发', path: '/requirements', icon: <IconList />, perm: 'requirement:view' },
@@ -46,7 +56,9 @@ const NAV_SECTIONS: { title: string; items: NavEntry[] }[] = [
     ],
   },
   {
+    key: 'group-exec',
     title: 'AI 执行与节点',
+    icon: <IconTerminal />,
     items: [
       { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal /> },
       { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch /> },
@@ -55,7 +67,9 @@ const NAV_SECTIONS: { title: string; items: NavEntry[] }[] = [
     ],
   },
   {
+    key: 'group-observe',
     title: '接入与观测',
+    icon: <IconBolt />,
     items: [
       { key: '/model-access', text: '模型接入', path: '/model-access', icon: <IconBolt /> },
       { key: '/im-notify', text: '飞书/钉钉协同', path: '/im-notify', icon: <IconSend /> },
@@ -63,7 +77,9 @@ const NAV_SECTIONS: { title: string; items: NavEntry[] }[] = [
     ],
   },
   {
+    key: 'group-system',
     title: '账号与系统',
+    icon: <IconSetting />,
     items: [
       { key: '/users', text: '用户管理', path: '/users', icon: <IconUserGroup />, perm: 'user:view' },
       { key: '/roles', text: '角色权限', path: '/roles', icon: <IconSafe />, perm: 'role:view' },
@@ -86,72 +102,161 @@ export const AppShell: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
+  // Default to empty: only Level-1 menus are shown until user clicks a Level-1 menu to expand Level-2
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
+
   useEffect(() => {
     applyDOM();
   }, [applyDOM]);
 
-  const activeKey =
-    location.pathname === '/'
-      ? '/'
-      : NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.path !== '/' && location.pathname.startsWith(i.path))?.key ||
-        '/';
+  const visibleGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((it) => !it.perm || hasPerm(it.perm)),
+      })).filter((g) => g.items.length > 0),
+    [hasPerm]
+  );
+
+  const activeEntry = useMemo(() => {
+    const all = visibleGroups.flatMap((g) => g.items.map((it) => ({ group: g, item: it })));
+    if (location.pathname === '/') {
+      return all.find((x) => x.item.key === '/') || all[0];
+    }
+    return (
+      all.find((x) => x.item.path !== '/' && location.pathname.startsWith(x.item.path)) ||
+      all.find((x) => x.item.key === '/') ||
+      all[0]
+    );
+  }, [location.pathname, visibleGroups]);
+
+  const activeKey = activeEntry?.item.key || '/';
+  const activeGroupKey = activeEntry?.group.key || '';
+
+  const navItems = useMemo(
+    () =>
+      visibleGroups.map((g) => {
+        const isCurrentGroup = g.key === activeGroupKey;
+        const isExpanded = openKeys.includes(g.key);
+        return {
+          itemKey: g.key,
+          icon: g.icon,
+          text: (
+            <span className={`app-nav-l1-label ${isCurrentGroup ? 'is-current-group' : ''}`}>
+              <span>{g.title}</span>
+              {isCurrentGroup && !isExpanded && <span className="app-nav-active-dot" title="当前所在模块" />}
+            </span>
+          ),
+          items: g.items.map((it) => ({
+            itemKey: it.key,
+            icon: it.icon,
+            text: (
+              <span className="app-nav-l2-label">
+                <span>{it.text}</span>
+                {it.badge && (
+                  <Tag size="small" color="light-blue" type="light">
+                    {it.badge}
+                  </Tag>
+                )}
+              </span>
+            ),
+          })),
+        };
+      }),
+    [visibleGroups, activeGroupKey, openKeys]
+  );
+
+  const handleOpenChange = (data: { itemKey?: string | number; openKeys?: (string | number)[] }) => {
+    const clickedKey = data.itemKey !== undefined ? String(data.itemKey) : '';
+    const nextKeys = (data.openKeys || []).map(String);
+    if (!clickedKey) {
+      setOpenKeys(nextKeys);
+      return;
+    }
+    // Accordion behavior: clicking a Level-1 item expands only that group; clicking it again collapses it
+    if (nextKeys.includes(clickedKey)) {
+      setOpenKeys([clickedKey]);
+    } else {
+      setOpenKeys([]);
+    }
+  };
 
   return (
     <div className="app-shell">
       <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
-        <div className="app-brand">
+        <div className="app-brand" onClick={() => navigate('/')} style={{ cursor: 'pointer' }}>
           <div className="app-brand-logo">AI</div>
           {!siderCollapsed && (
-            <Tooltip content={platformName}>
-              <span className="app-brand-title">{platformName}</span>
-            </Tooltip>
+            <div className="app-brand-meta">
+              <Tooltip content={platformName}>
+                <span className="app-brand-title">{platformName}</span>
+              </Tooltip>
+              <span className="app-brand-sub">研发自动化中枢</span>
+            </div>
           )}
         </div>
 
         <div className="app-nav-scroll">
-          {NAV_SECTIONS.map((sec) => {
-            const visibleItems = sec.items.filter((it) => !it.perm || hasPerm(it.perm));
-            if (visibleItems.length === 0) return null;
-            return (
-              <div key={sec.title}>
-                {!siderCollapsed && <div className="app-nav-section-title">{sec.title}</div>}
-                <Nav
-                  style={{ width: '100%', background: 'transparent', borderRight: 'none' }}
-                  bodyStyle={{ padding: 0 }}
-                  isCollapsed={siderCollapsed}
-                  selectedKeys={[activeKey]}
-                  items={visibleItems.map((it) => ({
-                    itemKey: it.key,
-                    icon: it.icon,
-                    text: (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 6 }}>
-                        <span>{it.text}</span>
-                        {it.badge && (
-                          <Tag size="small" color="light-blue" type="light">
-                            {it.badge}
-                          </Tag>
-                        )}
-                      </span>
-                    ),
-                  }))}
-                  onSelect={(data) => navigate(String(data.itemKey))}
-                />
-              </div>
-            );
-          })}
+          <Nav
+            className="app-side-nav"
+            style={{ width: '100%', background: 'transparent', borderRight: 'none' }}
+            bodyStyle={{ padding: 0 }}
+            isCollapsed={siderCollapsed}
+            selectedKeys={[activeKey]}
+            openKeys={openKeys}
+            onOpenChange={handleOpenChange}
+            items={navItems}
+            onSelect={(data) => {
+              const key = String(data.itemKey);
+              if (!key.startsWith('group-')) {
+                navigate(key);
+              }
+            }}
+          />
         </div>
+
+        {!siderCollapsed && (
+          <div className="app-sider-footer">
+            <div className="app-sider-status">
+              <span className="app-status-dot" />
+              <span>控制面运行正常</span>
+            </div>
+            <span className="app-sider-ver">v1.0</span>
+          </div>
+        )}
       </aside>
 
       <div className="app-main">
         <header className="app-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Button theme="borderless" icon={<IconSidebar />} onClick={toggleSider} aria-label="切换侧栏" />
-            <Tag color="green" type="light">
-              V1 全量模块运行中
-            </Tag>
+          <div className="app-header-left">
+            <Tooltip content={siderCollapsed ? '展开侧栏' : '收起侧栏'}>
+              <Button
+                className="app-header-icon-btn"
+                theme="borderless"
+                icon={<IconSidebar />}
+                onClick={toggleSider}
+                aria-label="切换侧栏"
+              />
+            </Tooltip>
+            {activeEntry && (
+              <div className="app-breadcrumb">
+                <span
+                  className="app-breadcrumb-group"
+                  onClick={() => {
+                    if (!siderCollapsed) {
+                      setOpenKeys([activeEntry.group.key]);
+                    }
+                  }}
+                >
+                  {activeEntry.group.title}
+                </span>
+                <IconChevronRight size="small" className="app-breadcrumb-sep" />
+                <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+              </div>
+            )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="app-header-right">
             <Dropdown
               trigger="click"
               render={
@@ -164,13 +269,14 @@ export const AppShell: React.FC = () => {
                 </Dropdown.Menu>
               }
             >
-              <Button size="small" theme="light">
+              <Button size="small" theme="light" className="app-style-pill">
                 {UI_STYLES.find((s) => s.key === uiStyle)?.label}
               </Button>
             </Dropdown>
 
             <Tooltip content={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}>
               <Button
+                className="app-header-icon-btn"
                 theme="borderless"
                 icon={theme === 'dark' ? <IconSun /> : <IconMoon />}
                 onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -181,7 +287,9 @@ export const AppShell: React.FC = () => {
               trigger="click"
               render={
                 <Dropdown.Menu>
-                  <Dropdown.Title>{user?.nickname}（{user?.role_name}）</Dropdown.Title>
+                  <Dropdown.Title>
+                    {user?.nickname}（{user?.role_name}）
+                  </Dropdown.Title>
                   <Dropdown.Item icon={<IconUser />} onClick={() => navigate('/settings')}>
                     账号与系统设置
                   </Dropdown.Item>
@@ -192,11 +300,11 @@ export const AppShell: React.FC = () => {
                 </Dropdown.Menu>
               }
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', padding: '4px 8px' }}>
-                <Avatar size="small" color="blue">
+              <div className="app-user-chip">
+                <Avatar size="extra-small" color="blue" className="app-user-avatar">
                   {(user?.nickname || 'U').slice(0, 1)}
                 </Avatar>
-                <span style={{ fontSize: 13, fontWeight: 500 }}>{user?.nickname}</span>
+                <span className="app-user-name">{user?.nickname}</span>
               </div>
             </Dropdown>
           </div>
