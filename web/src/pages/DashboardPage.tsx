@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -30,6 +31,7 @@ import { RequirementFormModal } from '../components/RequirementFormModal';
 import { useUIStore } from '../stores/uiStore';
 
 export const DashboardPage: React.FC = () => {
+  const navigate = useNavigate();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.dashboardSummary>> | null>(null);
@@ -259,10 +261,22 @@ export const DashboardPage: React.FC = () => {
                                       </Tag>
                                     )}
                                     {card.ai_locked && (
-                                      <Tag size="small" color="blue" type="solid">
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <Tag
+                                        size="small"
+                                        color="blue"
+                                        type="solid"
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          navigate(`/exec?req_id=${card.id}`);
+                                        }}
+                                      >
+                                        <span
+                                          title="点击直达 WebTerm 终端并锁定该运行会话"
+                                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                                        >
                                           <Spin size="small" style={{ transform: 'scale(0.6)', margin: -4 }} />
-                                          AI 运行中
+                                          AI 运行中 · 看终端
                                         </span>
                                       </Tag>
                                     )}

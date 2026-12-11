@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -68,6 +69,7 @@ function renderCliStateTag(s: TermSession) {
 }
 
 export const WebTermPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [agents, setAgents] = useState<AgentNode[]>([]);
   const [sessions, setSessions] = useState<TermSession[]>([]);
   const [pipeline, setPipeline] = useState<TermSession[]>([]);
@@ -107,6 +109,18 @@ export const WebTermPage: React.FC = () => {
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
+  const qAgent = searchParams.get('agent_id') || '';
+  const qSess = searchParams.get('session') || '';
+  const qReq = Number(searchParams.get('req_id') || 0);
+
+  const selectSession = useCallback(
+    (s: TermSession) => {
+      setActiveSess(s);
+      setSearchParams({ agent_id: s.agent_id, session: s.name }, { replace: true });
+    },
+    [setSearchParams]
+  );
+
   const loadAll = useCallback(async () => {
     try {
       const [ag, ss, pl, pr, ti] = await Promise.all([
@@ -116,17 +130,40 @@ export const WebTermPage: React.FC = () => {
         v1Api.listPresets(),
         v1Api.listTimedInputs(),
       ]);
+      const items = ss.items || [];
       setAgents(ag.items || []);
-      setSessions(ss.items || []);
+      setSessions(items);
       setPipeline(pl.items || []);
       setPresets(pr.items || []);
       setTimedInputs(ti.items || []);
       if (!newAgent && ag.items?.length) setNewAgent(ag.items[0].agent_id);
-      if (!activeSess && ss.items?.length) setActiveSess(ss.items[0]);
+      if (items.length > 0) {
+        let matched: TermSession | undefined;
+        if (qAgent && qSess) {
+          matched = items.find((x) => x.agent_id === qAgent && x.name === qSess);
+        }
+        if (!matched && qSess) {
+          matched = items.find((x) => x.name === qSess);
+        }
+        if (!matched && qReq > 0) {
+          matched =
+            items.find((x) => x.requirement_id === qReq && x.active_run_id) ||
+            items.find((x) => x.requirement_id === qReq);
+        }
+        if (matched) {
+          setActiveSess(matched);
+        } else if (!activeSess) {
+          setActiveSess(items[0]);
+        } else {
+          // Keep current activeSess metadata refreshed (e.g. cli_state / active_run_id / display_name)
+          const updated = items.find((x) => x.agent_id === activeSess.agent_id && x.name === activeSess.name);
+          if (updated) setActiveSess(updated);
+        }
+      }
     } catch {
       // ignore
     }
-  }, [activeSess, newAgent]);
+  }, [activeSess, newAgent, qAgent, qReq, qSess]);
 
   useEffect(() => {
     loadAll();
@@ -281,12 +318,16 @@ export const WebTermPage: React.FC = () => {
                 sessions.map((s) => (
                   <div
                     key={`${s.agent_id}:${s.name}`}
-                    onClick={() => setActiveSess(s)}
+                    onClick={() => selectSession(s)}
                     style={{
                       padding: '8px 10px',
                       borderRadius: 6,
                       cursor: 'pointer',
                       marginBottom: 4,
+                      border:
+                        activeSess?.agent_id === s.agent_id && activeSess?.name === s.name
+                          ? '1px solid var(--semi-color-primary)'
+                          : '1px solid transparent',
                       background:
                         activeSess?.agent_id === s.agent_id && activeSess?.name === s.name
                           ? 'var(--semi-color-primary-light-default)'
@@ -329,7 +370,7 @@ export const WebTermPage: React.FC = () => {
           <TabPane tab={`流水线 (${pipeline.length})`} itemKey="pipeline">
             <div style={{ padding: 8, overflowY: 'auto', maxHeight: 'calc(100vh - 210px)' }}>
               {pipeline.map((s) => (
-                <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => setActiveSess(s)}>
+                <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => selectSession(s)}>
                   <Card bodyStyle={{ padding: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
                       <strong

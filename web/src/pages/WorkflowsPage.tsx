@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -18,7 +19,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield } from '@douyinfe/semi-icons';
+import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield, IconTerminal } from '@douyinfe/semi-icons';
 import { BypassAuthReq, ModelChannel, v1Api, WorkflowItem, WorkflowRevision, WorkflowRunItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
 
@@ -61,6 +62,7 @@ const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 
 };
 
 export const WorkflowsPage: React.FC = () => {
+  const navigate = useNavigate();
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [allowedVars, setAllowedVars] = useState<string[]>([]);
   const [cliPresets, setCliPresets] = useState<Record<string, string>>({});
@@ -319,7 +321,27 @@ export const WorkflowsPage: React.FC = () => {
                   </div>
                 ),
               },
-              { title: '节点 / 会话', render: (_, r) => `${r.agent_id || '待分配'} / ${r.session_name}` },
+              {
+                title: '节点 / 会话',
+                render: (_, r) =>
+                  r.agent_id && r.session_name ? (
+                    <Button
+                      size="small"
+                      theme="borderless"
+                      type="primary"
+                      icon={<IconTerminal />}
+                      onClick={() =>
+                        navigate(
+                          `/exec?agent_id=${encodeURIComponent(r.agent_id)}&session=${encodeURIComponent(r.session_name)}`
+                        )
+                      }
+                    >
+                      {r.agent_id} / {r.session_name}
+                    </Button>
+                  ) : (
+                    <span>{r.agent_id || '待分配'} / {r.session_name}</span>
+                  ),
+              },
               {
                 title: '状态',
                 dataIndex: 'status',

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -15,7 +16,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconBranch, IconPlay, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
+import { IconBranch, IconPlay, IconPlus, IconRefresh, IconTerminal } from '@douyinfe/semi-icons';
 import {
   AgentNode,
   ComplexConfig,
@@ -54,6 +55,7 @@ function formatRunDuration(startedAt?: string, endedAt?: string, nowMs = Date.no
 }
 
 export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () => void }> = ({ reqId, onChanged }) => {
+  const navigate = useNavigate();
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
   const [takeovers, setTakeovers] = useState<TakeoverItem[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
@@ -247,16 +249,33 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
                     {r.agent_id || '待分配'} / <code>{r.session_name}</code> (L{r.lane_no}-S{r.segment_no})
                   </span>
                 </Space>
-                {r.status <= 4 && (
-                  <Space>
-                    <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
-                      完结
+                <Space>
+                  {r.agent_id && r.session_name && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      theme={isRunning ? 'solid' : 'light'}
+                      icon={<IconTerminal />}
+                      onClick={() =>
+                        navigate(
+                          `/exec?agent_id=${encodeURIComponent(r.agent_id)}&session=${encodeURIComponent(r.session_name)}`
+                        )
+                      }
+                    >
+                      查看终端
                     </Button>
-                    <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
-                      重置
-                    </Button>
-                  </Space>
-                )}
+                  )}
+                  {r.status <= 4 && (
+                    <>
+                      <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
+                        完结
+                      </Button>
+                      <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
+                        重置
+                      </Button>
+                    </>
+                  )}
+                </Space>
               </div>
               <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                 <span>启动：{startStr}</span>
