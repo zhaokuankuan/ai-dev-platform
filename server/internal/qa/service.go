@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-dev-platform/server/internal/asyncjob"
 	"ai-dev-platform/server/internal/config"
 	"ai-dev-platform/server/internal/llm"
 	"ai-dev-platform/server/internal/model"
@@ -28,6 +29,7 @@ type Service struct {
 	termHub *term.Hub
 	llmSvc  *llm.Service
 	wfSvc   *workflow.Service
+	jobs    *asyncjob.Manager
 }
 
 func NewService(db *gorm.DB, cfg *config.Config, termHub *term.Hub, llmSvc *llm.Service, wfSvc *workflow.Service) *Service {
@@ -38,6 +40,10 @@ func NewService(db *gorm.DB, cfg *config.Config, termHub *term.Hub, llmSvc *llm.
 		llmSvc:  llmSvc,
 		wfSvc:   wfSvc,
 	}
+}
+
+func (s *Service) SetJobManager(m *asyncjob.Manager) {
+	s.jobs = m
 }
 
 func (s *Service) ScreenshotDir() string {
@@ -178,7 +184,7 @@ func (s *Service) RunTests(tenantID, userID uint64, userName string, req RunTest
 		for _, ss := range smokeSuites {
 			sIDs = append(sIDs, ss.ID)
 		}
-		q := s.db.Where("tenant_id = ? AND project_id = ? AND enabled = ?", tenantID, proj.ID, true)
+		q := s.db.Where("tenant_id = ? AND project_id = ? AND enabled = ? AND (review_status = '' OR review_status = 'approved')", tenantID, proj.ID, true)
 		if len(sIDs) > 0 {
 			q = q.Where("suite_id IN ? OR priority = ?", sIDs, "P0")
 		} else {
@@ -548,27 +554,197 @@ func (s *Service) updateCaseLastStatus(caseID uint64, status string) {
 }
 
 // RunAutoSmokeGate runs automatically after test environment health check passes (if enabled on the project).
+// It also triggers automatic Git-Diff-aware test case generation & verification for the requirement when enabled.
 func (s *Service) RunAutoSmokeGate(tenantID, projectID, reqID uint64) {
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return
 	}
-	if !proj.AutoSmokeTest {
+	if proj.AutoSmokeTest {
+		_, _, _ = s.RunTests(tenantID, 0, "冒烟质量门禁", RunTestsRequest{
+			ProjectID:     projectID,
+			SmokeOnly:     true,
+			RequirementID: reqID,
+			TriggerSource: "auto_gate",
+		})
+	}
+	if proj.AutoGenTestCases && reqID > 0 {
+		s.AutoGenerateAndVerifyForReq(tenantID, 0, "AI自动质检", projectID, reqID)
+	}
+}
+
+// AutoGenerateAndVerifyForReq idempotently generates pending-review cases for a requirement (using real Git Diff + PRD + Fixtures)
+// and immediately runs a targeted verification run against the live test environment.
+func (s *Service) AutoGenerateAndVerifyForReq(tenantID, userID uint64, userName string, projectID, reqID uint64) {
+	if reqID == 0 || projectID == 0 {
 		return
 	}
-	_, _, _ = s.RunTests(tenantID, 0, "冒烟质量门禁", RunTestsRequest{
-		ProjectID:     projectID,
-		SmokeOnly:     true,
-		RequirementID: reqID,
-		TriggerSource: "auto_gate",
-	})
+	var existing []model.TestCase
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND source_req_id = ? AND enabled = ?", tenantID, projectID, reqID, true).
+		Order("sort ASC, id ASC").Find(&existing).Error
+
+	runLogic := func(report func(string)) (any, error) {
+		if len(existing) > 0 {
+			// Idempotent rework path: reuse existing requirement cases instead of duplicating
+			ids := make([]uint64, 0, len(existing))
+			for _, tc := range existing {
+				ids = append(ids, tc.ID)
+			}
+			if report != nil {
+				report(fmt.Sprintf("检测到需求 #%d 已有 %d 条关联用例，正在自动重跑专项回归验证...", reqID, len(ids)))
+			}
+			run, items, err := s.RunTests(tenantID, userID, userName, RunTestsRequest{
+				ProjectID:     projectID,
+				CaseIDs:       ids,
+				RequirementID: reqID,
+				TriggerSource: "auto_req_verify",
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"reused": true, "case_count": len(ids), "run": run, "items": items}, nil
+		}
+
+		if report != nil {
+			report(fmt.Sprintf("正在采集需求 #%d 真实代码变更 (Git Diff) 与全景 PRD，由 AI 生成待审专项用例...", reqID))
+		}
+		created, err := s.aiGenerateCasesInternal(tenantID, userID, userName, projectID, 0, reqID, "请重点针对本次新需求的真实新增接口与前端页面生成 2~4 条高准确度、可直接执行的 API / Playwright E2E 验证用例。", "pending")
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]uint64, 0, len(created))
+		for _, tc := range created {
+			ids = append(ids, tc.ID)
+		}
+		if report != nil {
+			report(fmt.Sprintf("已为需求 #%d 生成 %d 条待审用例，正在自动执行专项验证与真机截图...", reqID, len(ids)))
+		}
+		run, items, runErr := s.RunTests(tenantID, userID, userName, RunTestsRequest{
+			ProjectID:     projectID,
+			CaseIDs:       ids,
+			RequirementID: reqID,
+			TriggerSource: "auto_req_gen",
+		})
+		if runErr != nil {
+			// Cases were still created even if test env wasn't reachable
+			return map[string]any{"created": created, "count": len(created), "verify_error": runErr.Error()}, nil
+		}
+		return map[string]any{"created": created, "count": len(created), "run": run, "items": items}, nil
+	}
+
+	if s.jobs != nil {
+		title := fmt.Sprintf("需求 #%d 自动生成用例与专项验证", reqID)
+		if len(existing) > 0 {
+			title = fmt.Sprintf("需求 #%d 专项回归自动复测", reqID)
+		}
+		_, _ = s.jobs.Start(asyncjob.StartSpec{
+			TenantID:      tenantID,
+			ProjectID:     projectID,
+			Kind:          asyncjob.KindQAAIGen,
+			Title:         title,
+			InitialMsg:    fmt.Sprintf("已自动触发需求 #%d 的新用例生成与验证任务...", reqID),
+			TargetPath:    "/qa",
+			CreatedBy:     userID,
+			CreatedByName: userName,
+		}, runLogic)
+		return
+	}
+	go func() {
+		_, _ = runLogic(nil)
+	}()
+}
+
+// PromoteCases approves pending AI-generated test cases into the official regression suite.
+func (s *Service) PromoteCases(tenantID, projectID uint64, caseIDs []uint64, reqID uint64, addToSmoke bool) (int64, error) {
+	q := s.db.Model(&model.TestCase{}).Where("tenant_id = ? AND project_id = ?", tenantID, projectID)
+	if len(caseIDs) > 0 {
+		q = q.Where("id IN ?", caseIDs)
+	} else if reqID > 0 {
+		q = q.Where("source_req_id = ? AND review_status = ?", reqID, "pending")
+	} else {
+		return 0, errors.New("请指定要晋升的用例或需求")
+	}
+	updates := map[string]any{"review_status": "approved"}
+	if addToSmoke {
+		updates["priority"] = "P0"
+		var smoke model.TestSuite
+		if s.db.Where("tenant_id = ? AND project_id = ? AND is_smoke = ?", tenantID, projectID, true).Order("id ASC").First(&smoke).Error == nil {
+			updates["suite_id"] = smoke.ID
+		}
+	}
+	res := q.Updates(updates)
+	return res.RowsAffected, res.Error
+}
+
+func (s *Service) collectCodeDiffContext(tenantID, projectID uint64) string {
+	if s.wfSvc == nil {
+		return ""
+	}
+	diffMap, err := s.wfSvc.GetProjectGitDiff(tenantID, projectID, 16*1024)
+	if err != nil || diffMap == nil {
+		return ""
+	}
+	var sb strings.Builder
+	if br, ok := diffMap["branch"].(string); ok && strings.TrimSpace(br) != "" {
+		sb.WriteString("当前 Git 分支：" + br + "\n")
+	}
+	if files, ok := diffMap["files"].([]any); ok && len(files) > 0 {
+		sb.WriteString("近期变更文件：\n")
+		for i, f := range files {
+			if i >= 25 {
+				break
+			}
+			if fm, ok := f.(map[string]any); ok {
+				sb.WriteString(fmt.Sprintf("- [%v] %v\n", fm["status"], fm["path"]))
+			}
+		}
+	}
+	if commits, ok := diffMap["recent_commits"].([]any); ok && len(commits) > 0 {
+		sb.WriteString("最近提交记录：\n")
+		for i, cm := range commits {
+			if i >= 5 {
+				break
+			}
+			sb.WriteString(fmt.Sprintf("- %v\n", cm))
+		}
+	}
+	if diff, ok := diffMap["diff"].(string); ok && strings.TrimSpace(diff) != "" {
+		sb.WriteString("真实代码 Diff 片段（请严格以其中的路由路径、JSON 字段名与页面文案为准）：\n```diff\n")
+		sb.WriteString(truncateStr(diff, 7000))
+		sb.WriteString("\n```\n")
+	}
+	return sb.String()
+}
+
+func (s *Service) collectPinnedPRDContext(tenantID, projectID uint64) string {
+	var docs []model.ProjectDoc
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND pinned_to_ai = ?", tenantID, projectID, true).
+		Order("sort ASC, id ASC").Find(&docs).Error
+	if len(docs) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, d := range docs {
+		if sb.Len() > 2600 {
+			break
+		}
+		sb.WriteString(fmt.Sprintf("### %s\n%s\n\n", d.Title, truncateStr(d.ContentMD, 900)))
+	}
+	return sb.String()
 }
 
 // ==================== AI One-Click Test Case Generator ====================
 
 func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, projectID, suiteID, reqID uint64, extraPrompt string) ([]model.TestCase, error) {
+	return s.aiGenerateCasesInternal(tenantID, userID, userName, projectID, suiteID, reqID, extraPrompt, "approved")
+}
+
+func (s *Service) aiGenerateCasesInternal(tenantID, userID uint64, userName string, projectID, suiteID, reqID uint64, extraPrompt, reviewStatus string) ([]model.TestCase, error) {
 	if s.llmSvc == nil {
 		return nil, errors.New("LLM 服务未初始化")
+	}
+	if reviewStatus == "" {
+		reviewStatus = "approved"
 	}
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
@@ -622,6 +798,9 @@ func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, proj
 
 	var userPrompt strings.Builder
 	userPrompt.WriteString(fmt.Sprintf("项目名称：%s\n技术栈：%s\n测试访问地址：%s\n开发规范：\n%s\n\n", proj.Name, proj.TechStack, proj.TestEnvURL, proj.CodingRules))
+	if prdCtx := s.collectPinnedPRDContext(tenantID, proj.ID); prdCtx != "" {
+		userPrompt.WriteString("项目全景 PRD 摘要（接口与业务规则参考）：\n" + prdCtx + "\n")
+	}
 	if len(fixLines) > 0 {
 		userPrompt.WriteString("项目测试资料/账号夹具（用例中可用 {{变量名}} 引用）：\n" + strings.Join(fixLines, "\n") + "\n\n")
 	}
@@ -630,11 +809,24 @@ func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, proj
 	}
 	if reqObj != nil {
 		userPrompt.WriteString(fmt.Sprintf("目标需求 #%d：%s\n需求正文：\n%s\n\n", reqObj.ID, reqObj.Title, reqObj.BodyMD))
+		var sups []model.RequirementSupplement
+		_ = s.db.Where("requirement_id = ?", reqObj.ID).Order("id ASC").Find(&sups).Error
+		if len(sups) > 0 {
+			userPrompt.WriteString("需求补充说明：\n")
+			for _, sp := range sups {
+				userPrompt.WriteString("- " + truncateStr(sp.ContentMD, 500) + "\n")
+			}
+			userPrompt.WriteString("\n")
+		}
+	}
+	if diffCtx := s.collectCodeDiffContext(tenantID, proj.ID); diffCtx != "" {
+		userPrompt.WriteString(diffCtx + "\n")
 	}
 	if strings.TrimSpace(extraPrompt) != "" {
 		userPrompt.WriteString("额外要求：\n" + strings.TrimSpace(extraPrompt) + "\n\n")
 	}
-	userPrompt.WriteString(`请输出严格 JSON 数组（不要任何解释文字），包含 4~6 条高质量可执行测试用例，覆盖 api / unit / e2e / manual 类型。
+	userPrompt.WriteString(`请输出严格 JSON 数组（不要任何解释文字），包含 3~5 条高质量可执行测试用例，优先覆盖 api 与 e2e（若有明确单测命令也可加 unit）。
+注意：必须严格依据上面的真实代码 Diff / 全景 PRD / 夹具中的接口路径、JSON 字段与页面文案，严禁臆造不存在的接口路径！
 每条元素格式如下：
 {
   "name": "用例名称",
@@ -705,6 +897,7 @@ func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, proj
 			Description:   strings.TrimSpace(d.Description),
 			ConfigJSON:    cfgStr,
 			SourceReqID:   reqID,
+			ReviewStatus:  reviewStatus,
 			Enabled:       true,
 			Sort:          (i + 1) * 10,
 			LastStatus:    "untested",
@@ -715,6 +908,109 @@ func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, proj
 		}
 	}
 	return created, nil
+}
+
+// CalibrateCaseWithAI repairs a failed test case's config_json based on the actual observed HTTP/E2E response and re-runs it.
+func (s *Service) CalibrateCaseWithAI(tenantID, userID uint64, userName string, runItemID uint64) (map[string]any, error) {
+	if s.llmSvc == nil {
+		return nil, errors.New("LLM 服务未初始化")
+	}
+	var item model.TestRunItem
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, runItemID).First(&item).Error; err != nil {
+		return nil, errors.New("执行明细不存在")
+	}
+	if item.CaseID == 0 {
+		return nil, errors.New("该记录未关联可校准的测试用例")
+	}
+	var tc model.TestCase
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, item.CaseID).First(&tc).Error; err != nil {
+		return nil, errors.New("测试用例不存在")
+	}
+	ch, err := s.llmSvc.ResolveChannel(tenantID, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	diffCtx := s.collectCodeDiffContext(tenantID, tc.ProjectID)
+	prompt := fmt.Sprintf(`以下自动化测试用例在执行时失败，请结合真实返回的响应/报错日志以及代码变更，判断是否为用例路径/断言字段/步骤写偏，并输出校准后的用例配置 JSON（保持有效业务断言，不要取消所有校验）。
+
+【原用例信息】
+名称：%s
+类型：%s
+说明：%s
+原 config_json：
+%s
+
+【真实执行结果】
+请求/命令：%s
+状态码：%d
+错误信息：%s
+断言明细：%s
+真实响应片段：
+%s
+输出日志：
+%s
+
+%s
+
+请严格只输出一个合法 JSON 对象（不要额外解释）：
+{
+  "description": "更新后的简要测试目标说明",
+  "config": { ...校准后的完整 config 对象... }
+}`, tc.Name, tc.CaseType, tc.Description, tc.ConfigJSON, item.RequestInfo, item.StatusCode, item.ErrorMsg, item.AssertionsJSON, truncateStr(item.ResponseSnippet, 1500), truncateStr(item.OutputLog, 1500), diffCtx)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
+		{Role: "system", Content: "你是资深自动化测试工程师，擅长根据真实接口响应和日志修复测试脚本配置。严格只输出合法 JSON 对象。"},
+		{Role: "user", Content: prompt},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.llmSvc.RecordUsage(ctx, tenantID, tc.ProjectID, tc.SourceReqID, userID, "qa_calibrate", res.ModelName, res.Usage)
+
+	rawObj := extractJSONObject(res.Content)
+	var parsed struct {
+		Description string          `json:"description"`
+		Config      json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(rawObj), &parsed); err != nil || len(parsed.Config) == 0 {
+		return nil, fmt.Errorf("AI 校准配置解析失败，请重试（片段：%s）", truncateStr(res.Content, 160))
+	}
+	if strings.TrimSpace(parsed.Description) != "" {
+		tc.Description = strings.TrimSpace(parsed.Description)
+	}
+	tc.ConfigJSON = strings.TrimSpace(string(parsed.Config))
+	if err := s.db.Save(&tc).Error; err != nil {
+		return nil, err
+	}
+
+	// Re-run calibrated case immediately to verify the fix
+	run, items, runErr := s.RunTests(tenantID, userID, "AI校准复测("+userName+")", RunTestsRequest{
+		ProjectID:     tc.ProjectID,
+		CaseIDs:       []uint64{tc.ID},
+		RequirementID: tc.SourceReqID,
+		TriggerSource: "ai_calibrate",
+	})
+	out := map[string]any{"test_case": tc}
+	if runErr != nil {
+		out["rerun_error"] = runErr.Error()
+	} else {
+		out["run"] = run
+		out["items"] = items
+	}
+	return out, nil
+}
+
+func extractJSONObject(raw string) string {
+	s := strings.TrimSpace(raw)
+	start := strings.Index(s, "{")
+	end := strings.LastIndex(s, "}")
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
 }
 
 // ==================== Failed TestRun -> Auto-Fix by AI ====================

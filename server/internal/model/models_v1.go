@@ -692,6 +692,7 @@ type TestCase struct {
 	Description   string     `gorm:"type:text" json:"description"`
 	ConfigJSON    string     `gorm:"type:text" json:"config_json"`
 	SourceReqID   uint64     `gorm:"index;not null;default:0" json:"source_req_id"`
+	ReviewStatus  string     `gorm:"size:24;not null;default:'approved'" json:"review_status"` // approved | pending
 	Enabled       bool       `gorm:"not null;default:true" json:"enabled"`
 	Sort          int        `gorm:"not null;default:10" json:"sort"`
 	LastStatus    string     `gorm:"size:24;default:'untested'" json:"last_status"` // untested | passed | failed | skipped

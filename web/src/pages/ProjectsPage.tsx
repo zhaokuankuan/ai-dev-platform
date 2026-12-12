@@ -90,6 +90,7 @@ export const ProjectsPage: React.FC = () => {
   const [autoStartDev, setAutoStartDev] = useState(false);
   const [autoDeployTest, setAutoDeployTest] = useState(false);
   const [autoSmokeTest, setAutoSmokeTest] = useState(false);
+  const [autoGenTestCases, setAutoGenTestCases] = useState(false);
   const [testStartCmd, setTestStartCmd] = useState('');
   const [testStopCmd, setTestStopCmd] = useState('');
   const [testEnvUrl, setTestEnvUrl] = useState('');
@@ -171,6 +172,7 @@ export const ProjectsPage: React.FC = () => {
     setAutoStartDev(false);
     setAutoDeployTest(false);
     setAutoSmokeTest(false);
+    setAutoGenTestCases(false);
     setTestStartCmd('');
     setTestStopCmd('');
     setTestEnvUrl('');
@@ -198,6 +200,7 @@ export const ProjectsPage: React.FC = () => {
     setAutoStartDev(!!p.auto_start_dev);
     setAutoDeployTest(!!p.auto_deploy_test);
     setAutoSmokeTest(!!p.auto_smoke_test);
+    setAutoGenTestCases(!!p.auto_gen_test_cases);
     setTestStartCmd(p.test_start_cmd || '');
     setTestStopCmd(p.test_stop_cmd || '');
     setTestEnvUrl(p.test_env_url || '');
@@ -229,6 +232,7 @@ export const ProjectsPage: React.FC = () => {
       auto_start_dev: autoStartDev,
       auto_deploy_test: autoDeployTest,
       auto_smoke_test: autoSmokeTest,
+      auto_gen_test_cases: autoGenTestCases,
       test_start_cmd: testStartCmd.trim(),
       test_stop_cmd: testStopCmd.trim(),
       test_env_url: testEnvUrl.trim(),
@@ -301,6 +305,7 @@ export const ProjectsPage: React.FC = () => {
     const opsTags: { label: string; color: 'teal' | 'lime' | 'indigo' | 'blue' | 'grey' }[] = [];
     if (r.auto_deploy_test) opsTags.push({ label: '自动启测试', color: 'teal' });
     if (r.auto_smoke_test) opsTags.push({ label: '冒烟门禁', color: 'lime' });
+    if (r.auto_gen_test_cases) opsTags.push({ label: '自动长用例', color: 'indigo' });
     if (r.git_branch_isolate) opsTags.push({ label: '分支隔离', color: 'blue' });
     opsTags.push(
       r.concurrency_mode === 'worktree'
@@ -820,6 +825,10 @@ export const ProjectsPage: React.FC = () => {
             <Space>
               <Switch checked={autoSmokeTest} onChange={setAutoSmokeTest} />
               <span>测试环境就绪自动执行冒烟回归</span>
+            </Space>
+            <Space>
+              <Switch checked={autoGenTestCases} onChange={setAutoGenTestCases} />
+              <span>新需求进待测试自动长用例并专项验证</span>
             </Space>
             <Space>
               <Switch checked={gitBranchIsolate} onChange={setGitBranchIsolate} />

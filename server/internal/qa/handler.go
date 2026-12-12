@@ -43,6 +43,7 @@ func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/qa/cases", h.createCase)
 	api.PUT("/projects/:id/qa/cases/:caseId", h.updateCase)
 	api.DELETE("/projects/:id/qa/cases/:caseId", h.deleteCase)
+	api.POST("/projects/:id/qa/cases/promote", h.promoteCases)
 
 	// Fixtures (Test Data / Accounts / Docs)
 	api.GET("/projects/:id/qa/fixtures", h.listFixtures)
@@ -56,6 +57,7 @@ func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
 	api.GET("/projects/:id/qa/runs", h.listRuns)
 	api.GET("/qa/runs/:runId", h.getRunDetail)
 	api.POST("/qa/runs/:runId/fix-with-ai", h.fixWithAI)
+	api.POST("/qa/run-items/:itemId/calibrate-with-ai", h.calibrateWithAI)
 }
 
 func (h *Handler) serveScreenshot(c *gin.Context) {
@@ -167,6 +169,13 @@ func (h *Handler) listCases(c *gin.Context) {
 	if ct := strings.TrimSpace(c.Query("case_type")); ct != "" {
 		q = q.Where("case_type = ?", ct)
 	}
+	if rs := strings.TrimSpace(c.Query("review_status")); rs != "" {
+		if rs == "approved" {
+			q = q.Where("review_status = '' OR review_status = 'approved'")
+		} else {
+			q = q.Where("review_status = ?", rs)
+		}
+	}
 	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
 		like := "%" + kw + "%"
 		q = q.Where("name LIKE ? OR description LIKE ?", like, like)
@@ -244,9 +253,10 @@ func (h *Handler) updateCase(c *gin.Context) {
 		CaseType    *string `json:"case_type"`
 		Priority    *string `json:"priority"`
 		Description *string `json:"description"`
-		ConfigJSON  *string `json:"config_json"`
-		Enabled     *bool   `json:"enabled"`
-		Sort        *int    `json:"sort"`
+		ConfigJSON   *string `json:"config_json"`
+		ReviewStatus *string `json:"review_status"`
+		Enabled      *bool   `json:"enabled"`
+		Sort         *int    `json:"sort"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	if body.SuiteID != nil {
@@ -267,6 +277,9 @@ func (h *Handler) updateCase(c *gin.Context) {
 	if body.ConfigJSON != nil {
 		tc.ConfigJSON = strings.TrimSpace(*body.ConfigJSON)
 	}
+	if body.ReviewStatus != nil && (*body.ReviewStatus == "approved" || *body.ReviewStatus == "pending") {
+		tc.ReviewStatus = *body.ReviewStatus
+	}
 	if body.Enabled != nil {
 		tc.Enabled = *body.Enabled
 	}
@@ -282,6 +295,27 @@ func (h *Handler) deleteCase(c *gin.Context) {
 	cid, _ := strconv.ParseUint(c.Param("caseId"), 10, 64)
 	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, cid).Delete(&model.TestCase{}).Error
 	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) promoteCases(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var body struct {
+		CaseIDs       []uint64 `json:"case_ids"`
+		RequirementID uint64   `json:"requirement_id"`
+		AddToSmoke    bool     `json:"add_to_smoke"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		httpx.BadRequest(c, "参数无效")
+		return
+	}
+	cnt, err := h.svc.PromoteCases(p.User.TenantID, pid, body.CaseIDs, body.RequirementID, body.AddToSmoke)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "质量测试", "晋升正式测试用例", fmt.Sprintf("项目 #%d 晋升 %d 条 AI 待审用例为正式回归用例（加入冒烟=%v）", pid, cnt, body.AddToSmoke), "")
+	httpx.OK(c, gin.H{"promoted": cnt})
 }
 
 // ==================== Fixtures ====================
@@ -534,4 +568,45 @@ func (h *Handler) fixWithAI(c *gin.Context) {
 	}
 	h.audit.Record(c, "质量测试", "失败用例回传 AI 修复", fmt.Sprintf("Run #%d 失败用例回传 AI 自动修复", runID), "")
 	httpx.OK(c, res)
+}
+
+func (h *Handler) calibrateWithAI(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	itemID, _ := strconv.ParseUint(c.Param("itemId"), 10, 64)
+	var item model.TestRunItem
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, itemID).First(&item).Error; err != nil {
+		httpx.NotFound(c, "测试执行明细不存在")
+		return
+	}
+	var run model.TestRun
+	_ = h.db.First(&run, item.RunID).Error
+	if c.Query("sync") == "1" || h.jobs == nil {
+		res, err := h.svc.CalibrateCaseWithAI(p.User.TenantID, p.User.ID, p.User.Nickname, itemID)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		httpx.OK(c, res)
+		return
+	}
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     run.ProjectID,
+		Kind:          asyncjob.KindQACalibrate,
+		Title:         fmt.Sprintf("AI 校准用例「%s」并复测", item.CaseName),
+		InitialMsg:    "正在分析真实接口响应、报错日志与代码变更，校准测试断言配置...",
+		TargetPath:    "/qa",
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("大模型正在修复测试用例配置并自动触发单条复测验证...")
+		return h.svc.CalibrateCaseWithAI(tenantID, userID, userName, itemID)
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建后台校准任务失败")
+		return
+	}
+	h.audit.Record(c, "质量测试", "AI 校准测试用例", fmt.Sprintf("启动后台校准任务 #%d（RunItem #%d %s）", job.ID, itemID, item.CaseName), "")
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }

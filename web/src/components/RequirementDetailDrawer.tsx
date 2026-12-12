@@ -25,7 +25,7 @@ import {
 import { IconAlertTriangle, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
-import { api, RequirementDetailResp, RequirementItem } from '../api/client';
+import { api, notifyJobStarted, RequirementDetailResp, RequirementItem } from '../api/client';
 import {
   ACTION_LABELS,
   EXEC_MODE_META,
@@ -54,6 +54,9 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [confirmAutoPush, setConfirmAutoPush] = useState(false);
   const [confirmMergeDef, setConfirmMergeDef] = useState(false);
   const [confirmSyncPRD, setConfirmSyncPRD] = useState(false);
+  const [confirmPromoteQA, setConfirmPromoteQA] = useState(true);
+  const [confirmAddToSmoke, setConfirmAddToSmoke] = useState(false);
+  const [confirmGenQA, setConfirmGenQA] = useState(false);
 
   // Action modal state
   const [actionModal, setActionModal] = useState<{
@@ -162,7 +165,13 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             auto_push: confirmAutoPush,
             merge_to_default: confirmMergeDef,
             sync_prd: confirmSyncPRD,
+            promote_qa_cases: (detail.pending_qa_case_count || 0) > 0 && confirmPromoteQA,
+            add_to_smoke: confirmAddToSmoke,
+            gen_qa_cases: (detail.total_qa_case_count || 0) === 0 && confirmGenQA,
           });
+          if (confirmSyncPRD || ((detail.total_qa_case_count || 0) === 0 && confirmGenQA)) {
+            notifyJobStarted();
+          }
           break;
         case 'test_back':
           await api.testBack(id, actionNote.trim());
@@ -346,6 +355,9 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                         setConfirmAutoPush(false);
                         setConfirmMergeDef(false);
                         setConfirmSyncPRD(false);
+                        setConfirmPromoteQA((detail?.pending_qa_case_count || 0) > 0);
+                        setConfirmAddToSmoke(false);
+                        setConfirmGenQA(false);
                         setActionModal({ type: 'test_confirm', title: '测试确认通过', requireNote: false });
                       }}
                     >
@@ -929,10 +941,28 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             onChange={setActionNote}
           />
           {actionModal?.type === 'test_confirm' && (
-            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)' }}>
+            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Checkbox checked={confirmSyncPRD} onChange={(e) => setConfirmSyncPRD(!!e.target.checked)}>
-                同步本次交付变更到项目全景 PRD（AI 自动将已落地功能反哺为活文档）
+                后台同步本次交付变更到项目全景 PRD（AI 自动反哺活文档）
               </Checkbox>
+              {(detail?.pending_qa_case_count || 0) > 0 ? (
+                <>
+                  <Checkbox checked={confirmPromoteQA} onChange={(e) => setConfirmPromoteQA(!!e.target.checked)}>
+                    将本需求已生成的 {detail?.pending_qa_case_count} 条 AI 待审用例晋升为正式回归用例
+                  </Checkbox>
+                  {confirmPromoteQA && (
+                    <div style={{ paddingLeft: 22 }}>
+                      <Checkbox checked={confirmAddToSmoke} onChange={(e) => setConfirmAddToSmoke(!!e.target.checked)}>
+                        同时加入项目 P0 冒烟门禁套件
+                      </Checkbox>
+                    </div>
+                  )}
+                </>
+              ) : (detail?.total_qa_case_count || 0) === 0 ? (
+                <Checkbox checked={confirmGenQA} onChange={(e) => setConfirmGenQA(!!e.target.checked)}>
+                  后台为本需求沉淀自动化回归测试用例（结合本次代码变更）
+                </Checkbox>
+              ) : null}
             </div>
           )}
           {actionModal?.type === 'test_confirm' && detail?.project.local_workdir && (

@@ -190,6 +190,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		AutoStartDev       bool   `json:"auto_start_dev"`
 		AutoDeployTest     bool   `json:"auto_deploy_test"`
 		AutoSmokeTest      bool   `json:"auto_smoke_test"`
+		AutoGenTestCases   bool   `json:"auto_gen_test_cases"`
 		TestStartCmd       string `json:"test_start_cmd"`
 		TestStopCmd        string `json:"test_stop_cmd"`
 		TestEnvURL         string `json:"test_env_url"`
@@ -241,6 +242,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		AutoStartDev:       req.AutoStartDev,
 		AutoDeployTest:     req.AutoDeployTest,
 		AutoSmokeTest:      req.AutoSmokeTest,
+		AutoGenTestCases:   req.AutoGenTestCases,
 		TestStartCmd:       strings.TrimSpace(req.TestStartCmd),
 		TestStopCmd:        strings.TrimSpace(req.TestStopCmd),
 		TestEnvURL:         strings.TrimSpace(req.TestEnvURL),
@@ -335,6 +337,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		AutoStartDev       *bool   `json:"auto_start_dev"`
 		AutoDeployTest     *bool   `json:"auto_deploy_test"`
 		AutoSmokeTest      *bool   `json:"auto_smoke_test"`
+		AutoGenTestCases   *bool   `json:"auto_gen_test_cases"`
 		TestStartCmd       *string `json:"test_start_cmd"`
 		TestStopCmd        *string `json:"test_stop_cmd"`
 		TestEnvURL         *string `json:"test_env_url"`
@@ -386,6 +389,9 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.AutoSmokeTest != nil {
 		proj.AutoSmokeTest = *req.AutoSmokeTest
+	}
+	if req.AutoGenTestCases != nil {
+		proj.AutoGenTestCases = *req.AutoGenTestCases
 	}
 	if req.TestStartCmd != nil {
 		proj.TestStartCmd = strings.TrimSpace(*req.TestStartCmd)

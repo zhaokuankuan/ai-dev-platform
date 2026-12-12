@@ -100,6 +100,7 @@ export const QACenterPage: React.FC = () => {
   const [selectedSuiteId, setSelectedSuiteId] = useState<number>(0);
   const [cases, setCases] = useState<QATestCase[]>([]);
   const [typeFilter, setTypeFilter] = useState<string>('');
+  const [reviewFilter, setReviewFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
   const [fixtures, setFixtures] = useState<QATestFixture[]>([]);
   const [runs, setRuns] = useState<QATestRun[]>([]);
@@ -170,6 +171,7 @@ export const QACenterPage: React.FC = () => {
         api.qaListCases(projectId, {
           suite_id: selectedSuiteId || undefined,
           case_type: typeFilter || undefined,
+          review_status: reviewFilter || undefined,
           keyword: keyword.trim() || undefined,
         }),
         api.qaListFixtures(projectId),
@@ -184,12 +186,12 @@ export const QACenterPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [projectId, selectedSuiteId, typeFilter, keyword]);
+  }, [projectId, selectedSuiteId, typeFilter, reviewFilter, keyword]);
 
   const loadQAJobs = useCallback(async () => {
     if (!projectId) return;
     try {
-      const res = await api.listJobs({ project_id: projectId, kind: 'qa_run,qa_ai_gen', status: 'running', limit: 6 }, true);
+      const res = await api.listJobs({ project_id: projectId, kind: 'qa_run,qa_ai_gen,qa_calibrate', status: 'running', limit: 6 }, true);
       setQaJobs(res.items || []);
     } catch {
       // ignore
@@ -211,7 +213,7 @@ export const QACenterPage: React.FC = () => {
     const onFinished = (e: Event) => {
       const job = (e as CustomEvent<AsyncJob>).detail;
       if (!job || job.project_id !== projectId) return;
-      if (job.kind === 'qa_run' || job.kind === 'qa_ai_gen') {
+      if (job.kind === 'qa_run' || job.kind === 'qa_ai_gen' || job.kind === 'qa_calibrate') {
         loadQAJobs();
         loadAll();
       }
@@ -244,6 +246,27 @@ export const QACenterPage: React.FC = () => {
     await api.updateProject(currentProject.id, { auto_smoke_test: checked });
     setProjects((prev) => prev.map((p) => (p.id === currentProject.id ? { ...p, auto_smoke_test: checked } : p)));
     Toast.success(checked ? '已开启：测试环境就绪后自动执行冒烟回归' : '已关闭自动冒烟质量门禁');
+  };
+
+  const toggleAutoGenCases = async (checked: boolean) => {
+    if (!currentProject) return;
+    await api.updateProject(currentProject.id, { auto_gen_test_cases: checked });
+    setProjects((prev) => prev.map((p) => (p.id === currentProject.id ? { ...p, auto_gen_test_cases: checked } : p)));
+    Toast.success(checked ? '已开启：新需求进「待测试」自动结合 Git Diff 生成待审用例并专项验证' : '已关闭新需求自动生成用例');
+  };
+
+  const handlePromoteCase = async (caseIds: number[], addToSmoke = false) => {
+    if (!projectId || caseIds.length === 0) return;
+    const res = await api.qaPromoteCases(projectId, { case_ids: caseIds, add_to_smoke: addToSmoke });
+    Toast.success(`已晋升 ${res.promoted} 条用例为正式回归用例${addToSmoke ? '并加入 P0 冒烟套件' : ''}`);
+    loadAll();
+  };
+
+  const handleCalibrateItem = async (itemId: number) => {
+    const res = await api.qaCalibrateRunItem(itemId);
+    notifyJobStarted(res.job);
+    loadQAJobs();
+    Toast.success('已启动后台 AI 按真实响应校准用例并自动复测');
   };
 
   // Suite CRUD
@@ -434,11 +457,19 @@ export const QACenterPage: React.FC = () => {
             optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
           {currentProject && (
-            <Space spacing={6}>
-              <Switch size="small" checked={!!currentProject.auto_smoke_test} onChange={toggleAutoSmoke} />
-              <Typography.Text size="small" type="secondary">
-                测试环境就绪自动跑冒烟门禁
-              </Typography.Text>
+            <Space spacing={14} wrap>
+              <Space spacing={6}>
+                <Switch size="small" checked={!!currentProject.auto_smoke_test} onChange={toggleAutoSmoke} />
+                <Typography.Text size="small" type="secondary">
+                  就绪自动跑冒烟门禁
+                </Typography.Text>
+              </Space>
+              <Space spacing={6}>
+                <Switch size="small" checked={!!currentProject.auto_gen_test_cases} onChange={toggleAutoGenCases} />
+                <Typography.Text size="small" type="secondary">
+                  新需求进待测试自动长用例
+                </Typography.Text>
+              </Space>
             </Space>
           )}
         </Space>
@@ -647,6 +678,17 @@ export const QACenterPage: React.FC = () => {
                       { value: 'manual', label: '人工验收清单' },
                     ]}
                   />
+                  <Select
+                    style={{ width: 140 }}
+                    placeholder="按审核态筛选"
+                    showClear
+                    value={reviewFilter || undefined}
+                    onChange={(v) => setReviewFilter(v ? String(v) : '')}
+                    optionList={[
+                      { value: 'pending', label: 'AI 自动待审' },
+                      { value: 'approved', label: '正式回归用例' },
+                    ]}
+                  />
                   <Input
                     style={{ width: 220 }}
                     placeholder="搜索用例名称/描述"
@@ -690,9 +732,21 @@ export const QACenterPage: React.FC = () => {
                     title: '用例名称与说明',
                     render: (_, r) => (
                       <div>
-                        <div style={{ fontWeight: 600 }}>{r.name}</div>
+                        <Space spacing={6} wrap>
+                          <span style={{ fontWeight: 600 }}>{r.name}</span>
+                          {r.review_status === 'pending' && (
+                            <Tag size="small" color="amber" type="solid">
+                              AI 待审
+                            </Tag>
+                          )}
+                          {r.source_req_id > 0 && (
+                            <Tag size="small" color="violet" type="light">
+                              需求 #{r.source_req_id}
+                            </Tag>
+                          )}
+                        </Space>
                         {r.description && (
-                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>{r.description}</div>
+                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>{r.description}</div>
                         )}
                       </div>
                     ),
@@ -711,9 +765,20 @@ export const QACenterPage: React.FC = () => {
                   },
                   {
                     title: '操作',
-                    width: 160,
+                    width: 220,
                     render: (_, r) => (
                       <Space spacing={4}>
+                        {r.review_status === 'pending' && (
+                          <Button
+                            size="small"
+                            type="secondary"
+                            theme="light"
+                            icon={<IconTickCircle />}
+                            onClick={() => handlePromoteCase([r.id], false)}
+                          >
+                            晋升正式
+                          </Button>
+                        )}
                         <Button
                           size="small"
                           theme="light"
@@ -1201,10 +1266,23 @@ export const QACenterPage: React.FC = () => {
                         </Tag>
                         <b>{it.case_name}</b>
                       </Space>
-                      <Typography.Text type="tertiary" size="small">
-                        {it.status_code > 0 ? `HTTP ${it.status_code} · ` : ''}
-                        {it.duration_ms}ms
-                      </Typography.Text>
+                      <Space spacing={6}>
+                        {it.status === 'failed' && it.case_id > 0 && (
+                          <Button
+                            size="small"
+                            theme="light"
+                            type="warning"
+                            icon={<IconBolt />}
+                            onClick={() => handleCalibrateItem(it.id)}
+                          >
+                            AI 校准用例
+                          </Button>
+                        )}
+                        <Typography.Text type="tertiary" size="small">
+                          {it.status_code > 0 ? `HTTP ${it.status_code} · ` : ''}
+                          {it.duration_ms}ms
+                        </Typography.Text>
+                      </Space>
                     </div>
                     {it.request_info && (
                       <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--semi-color-text-2)', marginBottom: 6 }}>

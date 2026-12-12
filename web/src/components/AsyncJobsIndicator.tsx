@@ -11,6 +11,7 @@ const KIND_LABELS: Record<string, string> = {
   prd_sync: 'PRD 反哺同步',
   qa_ai_gen: 'AI 生成用例',
   qa_run: '自动化测试',
+  qa_calibrate: 'AI 校准用例',
 };
 
 export const AsyncJobsIndicator: React.FC = () => {

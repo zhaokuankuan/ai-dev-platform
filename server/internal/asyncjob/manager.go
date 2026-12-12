@@ -21,6 +21,7 @@ const (
 	KindPRDSync        = "prd_sync"
 	KindQAAIGen        = "qa_ai_gen"
 	KindQARun          = "qa_run"
+	KindQACalibrate    = "qa_calibrate"
 )
 
 type StartSpec struct {

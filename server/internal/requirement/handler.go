@@ -34,6 +34,8 @@ type Handler struct {
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
 	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnSyncPRD           func(tenantID, userID uint64, userName string, projectID, reqID uint64)
+	OnPromoteQACases    func(tenantID, projectID, reqID uint64, addToSmoke bool) (int64, error)
+	OnGenQACases        func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -433,18 +435,24 @@ func (h *Handler) Detail(c *gin.Context) {
 		}
 	}
 
+	var totalQACases, pendingQACases int64
+	_ = h.db.Model(&model.TestCase{}).Where("tenant_id = ? AND project_id = ? AND source_req_id = ?", p.User.TenantID, req.ProjectID, req.ID).Count(&totalQACases).Error
+	_ = h.db.Model(&model.TestCase{}).Where("tenant_id = ? AND project_id = ? AND source_req_id = ? AND review_status = ?", p.User.TenantID, req.ProjectID, req.ID, "pending").Count(&pendingQACases).Error
+
 	httpx.OK(c, gin.H{
-		"requirement":      enriched[0],
-		"project":          proj,
-		"modules":          modules,
-		"supplements":      supplements,
-		"history":          logs,
-		"attachments":      attachments,
-		"test_reports":     testReports,
-		"prereqs":          prereqReqs,
-		"downstream_reqs":  downstreamReqs,
-		"can_review":       h.svc.CanReviewRequirement(p, req),
-		"can_test_confirm": req.CreatedBy == p.User.ID || h.authSvc.HasProjectPerm(p, req.ProjectID, auth.PermReqTestConfirm),
+		"requirement":           enriched[0],
+		"project":               proj,
+		"modules":               modules,
+		"supplements":           supplements,
+		"history":               logs,
+		"attachments":           attachments,
+		"test_reports":          testReports,
+		"prereqs":               prereqReqs,
+		"downstream_reqs":       downstreamReqs,
+		"total_qa_case_count":   totalQACases,
+		"pending_qa_case_count": pendingQACases,
+		"can_review":            h.svc.CanReviewRequirement(p, req),
+		"can_test_confirm":      req.CreatedBy == p.User.ID || h.authSvc.HasProjectPerm(p, req.ProjectID, auth.PermReqTestConfirm),
 	})
 }
 
@@ -1059,6 +1067,9 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 		AutoPush       bool   `json:"auto_push"`
 		MergeToDefault bool   `json:"merge_to_default"`
 		SyncPRD        bool   `json:"sync_prd"`
+		PromoteQACases bool   `json:"promote_qa_cases"`
+		AddToSmoke     bool   `json:"add_to_smoke"`
+		GenQACases     bool   `json:"gen_qa_cases"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	now := time.Now()
@@ -1094,7 +1105,21 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 	if body.SyncPRD && h.OnSyncPRD != nil {
 		go h.OnSyncPRD(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
 	}
-	httpx.OK(c, gin.H{"requirement": req, "git_result": gitResult, "git_error": gitErr, "prd_sync_triggered": body.SyncPRD})
+	var promotedCases int64
+	if body.PromoteQACases && h.OnPromoteQACases != nil {
+		promotedCases, _ = h.OnPromoteQACases(p.User.TenantID, req.ProjectID, req.ID, body.AddToSmoke)
+	}
+	if body.GenQACases && h.OnGenQACases != nil {
+		go h.OnGenQACases(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+	}
+	httpx.OK(c, gin.H{
+		"requirement":        req,
+		"git_result":         gitResult,
+		"git_error":          gitErr,
+		"prd_sync_triggered": body.SyncPRD,
+		"promoted_qa_cases":  promotedCases,
+		"gen_qa_triggered":   body.GenQACases,
+	})
 }
 
 func (h *Handler) TestBack(c *gin.Context) {

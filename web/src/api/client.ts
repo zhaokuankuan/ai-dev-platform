@@ -113,6 +113,7 @@ export interface ProjectItem {
   auto_start_dev: boolean;
   auto_deploy_test?: boolean;
   auto_smoke_test?: boolean;
+  auto_gen_test_cases?: boolean;
   test_start_cmd?: string;
   test_stop_cmd?: string;
   test_env_url?: string;
@@ -382,6 +383,7 @@ export interface QATestCase {
   description: string;
   config_json: string;
   source_req_id: number;
+  review_status?: 'approved' | 'pending' | string;
   enabled: boolean;
   sort: number;
   last_status: string;
@@ -453,6 +455,8 @@ export interface RequirementDetailResp {
   test_reports?: RequirementTestReport[];
   prereqs: { id: number; title: string; status: number; progress: number }[];
   downstream_reqs: { id: number; title: string; status: number; progress: number }[];
+  total_qa_case_count?: number;
+  pending_qa_case_count?: number;
   can_review: boolean;
   can_test_confirm: boolean;
 }
@@ -762,12 +766,14 @@ export const api = {
     http.put<never, QATestSuite>(`/projects/${pid}/qa/suites/${sid}`, data),
   qaDeleteSuite: (pid: number, sid: number) => http.delete(`/projects/${pid}/qa/suites/${sid}`),
 
-  qaListCases: (pid: number, params?: { suite_id?: number; case_type?: string; keyword?: string }) =>
+  qaListCases: (pid: number, params?: { suite_id?: number; case_type?: string; review_status?: string; keyword?: string }) =>
     http.get<never, { items: QATestCase[] }>(`/projects/${pid}/qa/cases`, { params }),
   qaCreateCase: (pid: number, data: Partial<QATestCase>) => http.post<never, QATestCase>(`/projects/${pid}/qa/cases`, data),
   qaUpdateCase: (pid: number, cid: number, data: Partial<QATestCase>) =>
     http.put<never, QATestCase>(`/projects/${pid}/qa/cases/${cid}`, data),
   qaDeleteCase: (pid: number, cid: number) => http.delete(`/projects/${pid}/qa/cases/${cid}`),
+  qaPromoteCases: (pid: number, data: { case_ids?: number[]; requirement_id?: number; add_to_smoke?: boolean }) =>
+    http.post<never, { promoted: number }>(`/projects/${pid}/qa/cases/promote`, data),
 
   qaListFixtures: (pid: number) => http.get<never, { items: QATestFixture[] }>(`/projects/${pid}/qa/fixtures`),
   qaCreateFixture: (pid: number, data: Partial<QATestFixture>) =>
@@ -788,6 +794,7 @@ export const api = {
     http.post<never, { requirement: RequirementItem; workflow_run?: { id: number }; workflow_error?: string }>(
       `/qa/runs/${runId}/fix-with-ai`
     ),
+  qaCalibrateRunItem: (itemId: number) => http.post<never, AsyncJobAck>(`/qa/run-items/${itemId}/calibrate-with-ai`),
 
   // M7: Panorama PRD & Epic Planning
   planListDocs: (pid: number) => http.get<never, { items: ProjectDoc[] }>(`/projects/${pid}/docs`),
@@ -897,7 +904,16 @@ export const api = {
   testConfirm: (
     id: number,
     note?: string,
-    opts?: { auto_commit?: boolean; commit_message?: string; auto_push?: boolean; merge_to_default?: boolean; sync_prd?: boolean }
+    opts?: {
+      auto_commit?: boolean;
+      commit_message?: string;
+      auto_push?: boolean;
+      merge_to_default?: boolean;
+      sync_prd?: boolean;
+      promote_qa_cases?: boolean;
+      add_to_smoke?: boolean;
+      gen_qa_cases?: boolean;
+    }
   ) => http.post(`/requirements/${id}/test-confirm`, { note, ...opts }),
   testBack: (id: number, reason: string) => http.post(`/requirements/${id}/test-back`, { reason }),
   doneBack: (id: number, reason?: string) => http.post(`/requirements/${id}/done-back`, { reason }),

@@ -78,6 +78,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	jobMgr := asyncjob.NewManager(db)
 	jobHandler := asyncjob.NewHandler(db, jobMgr)
 	qaSvc := qa.NewService(db, cfg, termHub, llmSvc, wfSvc)
+	qaSvc.SetJobManager(jobMgr)
 	qaHandler := qa.NewHandler(db, qaSvc, jobMgr, audit)
 	wfSvc.OnTestEnvHealthy = qaSvc.RunAutoSmokeGate
 	planSvc := planning.NewService(db, llmSvc, reqHandler.Service())
@@ -111,9 +112,26 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		_, _, _ = planSvc.InitStandardDocs(tenantID, projectID, userName)
 	}
 
+	reqHandler.OnPromoteQACases = func(tenantID, projectID, reqID uint64, addToSmoke bool) (int64, error) {
+		return qaSvc.PromoteCases(tenantID, projectID, nil, reqID, addToSmoke)
+	}
+	reqHandler.OnGenQACases = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
+		qaSvc.AutoGenerateAndVerifyForReq(tenantID, userID, userName, projectID, reqID)
+	}
+
 	// Wire project auto test-env deployment when requirements enter Testing or manual trigger
 	autoDeployTest := func(tenantID, userID uint64, userName string, reqID uint64, reason string) {
-		_, _ = wfSvc.AutoDeployTestEnvIfEnabled(tenantID, userID, userName, reqID, reason)
+		triggered, _ := wfSvc.AutoDeployTestEnvIfEnabled(tenantID, userID, userName, reqID, reason)
+		// If auto_deploy_test didn't fire (so OnTestEnvHealthy won't run), still trigger AutoGenTestCases directly if enabled
+		if triggered == nil && reqID > 0 {
+			var r model.Requirement
+			if db.Select("project_id").First(&r, reqID).Error == nil && r.ProjectID > 0 {
+				var proj model.Project
+				if db.Select("id, auto_gen_test_cases").First(&proj, r.ProjectID).Error == nil && proj.AutoGenTestCases {
+					qaSvc.AutoGenerateAndVerifyForReq(tenantID, userID, userName, proj.ID, reqID)
+				}
+			}
+		}
 	}
 	reqHandler.OnEnterTesting = autoDeployTest
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
