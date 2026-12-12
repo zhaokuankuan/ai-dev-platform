@@ -63,8 +63,16 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 const EPIC_STATUS_META: Record<string, { label: string; color: 'blue' | 'cyan' | 'green' | 'grey' }> = {
   planning: { label: '规划中', color: 'blue' },
   in_progress: { label: '进行中', color: 'cyan' },
+  active: { label: '进行中', color: 'cyan' },
   completed: { label: '已完成', color: 'green' },
+  done: { label: '已完成', color: 'green' },
   archived: { label: '已归档', color: 'grey' },
+};
+
+const normalizeEpicStatus = (s?: string) => {
+  if (s === 'active') return 'in_progress';
+  if (s === 'done') return 'completed';
+  return s || 'planning';
 };
 
 export const PlanningPage: React.FC = () => {
@@ -140,6 +148,7 @@ export const PlanningPage: React.FC = () => {
   const [projJobs, setProjJobs] = useState<AsyncJob[]>([]);
   const [activeDecJobId, setActiveDecJobId] = useState<number | null>(null);
   const [activeDecJob, setActiveDecJob] = useState<AsyncJob<DecomposeResult> | null>(null);
+  const [loadedDecomposeJobId, setLoadedDecomposeJobId] = useState<number | null>(null);
 
   useEffect(() => {
     const qPid = Number(searchParams.get('project_id') || 0);
@@ -173,7 +182,7 @@ export const PlanningPage: React.FC = () => {
     setChangeNote('');
   }, []);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (preferDocId?: number) => {
     if (!projectId) return;
     setLoading(true);
     try {
@@ -182,7 +191,8 @@ export const PlanningPage: React.FC = () => {
       setDocs(dList);
       setEpics(eRes.items || []);
       setUnassigned(eRes.unassigned_requirements || []);
-      const cur = dList.find((x) => x.id === activeDocId) || dList[0] || null;
+      const targetId = preferDocId !== undefined ? preferDocId : activeDocId;
+      const cur = dList.find((x) => x.id === targetId) || dList[0] || null;
       selectDoc(cur);
     } finally {
       setLoading(false);
@@ -211,6 +221,7 @@ export const PlanningPage: React.FC = () => {
       if (full.status === 'succeeded' && full.result) {
         setActiveDecJobId(null);
         setActiveDecJob(null);
+        setLoadedDecomposeJobId(full.id);
         applyDecomposeResult(full.result);
         setDecOpen(true);
       } else if (full.status === 'running') {
@@ -266,6 +277,7 @@ export const PlanningPage: React.FC = () => {
           setActiveDecJob(j);
           if (j.status === 'succeeded' && j.result) {
             setActiveDecJobId(null);
+            setLoadedDecomposeJobId(j.id);
             applyDecomposeResult(j.result);
             Toast.success(`AI 后台拆解完成，共 ${j.result.requirements?.length || 0} 条带依赖子需求，请审核入库！`);
           } else if (j.status === 'failed') {
@@ -322,7 +334,23 @@ export const PlanningPage: React.FC = () => {
     }
   };
 
+  const handleTogglePinned = async (checked: boolean) => {
+    setEditPinned(checked);
+    if (!activeDoc || !projectId) return;
+    try {
+      await api.planUpdateDoc(projectId, activeDoc.id, { pinned_to_ai: checked });
+      setDocs((prev) => prev.map((d) => (d.id === activeDoc.id ? { ...d, pinned_to_ai: checked } : d)));
+      Toast.success(checked ? '已开启：该章节自动注入 AI 上下文' : '已关闭：该章节不再自动注入 AI 上下文');
+    } catch {
+      setEditPinned(!checked);
+    }
+  };
+
   const handleInitTemplate = async () => {
+    if (!projectId) {
+      Toast.warning('请先选择或加入一个项目');
+      return;
+    }
     setLoading(true);
     try {
       await api.planInitTemplate(projectId);
@@ -334,6 +362,10 @@ export const PlanningPage: React.FC = () => {
   };
 
   const handleAIBootstrap = async () => {
+    if (!projectId) {
+      Toast.warning('请先选择或加入一个项目');
+      return;
+    }
     setBootstrapping(true);
     try {
       const res = await api.planAIBootstrapPRD(projectId);
@@ -353,6 +385,10 @@ export const PlanningPage: React.FC = () => {
   };
 
   const openCreateEpic = () => {
+    if (!projectId) {
+      Toast.warning('请先选择或加入一个项目');
+      return;
+    }
     setEditingEpic(null);
     setEpTitle('');
     setEpVersion(`V1.${epics.length}`);
@@ -368,7 +404,7 @@ export const PlanningPage: React.FC = () => {
     setEpTitle(ep.title);
     setEpVersion(ep.version_tag || '');
     setEpGoal(ep.goal_md || '');
-    setEpStatus(ep.status || 'planning');
+    setEpStatus(normalizeEpicStatus(ep.status));
     setEpPriority(ep.priority || 'P1');
     setEpTargetDate(ep.target_date || '');
     setEpicModalOpen(true);
@@ -399,12 +435,17 @@ export const PlanningPage: React.FC = () => {
   };
 
   const openDecomposeModal = (opts?: { docId?: number; epicId?: number }) => {
+    if (!projectId) {
+      Toast.warning('请先选择或加入一个项目');
+      return;
+    }
     setDecDocId(opts?.docId || 0);
     setDecEpicId(opts?.epicId || 0);
     setDecPrompt('');
     setDecResult(null);
     setActiveDecJobId(null);
     setActiveDecJob(null);
+    setLoadedDecomposeJobId(null);
     setDecItems([]);
     setDecSelectedIdx([]);
     setDecCreateEpic(!opts?.epicId);
@@ -449,9 +490,14 @@ export const PlanningPage: React.FC = () => {
         items: chosen,
       });
       Toast.success(`成功入库 ${res.count} 条子需求，自动建立 ${res.prereq_links} 条前置依赖链！`);
+      if (loadedDecomposeJobId) {
+        api.deleteJob(loadedDecomposeJobId).catch(() => {});
+        setLoadedDecomposeJobId(null);
+      }
       setDecOpen(false);
       setActiveTab('epics');
       loadAll();
+      loadProjectJobs();
     } finally {
       setDecCommitting(false);
     }
@@ -500,16 +546,16 @@ export const PlanningPage: React.FC = () => {
           </Tag>
         </Space>
         <Space wrap spacing={8}>
-          <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
+          <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap}>
+          <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap} disabled={!projectId}>
             AI 反推全景 PRD
           </Button>
-          <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })}>
+          <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })} disabled={!projectId}>
             AI 一键拆解需求
           </Button>
-          <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic}>
+          <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
             新建史诗 Epic
           </Button>
         </Space>
@@ -678,7 +724,7 @@ export const PlanningPage: React.FC = () => {
                           optionList={Object.entries(DOC_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
                         />
                         <Space spacing={5}>
-                          <Switch size="small" checked={editPinned} onChange={setEditPinned} />
+                          <Switch size="small" checked={editPinned} onChange={handleTogglePinned} />
                           <Typography.Text size="small" type="secondary">自动注入 AI 上下文</Typography.Text>
                         </Space>
                       </Space>
@@ -949,7 +995,7 @@ export const PlanningPage: React.FC = () => {
           setNewDocTitle('');
           setActiveDocId(created.id);
           setPreviewMode(false);
-          loadAll();
+          loadAll(created.id);
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1057,7 +1103,12 @@ export const PlanningPage: React.FC = () => {
                 style={{ width: '100%' }}
                 value={epStatus}
                 onChange={(v) => setEpStatus(String(v))}
-                optionList={Object.entries(EPIC_STATUS_META).map(([k, v]) => ({ value: k, label: v.label }))}
+                optionList={[
+                  { value: 'planning', label: '规划中' },
+                  { value: 'in_progress', label: '进行中' },
+                  { value: 'completed', label: '已完成' },
+                  { value: 'archived', label: '已归档' },
+                ]}
               />
             </div>
             <div>

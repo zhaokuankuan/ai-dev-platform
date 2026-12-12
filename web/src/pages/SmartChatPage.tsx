@@ -997,11 +997,12 @@ export const SmartChatPage: React.FC = () => {
                   value={saveDocType}
                   onChange={(v) => setSaveDocType(String(v))}
                   optionList={[
-                    { value: 'prd', label: '需求全景 (PRD)' },
-                    { value: 'architecture', label: '技术架构' },
-                    { value: 'domain', label: '数据与实体' },
-                    { value: 'api', label: '接口契约' },
-                    { value: 'decision', label: '架构决策 (ADR)' },
+                    { value: 'overview', label: '产品愿景与角色' },
+                    { value: 'business_flow', label: '核心业务流程' },
+                    { value: 'modules', label: '功能模块蓝图' },
+                    { value: 'architecture', label: '数据与接口约定' },
+                    { value: 'roadmap', label: '路线图与非功能' },
+                    { value: 'prd', label: '自定义 PRD' },
                   ]}
                 />
               </div>

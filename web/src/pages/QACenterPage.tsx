@@ -216,11 +216,14 @@ export const QACenterPage: React.FC = () => {
       if (job.kind === 'qa_run' || job.kind === 'qa_ai_gen' || job.kind === 'qa_calibrate') {
         loadQAJobs();
         loadAll();
+        if (job.kind === 'qa_calibrate' && detailRun) {
+          openRunDetail(detailRun.id).catch(() => {});
+        }
       }
     };
     window.addEventListener('aidev:job-finished', onFinished);
     return () => window.removeEventListener('aidev:job-finished', onFinished);
-  }, [projectId, loadAll, loadQAJobs]);
+  }, [projectId, detailRun, loadAll, loadQAJobs]);
 
   const openRunDetail = async (runId: number) => {
     const res = await api.qaGetRunDetail(runId);
@@ -474,10 +477,10 @@ export const QACenterPage: React.FC = () => {
           )}
         </Space>
         <Space wrap spacing={8}>
-          <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
+          <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadQAJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          <Button icon={<IconBolt />} type="secondary" theme="light" onClick={() => setAiModalOpen(true)}>
+          <Button icon={<IconBolt />} type="secondary" theme="light" onClick={() => setAiModalOpen(true)} disabled={!projectId}>
             AI 一键生成用例
           </Button>
           <Button
@@ -485,6 +488,7 @@ export const QACenterPage: React.FC = () => {
             type="warning"
             theme="light"
             loading={running}
+            disabled={!projectId}
             onClick={() => triggerRun({ smoke_only: true })}
           >
             跑冒烟套件 (P0)
@@ -493,6 +497,7 @@ export const QACenterPage: React.FC = () => {
             icon={<IconPlay />}
             theme="solid"
             loading={running}
+            disabled={!projectId}
             onClick={() => triggerRun({ suite_id: selectedSuiteId || undefined })}
           >
             {selectedSuiteId ? '运行当前套件' : '运行全部用例'}
