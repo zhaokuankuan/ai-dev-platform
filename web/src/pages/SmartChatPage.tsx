@@ -33,6 +33,7 @@ import {
   IconTickCircle,
 } from '@douyinfe/semi-icons';
 import { api, getStoredToken, ProjectDoc, ProjectItem } from '../api/client';
+import { MarkdownView } from '../components/MarkdownView';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   AgentNode,
@@ -615,15 +616,16 @@ export const SmartChatPage: React.FC = () => {
                   <div
                     style={{
                       maxWidth: '85%',
-                      padding: '10px 14px',
+                      padding: m.role === 1 ? '10px 14px' : '12px 16px',
                       borderRadius: 10,
-                      whiteSpace: 'pre-wrap',
+                      whiteSpace: m.role === 1 ? 'pre-wrap' : undefined,
                       lineHeight: 1.65,
                       background: m.role === 1 ? 'var(--semi-color-primary)' : 'var(--app-subtle-bg)',
+                      border: m.role === 1 ? undefined : '1px solid var(--app-border)',
                       color: m.role === 1 ? '#fff' : 'var(--semi-color-text-0)',
                     }}
                   >
-                    {m.content_md}
+                    {m.role === 1 ? m.content_md : <MarkdownView content={m.content_md} compact />}
                   </div>
                   {m.role !== 1 && m.content_md && projects.length > 0 && (
                     <Space spacing={4} style={{ marginTop: 4 }}>
@@ -665,14 +667,13 @@ export const SmartChatPage: React.FC = () => {
                     <div
                       style={{
                         maxWidth: '85%',
-                        padding: '10px 14px',
+                        padding: '12px 16px',
                         borderRadius: 10,
-                        whiteSpace: 'pre-wrap',
-                        lineHeight: 1.65,
                         background: 'var(--app-subtle-bg)',
+                        border: '1px solid var(--app-border)',
                       }}
                     >
-                      {streamDelta}
+                      <MarkdownView content={streamDelta} compact />
                     </div>
                   )}
                 </div>
@@ -786,8 +787,8 @@ export const SmartChatPage: React.FC = () => {
                   </span>
                 </div>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{d.title}</div>
-                <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', maxHeight: 72, overflow: 'hidden', whiteSpace: 'pre-wrap' }}>
-                  {d.body_md}
+                <div style={{ maxHeight: 110, overflow: 'auto', marginTop: 4 }}>
+                  <MarkdownView content={d.body_md} compact emptyText="（暂无正文）" />
                 </div>
                 {d.status === 1 && (
                   <Space style={{ marginTop: 10 }} wrap>

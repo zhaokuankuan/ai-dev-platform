@@ -1017,3 +1017,237 @@ body,
   gap: 4px;
   white-space: nowrap;
 }
+
+/* ==================== Rich Markdown Reader (.md-view) ==================== */
+.md-view {
+  color: var(--semi-color-text-0);
+  font-size: 14px;
+  line-height: 1.78;
+  word-break: break-word;
+}
+
+.md-view.md-compact {
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.md-view > *:first-child {
+  margin-top: 0 !important;
+}
+
+.md-view > *:last-child {
+  margin-bottom: 0 !important;
+}
+
+.md-view h1 {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 20px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--app-border);
+  color: var(--semi-color-text-0);
+}
+
+.md-view h2 {
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 18px 0 9px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--app-border);
+  color: var(--semi-color-text-0);
+}
+
+.md-view h3 {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+  margin: 14px 0 6px;
+  color: var(--semi-color-text-0);
+}
+
+.md-view h4,
+.md-view h5,
+.md-view h6 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 12px 0 5px;
+  color: var(--semi-color-text-1);
+}
+
+.md-view.md-compact h1 {
+  font-size: 16px;
+  margin: 10px 0 6px;
+  padding-bottom: 4px;
+}
+
+.md-view.md-compact h2 {
+  font-size: 14.5px;
+  margin: 10px 0 5px;
+  padding-bottom: 3px;
+}
+
+.md-view.md-compact h3 {
+  font-size: 13.5px;
+  margin: 8px 0 4px;
+}
+
+.md-view p {
+  margin: 0 0 10px;
+}
+
+.md-view.md-compact p {
+  margin: 0 0 6px;
+}
+
+.md-view ul,
+.md-view ol {
+  margin: 6px 0 12px;
+  padding-left: 22px;
+}
+
+.md-view.md-compact ul,
+.md-view.md-compact ol {
+  margin: 4px 0 8px;
+  padding-left: 19px;
+}
+
+.md-view li {
+  margin: 4px 0;
+}
+
+.md-view ul.md-task-list {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.md-view li.md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.md-view .md-task-checkbox {
+  margin-top: 5px;
+  accent-color: var(--app-primary);
+}
+
+.md-view strong {
+  font-weight: 650;
+  color: var(--semi-color-text-0);
+}
+
+.md-view blockquote {
+  margin: 10px 0;
+  padding: 9px 14px;
+  border-left: 3.5px solid var(--app-primary);
+  background: var(--app-primary-soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--semi-color-text-1);
+}
+
+.md-view blockquote p {
+  margin: 2px 0;
+}
+
+.md-view hr {
+  border: none;
+  border-top: 1px solid var(--app-border);
+  margin: 14px 0;
+}
+
+.md-view .md-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: rgba(127, 127, 127, 0.14);
+  border: 1px solid var(--app-border);
+  color: var(--app-primary);
+}
+
+.md-view .md-link {
+  color: var(--app-primary);
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+
+.md-view .md-link:hover {
+  opacity: 0.85;
+}
+
+.md-view .md-code-block {
+  margin: 10px 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--app-border);
+  overflow: hidden;
+  background: var(--app-surface-bg);
+}
+
+.md-view .md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: var(--app-subtle-bg);
+  border-bottom: 1px solid var(--app-border);
+}
+
+.md-view .md-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--semi-color-text-2);
+}
+
+.md-view .md-code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--semi-color-text-0);
+}
+
+.md-view .md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+}
+
+.md-view table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.md-view th,
+.md-view td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-border);
+  border-right: 1px solid var(--app-border);
+}
+
+.md-view th:last-child,
+.md-view td:last-child {
+  border-right: none;
+}
+
+.md-view tr:last-child td {
+  border-bottom: none;
+}
+
+.md-view thead th {
+  background: var(--app-subtle-bg);
+  font-weight: 650;
+  color: var(--semi-color-text-0);
+}
+
+.md-view tbody tr:nth-child(even) td {
+  background: rgba(127, 127, 127, 0.035);
+}

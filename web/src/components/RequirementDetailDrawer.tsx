@@ -25,6 +25,7 @@ import {
 import { IconAlertTriangle, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
+import { MarkdownView } from './MarkdownView';
 import { api, notifyJobStarted, RequirementDetailResp, RequirementItem } from '../api/client';
 import {
   ACTION_LABELS,
@@ -77,6 +78,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [prereqVal, setPrereqVal] = useState<number[]>([]);
   const [tagInput, setTagInput] = useState('');
   const [previewAtt, setPreviewAtt] = useState<{ file_name: string; file_key: string; mime_type: string } | null>(null);
+  const [showRawBody, setShowRawBody] = useState(false);
 
   const load = useCallback(async () => {
     if (!reqId) return;
@@ -662,29 +664,39 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                             borderRadius: 6,
                           }}
                         >
-                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginBottom: 4 }}>
+                          <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginBottom: 6 }}>
                             {s.created_by_name} · {formatDateTime(s.created_at)}
                           </div>
-                          <div style={{ whiteSpace: 'pre-wrap' }}>{s.content_md}</div>
+                          <MarkdownView content={s.content_md} compact />
                         </div>
                       ))}
                     </div>
                   )}
 
                   <div>
-                    <Typography.Text strong>需求正文</Typography.Text>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Typography.Text strong>需求正文</Typography.Text>
+                      <Button size="small" theme="borderless" onClick={() => setShowRawBody((v) => !v)}>
+                        {showRawBody ? '排版阅读' : '查看源码'}
+                      </Button>
+                    </div>
                     <div
                       style={{
                         marginTop: 6,
-                        padding: 12,
-                        background: 'var(--app-subtle-bg)',
+                        padding: '14px 16px',
+                        background: 'var(--app-surface-bg)',
+                        border: '1px solid var(--app-border)',
                         borderRadius: 8,
-                        whiteSpace: 'pre-wrap',
-                        lineHeight: 1.65,
                         minHeight: 80,
                       }}
                     >
-                      {req.body_md || '（无正文内容）'}
+                      {showRawBody ? (
+                        <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}>
+                          {req.body_md || '（无正文内容）'}
+                        </pre>
+                      ) : (
+                        <MarkdownView content={req.body_md} emptyText="（无正文内容）" />
+                      )}
                     </div>
                   </div>
 

@@ -48,6 +48,7 @@ import {
 } from '../api/client';
 import { formatDateTime, REQ_STATUS_META } from '../constants/requirement';
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
+import { MarkdownView } from '../components/MarkdownView';
 import { useUIStore } from '../stores/uiStore';
 
 const DOC_TYPE_LABELS: Record<string, string> = {
@@ -84,7 +85,7 @@ export const PlanningPage: React.FC = () => {
   const [editContent, setEditContent] = useState('');
   const [editPinned, setEditPinned] = useState(true);
   const [changeNote, setChangeNote] = useState('');
-  const [previewMode, setPreviewMode] = useState(false);
+  const [previewMode, setPreviewMode] = useState(true);
   const [savingDoc, setSavingDoc] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
 
@@ -128,6 +129,7 @@ export const PlanningPage: React.FC = () => {
   const [decEpicGoal, setDecEpicGoal] = useState('');
   const [decSubmitNow, setDecSubmitNow] = useState(true);
   const [decCommitting, setDecCommitting] = useState(false);
+  const [decEditingIdx, setDecEditingIdx] = useState<number | null>(null);
 
   // Sync from Req modal
   const [syncOpen, setSyncOpen] = useState(false);
@@ -681,8 +683,13 @@ export const PlanningPage: React.FC = () => {
                         </Space>
                       </Space>
                       <Space wrap spacing={6}>
-                        <Button size="small" theme="light" onClick={() => setPreviewMode(!previewMode)}>
-                          {previewMode ? '切换编辑' : '阅读预览'}
+                        <Button
+                          size="small"
+                          theme={previewMode ? 'light' : 'solid'}
+                          type="primary"
+                          onClick={() => setPreviewMode(!previewMode)}
+                        >
+                          {previewMode ? '编辑正文' : '完成预览'}
                         </Button>
                         <Button size="small" theme="light" icon={<IconHistory />} onClick={openRevisions}>
                           修订历史 (v{activeDoc.version})
@@ -713,17 +720,14 @@ export const PlanningPage: React.FC = () => {
                     {previewMode ? (
                       <div
                         style={{
-                          padding: 18,
+                          padding: '20px 24px',
                           borderRadius: 10,
-                          background: 'var(--app-subtle-bg)',
+                          background: 'var(--app-surface-bg)',
                           border: '1px solid var(--app-border)',
                           minHeight: 420,
-                          whiteSpace: 'pre-wrap',
-                          lineHeight: 1.75,
-                          fontSize: 13.5,
                         }}
                       >
-                        {editContent}
+                        <MarkdownView content={editContent} emptyText="（该章节暂无正文内容，点击右上角「编辑正文」开始撰写）" />
                       </div>
                     ) : (
                       <TextArea
@@ -789,8 +793,8 @@ export const PlanningPage: React.FC = () => {
                           )}
                         </Space>
                         {ep.goal_md && (
-                          <div style={{ fontSize: 12.5, color: 'var(--semi-color-text-2)', marginTop: 6, whiteSpace: 'pre-wrap' }}>
-                            {ep.goal_md}
+                          <div style={{ marginTop: 8, padding: '8px 12px', borderRadius: 8, background: 'var(--app-subtle-bg)', border: '1px solid var(--app-border)' }}>
+                            <MarkdownView content={ep.goal_md} compact />
                           </div>
                         )}
                       </div>
@@ -944,6 +948,7 @@ export const PlanningPage: React.FC = () => {
           setNewDocOpen(false);
           setNewDocTitle('');
           setActiveDocId(created.id);
+          setPreviewMode(false);
           loadAll();
         }}
       >
@@ -982,9 +987,9 @@ export const PlanningPage: React.FC = () => {
                   回滚到此版本
                 </Button>
               </div>
-              <pre style={{ margin: 0, fontSize: 11, maxHeight: 110, overflow: 'auto', background: 'var(--app-subtle-bg)', padding: 8, borderRadius: 6, whiteSpace: 'pre-wrap' }}>
-                {rev.content_md.slice(0, 400)}
-              </pre>
+              <div style={{ maxHeight: 180, overflow: 'auto', background: 'var(--app-subtle-bg)', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--app-border)' }}>
+                <MarkdownView content={rev.content_md} compact />
+              </div>
             </Timeline.Item>
           ))}
         </Timeline>
@@ -1238,17 +1243,39 @@ export const PlanningPage: React.FC = () => {
                             前置依赖：{it.depends_on_indices.map((d) => `#${d}`).join(', ')}
                           </Tag>
                         )}
+                        <Button
+                          size="small"
+                          theme="borderless"
+                          onClick={() => setDecEditingIdx(decEditingIdx === it.index ? null : it.index)}
+                        >
+                          {decEditingIdx === it.index ? '完成编辑' : '编辑正文'}
+                        </Button>
                       </div>
-                      <TextArea
-                        rows={3}
-                        value={it.body_md}
-                        onChange={(v) => {
-                          const next = [...decItems];
-                          next[idx] = { ...next[idx], body_md: v };
-                          setDecItems(next);
-                        }}
-                        style={{ fontSize: 12 }}
-                      />
+                      {decEditingIdx === it.index ? (
+                        <TextArea
+                          rows={5}
+                          value={it.body_md}
+                          onChange={(v) => {
+                            const next = [...decItems];
+                            next[idx] = { ...next[idx], body_md: v };
+                            setDecItems(next);
+                          }}
+                          style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            background: 'var(--app-subtle-bg)',
+                            border: '1px solid var(--app-border)',
+                            maxHeight: 160,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          <MarkdownView content={it.body_md} compact />
+                        </div>
+                      )}
                     </div>
                   </div>
                 </Card>
