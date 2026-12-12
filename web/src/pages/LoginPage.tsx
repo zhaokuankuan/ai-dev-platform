@@ -10,8 +10,8 @@ export const LoginPage: React.FC = () => {
   const { setUser, setPlatformName } = useAuthStore();
   const [cfg, setCfg] = useState<LoginConfig | null>(null);
   const [tab, setTab] = useState('login');
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [regUsername, setRegUsername] = useState('');
   const [regNickname, setRegNickname] = useState('');
   const [regPassword, setRegPassword] = useState('');
@@ -102,7 +102,7 @@ export const LoginPage: React.FC = () => {
               <Input
                 prefix={<IconUser />}
                 size="large"
-                placeholder="登录名（默认 admin）"
+                placeholder="请输入登录名"
                 value={username}
                 onChange={setUsername}
                 onEnterPress={handleLogin}
@@ -111,7 +111,7 @@ export const LoginPage: React.FC = () => {
                 prefix={<IconKey />}
                 mode="password"
                 size="large"
-                placeholder="密码（默认 admin123）"
+                placeholder="请输入登录密码"
                 value={password}
                 onChange={setPassword}
                 onEnterPress={handleLogin}
@@ -163,7 +163,7 @@ export const LoginPage: React.FC = () => {
 
         <div style={{ marginTop: 22, textAlign: 'center' }}>
           <Typography.Text type="tertiary" size="small">
-            默认种子管理员：admin / admin123 · 版本 {cfg?.version || '0.1.0-m1'}
+            版本 {cfg?.version || '1.0.0-v1'}
           </Typography.Text>
         </div>
       </div>
