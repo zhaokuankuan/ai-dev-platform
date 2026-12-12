@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"ai-dev-platform/server/internal/llm"
@@ -1140,9 +1141,14 @@ func (s *Service) BuildFullChatTranscript(tenantID, chatID uint64) (string, stri
 	return transcript, chat.Title, len(msgs), nil
 }
 
-func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uint64, contentMD, chatTitle string) (*SmartMergeProposal, error) {
+func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uint64, contentMD, chatTitle string, onProgress func(string)) (*SmartMergeProposal, error) {
 	if s.llmSvc == nil {
 		return nil, errors.New("LLM 服务未初始化")
+	}
+	report := func(msg string) {
+		if onProgress != nil && strings.TrimSpace(msg) != "" {
+			onProgress(msg)
+		}
 	}
 	if chatID > 0 {
 		fullTranscript, resolvedTitle, _, err := s.BuildFullChatTranscript(tenantID, chatID)
@@ -1175,101 +1181,196 @@ func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uin
 	}
 
 	docByID := map[uint64]model.ProjectDoc{}
-	var chaptersSb strings.Builder
+	var dirSb strings.Builder
 	for _, d := range docs {
 		docByID[d.ID] = d
-		chaptersSb.WriteString(fmt.Sprintf("【章节 doc_id=%d | 类型=%s | 标题=%s | 当前版本=v%d】\n%s\n\n---\n\n",
-			d.ID, d.DocType, d.Title, d.Version, truncateRunes(d.ContentMD, 3000)))
+		dirSb.WriteString(fmt.Sprintf("- doc_id=%d | 类型=%s | 标题=「%s」 | 当前版本=v%d\n  现有内容摘要：%s\n\n",
+			d.ID, d.DocType, d.Title, d.Version, truncateRunes(d.ContentMD, 600)))
 	}
 
-	prompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，负责维护项目全景 PRD 活文档。
-下面提供了该项目**已有的全部全景 PRD 章节**，以及一场「智能会话（%s）」从头到尾的**完整全量对话记录**。
+	// ==================== Stage 1: Lightweight Chapter Routing Plan ====================
+	// Keep Stage 1 output compact (~300-600 tokens, NO full Markdown bodies) so it NEVER hits max_tokens truncation.
+	report(fmt.Sprintf("阶段 1/2：正在通读全量会话，路由匹配项目现有的 %d 个全景 PRD 章节...", len(docs)))
+	routePrompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，负责维护项目全景 PRD 活文档。
+下面提供了该项目**已有的全部全景 PRD 章节目录**，以及一场「智能会话（%s）」从头到尾的**完整全量对话记录**。
 
-请你先对**整场对话的所有轮次进行全量综合提炼**，再自动判断最终收敛出的正式产品结论应归属、优化并融合改写到哪一个或哪几个**已有章节**中：
+请先完成【第 1 阶段 · 章节路由规划】：通读整场多轮对话，以**最终达成一致的方案为准**，判断需要更新哪些已有章节，并给出每章的融合改写重点（**不要在此步骤输出章节完整正文**）。
 
 【严格规则】
-1. **全量提炼与去对话化（极重要）**：
-   - 必须通读整场多轮对话，以**最终达成一致的方案为准**，剔除中间探索过程、被推翻的旧想法、寒暄客套与问答口吻（严禁出现「你提到」「好的」「根据上面的讨论」「我们可以」等对话体措辞！）；
-   - 写入文档的内容必须是**标准、严谨、结构化的产品需求规格（PRD）格式**（清晰的小节标题、业务规则清单、角色权限表、核心流程步骤、数据实体与约束、边界条件），而不是一次问答的摘抄。
-2. **严格只匹配已有章节**：
-   - 只能从下面给定的已有章节 doc_id 中选择匹配章节，严禁臆造、新增任何不存在的 doc_id 或新章节！
-   - 仅输出真正受本场对话最终结论影响需要更新的章节；与本场讨论无关的章节不要放进 updates 数组。
-3. **深度融合改写**：
-   - 保留原有章节中仍然有效的历史规格内容，将本场对话的新增/修正规格自然融入对应小节并优化排版（Markdown 标题、加粗、表格与列表），不要生硬拼在文末。
-4. 为每个命中章节提炼 2~5 条简洁具体的 changes（本次变更要点），方便用户一眼审阅改动。
-5. 严格只输出如下合法 JSON 对象（不要任何多余说明）：
+1. 只能从下面给定的已有章节 doc_id 中选择，严禁臆造或新增不存在的 doc_id！
+2. 仅列出真正受本场讨论最终结论影响需要更新的章节；无关章节不要放入 targets。
+3. 严格只输出如下紧凑合法 JSON 对象（不要输出章节正文，不要任何多余说明）：
 {
   "overall_summary": "一句话总结本场完整对话提炼出的核心产品结论，以及共优化了哪几个全景 PRD 章节",
-  "updates": [
+  "targets": [
     {
       "doc_id": 12,
       "reason": "为何匹配到该章节（简短一句话）",
-      "changes": ["新增/优化规格要点1", "新增/优化规格要点2"],
-      "updated_content_md": "优化改写后的该章节完整正式 PRD Markdown 正文"
+      "focus": "本章需融合的新增/修正核心规格要点（50~200字简明条目）"
     }
   ]
 }
 
-【项目现有全景 PRD 章节清单】
+【项目现有全景 PRD 章节目录】
 %s
 
 【本场智能会话完整全量对话记录】
-%s`, proj.Name, fallback(chatTitle, "方案讨论"), chaptersSb.String(), contentMD)
+%s`, proj.Name, fallback(chatTitle, "方案讨论"), dirSb.String(), contentMD)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
-	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
-		{Role: "system", Content: "你是资深产品架构师与技术文档专家，擅长将讨论结论自动匹配并无缝融合改写进既有 PRD 章节。严格只输出合法 JSON 对象。"},
-		{Role: "user", Content: prompt},
+	routeCtx, routeCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	routeRes, err := s.llmSvc.StreamChat(routeCtx, ch, "", []llm.ChatMessage{
+		{Role: "system", Content: "你是资深产品架构师。阶段 1 只输出紧凑的章节路由规划 JSON（不包含文档正文），严格合法 JSON。"},
+		{Role: "user", Content: routePrompt},
 	}, nil)
+	routeCancel()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("章节路由分析失败：%w", err)
 	}
-	_ = s.llmSvc.RecordUsage(ctx, tenantID, projectID, 0, userID, "prd_smart_merge", res.ModelName, res.Usage)
+	_ = s.llmSvc.RecordUsage(context.Background(), tenantID, projectID, 0, userID, "prd_smart_merge", routeRes.ModelName, routeRes.Usage)
 
-	rawObj := extractJSONBlock(res.Content, '{', '}')
-	var parsed struct {
-		OverallSummary string `json:"overall_summary"`
-		Updates        []struct {
-			DocID            uint64   `json:"doc_id"`
-			Reason           string   `json:"reason"`
-			Changes          []string `json:"changes"`
-			UpdatedContentMD string   `json:"updated_content_md"`
-		} `json:"updates"`
+	type routeTarget struct {
+		DocID  uint64 `json:"doc_id"`
+		Reason string `json:"reason"`
+		Focus  string `json:"focus"`
 	}
-	if err := json.Unmarshal([]byte(rawObj), &parsed); err != nil {
-		return nil, fmt.Errorf("AI 自动匹配结果解析失败，请重试（片段：%s）", truncateRunes(res.Content, 180))
+	var routeParsed struct {
+		OverallSummary string        `json:"overall_summary"`
+		Targets        []routeTarget `json:"targets"`
 	}
+	rawRoute := extractJSONBlock(routeRes.Content, '{', '}')
+	if err := json.Unmarshal([]byte(rawRoute), &routeParsed); err != nil {
+		return nil, fmt.Errorf("AI 章节路由规划解析失败，请重试（输出 %d 字符，片段：%s）", len([]rune(routeRes.Content)), truncateRunes(routeRes.Content, 180))
+	}
+
+	seenTarget := map[uint64]bool{}
+	validTargets := make([]routeTarget, 0, len(routeParsed.Targets))
+	for _, t := range routeParsed.Targets {
+		if _, ok := docByID[t.DocID]; !ok || seenTarget[t.DocID] {
+			continue
+		}
+		seenTarget[t.DocID] = true
+		validTargets = append(validTargets, t)
+	}
+	if len(validTargets) == 0 {
+		return nil, errors.New("AI 未匹配到需要改写的已有章节，请检查讨论内容或项目已有章节后再试")
+	}
+
+	// ==================== Stage 2: Per-Chapter Concurrent Markdown Rewrite ====================
+	// Each chapter gets its own dedicated output budget and plain delimited Markdown format (zero JSON escaping fragility).
+	totalTargets := len(validTargets)
+	report(fmt.Sprintf("阶段 2/2：已路由命中 %d/%d 个章节，正在逐章深度融合改写正式 PRD...", totalTargets, len(docs)))
+
+	type chapterResult struct {
+		update *SmartMergeChapterUpdate
+		err    error
+		title  string
+	}
+	results := make([]chapterResult, totalTargets)
+	sem := make(chan struct{}, 2) // Controlled concurrency = 2 to stay fast while avoiding upstream rate limits
+	var wg sync.WaitGroup
+	var progMu sync.Mutex
+	completedCount := 0
+
+	for idx, tgt := range validTargets {
+		wg.Add(1)
+		go func(i int, target routeTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			orig := docByID[target.DocID]
+			progMu.Lock()
+			report(fmt.Sprintf("阶段 2/2：正在改写章节（已完成 %d/%d）：「%s」...", completedCount, totalTargets, orig.Title))
+			progMu.Unlock()
+
+			chapterPrompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，请专门负责融合改写全景 PRD 的单个章节：**「%s」**（类型：%s，当前版本：v%d）。
+
+【本章节本次融合改写重点】
+- 命中原因：%s
+- 重点融入内容：%s
+
+【严格写作规范】
+1. **彻底去对话化（极重要）**：以整场讨论最终达成一致的方案为准，剔除中间探索过程、被推翻的旧想法与问答口吻（严禁出现「你提到」「好的」「根据上面的讨论」「我们可以」等对话体措辞！）。
+2. **标准正式 PRD 规格格式**：使用清晰层级标题（## / ###）、业务规则清单、角色权限表、状态流转表、数据模型与约束、边界与异常处理等专业结构化 Markdown。
+3. **深度融合改写**：保留原章节中仍然有效的历史内容，将新规格自然融合到对应小节并优化整体结构与排版，不要机械拼在文末。
+4. **只写本章节职责范围内容**，不要越界重复其他章节的完整内容，保持精炼专业（建议 800~2500 字，确保结构完整不冗长）。
+5. **严格按以下双段分隔格式输出（禁止输出 JSON，禁止用三反引号包裹整体）**：
+
+===CHANGES===
+- 本次变更要点 1（简洁具体）
+- 本次变更要点 2
+- 本次变更要点 3
+===CONTENT===
+（此处直接输出改写后的本章节完整正式 PRD Markdown 正文）
+
+【原章节当前内容（v%d）】
+%s
+
+【本场智能会话完整全量对话记录】
+%s`, proj.Name, orig.Title, orig.DocType, orig.Version,
+				fallback(strings.TrimSpace(target.Reason), "根据会话结论更新本章规格"),
+				fallback(strings.TrimSpace(target.Focus), "将本场讨论中与本章相关的最终产品规格融入正文"),
+				orig.Version,
+				fallback(truncateRunes(orig.ContentMD, 6000), "（当前章节暂无正文，请基于会话最终结论编写本章正式 PRD 规格）"),
+				contentMD)
+
+			chCtx, chCancel := context.WithTimeout(context.Background(), 120*time.Second)
+			chRes, chErr := s.llmSvc.StreamChat(chCtx, ch, "", []llm.ChatMessage{
+				{Role: "system", Content: "你是资深产品架构师与技术文档专家，专注撰写结构清晰、无对话体口吻的正式 PRD Markdown 章节。严格按 ===CHANGES=== 与 ===CONTENT=== 分隔输出。"},
+				{Role: "user", Content: chapterPrompt},
+			}, nil)
+			chCancel()
+
+			if chErr != nil {
+				results[i] = chapterResult{err: chErr, title: orig.Title}
+				return
+			}
+			_ = s.llmSvc.RecordUsage(context.Background(), tenantID, projectID, 0, userID, "prd_smart_merge", chRes.ModelName, chRes.Usage)
+
+			changes, updatedMD := parseChapterRewriteOutput(chRes.Content, target.Reason)
+			if strings.TrimSpace(updatedMD) == "" {
+				results[i] = chapterResult{err: errors.New("模型返回章节正文为空"), title: orig.Title}
+				return
+			}
+
+			results[i] = chapterResult{
+				title: orig.Title,
+				update: &SmartMergeChapterUpdate{
+					DocID:             orig.ID,
+					Title:             orig.Title,
+					DocType:           orig.DocType,
+					CurrentVersion:    orig.Version,
+					Reason:            strings.TrimSpace(target.Reason),
+					Changes:           changes,
+					OriginalContentMD: orig.ContentMD,
+					UpdatedContentMD:  updatedMD,
+				},
+			}
+
+			progMu.Lock()
+			completedCount++
+			report(fmt.Sprintf("阶段 2/2：已完成 %d/%d 章（「%s」已生成）...", completedCount, totalTargets, orig.Title))
+			progMu.Unlock()
+		}(idx, tgt)
+	}
+	wg.Wait()
 
 	matchedSet := map[uint64]bool{}
-	updates := make([]SmartMergeChapterUpdate, 0, len(parsed.Updates))
-	for _, u := range parsed.Updates {
-		orig, ok := docByID[u.DocID]
-		if !ok || matchedSet[u.DocID] {
-			continue
+	updates := make([]SmartMergeChapterUpdate, 0, totalTargets)
+	var failedNotes []string
+	for _, r := range results {
+		if r.update != nil {
+			matchedSet[r.update.DocID] = true
+			updates = append(updates, *r.update)
+		} else if r.err != nil {
+			failedNotes = append(failedNotes, fmt.Sprintf("「%s」:%v", r.title, r.err))
 		}
-		updatedMD := strings.TrimSpace(u.UpdatedContentMD)
-		if updatedMD == "" {
-			continue
-		}
-		matchedSet[u.DocID] = true
-		changes := u.Changes
-		if changes == nil {
-			changes = []string{}
-		}
-		updates = append(updates, SmartMergeChapterUpdate{
-			DocID:             orig.ID,
-			Title:             orig.Title,
-			DocType:           orig.DocType,
-			CurrentVersion:    orig.Version,
-			Reason:            strings.TrimSpace(u.Reason),
-			Changes:           changes,
-			OriginalContentMD: orig.ContentMD,
-			UpdatedContentMD:  updatedMD,
-		})
 	}
 	if len(updates) == 0 {
-		return nil, errors.New("AI 未匹配到需要改写的已有章节，请检查讨论内容或项目已有章节后再试")
+		if len(failedNotes) > 0 {
+			return nil, fmt.Errorf("所有命中章节改写均失败：%s", strings.Join(failedNotes, "；"))
+		}
+		return nil, errors.New("AI 未生成有效的章节改写内容，请重试")
 	}
 
 	skipped := make([]SmartMergeSkippedDoc, 0)
@@ -1278,9 +1379,12 @@ func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uin
 			skipped = append(skipped, SmartMergeSkippedDoc{DocID: d.ID, Title: d.Title, DocType: d.DocType})
 		}
 	}
-	summary := strings.TrimSpace(parsed.OverallSummary)
+	summary := strings.TrimSpace(routeParsed.OverallSummary)
 	if summary == "" {
 		summary = fmt.Sprintf("已自动匹配并优化改写 %d 个已有全景 PRD 章节（其余 %d 章无需改动）", len(updates), len(skipped))
+	}
+	if len(failedNotes) > 0 {
+		summary += fmt.Sprintf("（注：有 %d 个章节因上游临时异常跳过：%s）", len(failedNotes), strings.Join(failedNotes, "；"))
 	}
 
 	return &SmartMergeProposal{
@@ -1289,6 +1393,76 @@ func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uin
 		Updates:        updates,
 		SkippedDocs:    skipped,
 	}, nil
+}
+
+func parseChapterRewriteOutput(raw, fallbackReason string) ([]string, string) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return nil, ""
+	}
+	upper := strings.ToUpper(text)
+	changesIdx := strings.Index(upper, "===CHANGES===")
+	contentIdx := strings.Index(upper, "===CONTENT===")
+
+	var changes []string
+	var content string
+
+	if contentIdx >= 0 {
+		content = strings.TrimSpace(text[contentIdx+len("===CONTENT==="):])
+		if changesIdx >= 0 && changesIdx < contentIdx {
+			changesBlock := strings.TrimSpace(text[changesIdx+len("===CHANGES==="):contentIdx])
+			for _, line := range strings.Split(changesBlock, "\n") {
+				ln := strings.TrimSpace(line)
+				ln = strings.TrimLeft(ln, "-*•· ")
+				// Strip leading numbered prefix like "1. " or "1、"
+				if len(ln) >= 3 && ln[0] >= '0' && ln[0] <= '9' {
+					if ln[1] == '.' || ln[1] == ')' {
+						ln = strings.TrimSpace(ln[2:])
+					} else if strings.HasPrefix(ln[1:], "、") {
+						ln = strings.TrimSpace(strings.TrimPrefix(ln[1:], "、"))
+					}
+				}
+				if ln != "" {
+					changes = append(changes, ln)
+				}
+			}
+		}
+	} else {
+		// Graceful fallback: model omitted markers and directly returned Markdown
+		content = text
+	}
+
+	content = stripOuterMarkdownFence(content)
+	if len(changes) == 0 && strings.TrimSpace(fallbackReason) != "" {
+		changes = []string{strings.TrimSpace(fallbackReason)}
+	}
+	if changes == nil {
+		changes = []string{}
+	}
+	return changes, content
+}
+
+func stripOuterMarkdownFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return s
+	}
+	firstLine := strings.TrimSpace(s[:nl])
+	if !strings.HasPrefix(firstLine, "```") {
+		return s
+	}
+	rest := s[nl+1:]
+	if strings.HasSuffix(strings.TrimSpace(rest), "```") {
+		idx := strings.LastIndex(rest, "```")
+		if idx >= 0 {
+			return strings.TrimSpace(rest[:idx])
+		}
+	}
+	return strings.TrimSpace(rest)
 }
 
 type ApplySmartMergeItem struct {

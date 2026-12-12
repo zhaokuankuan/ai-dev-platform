@@ -659,7 +659,7 @@ func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
 		}
 	}
 	if h.jobs == nil {
-		res, err := h.svc.PlanSmartMergeFromChat(p.User.TenantID, p.User.ID, pid, body.ChatID, body.ContentMD, body.ChatTitle)
+		res, err := h.svc.PlanSmartMergeFromChat(p.User.TenantID, p.User.ID, pid, body.ChatID, body.ContentMD, body.ChatTitle, nil)
 		if err != nil {
 			httpx.BadRequest(c, err.Error())
 			return
@@ -683,8 +683,8 @@ func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
 		CreatedBy:     userID,
 		CreatedByName: userName,
 	}, func(report func(string)) (any, error) {
-		report(fmt.Sprintf("大模型正在对整场对话做全量提炼与去对话化改写，自动匹配项目现有的 %d 个 PRD 章节（通常需 20～60 秒）...", docCount))
-		return h.svc.PlanSmartMergeFromChat(tenantID, userID, pid, chatID, contentMD, chatTitle)
+		report(fmt.Sprintf("正在对整场对话做全量提炼与分章融合（项目共 %d 个 PRD 章节）...", docCount))
+		return h.svc.PlanSmartMergeFromChat(tenantID, userID, pid, chatID, contentMD, chatTitle, report)
 	})
 	if err != nil {
 		httpx.InternalError(c, "创建智能融合后台任务失败")

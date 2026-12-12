@@ -266,7 +266,7 @@ func (s *Service) callAnthropic(
 	}
 	payload := map[string]any{
 		"model":      modelName,
-		"max_tokens": 4096,
+		"max_tokens": 16384,
 		"system":     strings.Join(sysParts, "\n\n"),
 		"messages":   apiMsgs,
 	}
