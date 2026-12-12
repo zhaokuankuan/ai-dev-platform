@@ -198,11 +198,13 @@ body,
 }
 
 .app-sider.collapsed .app-side-nav,
+.app-sider.collapsed .app-side-nav.semi-navigation-collapsed,
 .app-sider.collapsed .app-side-nav .semi-navigation-inner,
 .app-sider.collapsed .app-side-nav .semi-navigation-list,
 .app-sider.collapsed .app-side-nav .semi-navigation-list-wrapper {
   width: 100% !important;
   min-width: 0 !important;
+  max-width: 100% !important;
   padding: 0 !important;
 }
 
