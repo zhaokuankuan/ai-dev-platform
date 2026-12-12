@@ -43,7 +43,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress, auth.PermDevBackToPending,
 		auth.PermProjectView, auth.PermProjectCreate,
 		auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse,
-		auth.PermTermList, auth.PermTermConnect, auth.PermNodeManage, auth.PermNodeGovernance, auth.PermUsageView,
+		auth.PermTermList, auth.PermTermConnect, auth.PermNodeManage, auth.PermUsageView,
 	}
 	pmQAGlobalPerms := []string{
 		auth.PermDashboardView,
@@ -124,7 +124,6 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermUsageView:      true,
 		auth.PermTermConnect:    true,
 		auth.PermNodeManage:     true,
-		auth.PermNodeGovernance: true,
 	}
 
 	roleByCode := map[string]model.Role{}

@@ -39,7 +39,7 @@ interface NavEntry {
   text: string;
   path: string;
   icon: React.ReactNode;
-  perm?: string;
+  perm?: string | string[];
   badge?: string;
 }
 
@@ -74,7 +74,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
       { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
-      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer />, perm: 'node:governance' },
+      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer />, perm: ['node:manage', 'node:governance'] },
       { key: '/mcp', text: 'MCP 接入', path: '/mcp', icon: <IconCode />, perm: 'mcp:use' },
     ],
   },
@@ -128,7 +128,16 @@ export const AppShell: React.FC = () => {
     () =>
       NAV_GROUPS.map((g) => ({
         ...g,
-        items: g.items.filter((it) => !it.perm || hasPerm(it.perm)),
+        items: g.items
+          .filter((it) => {
+            if (!it.perm) return true;
+            return Array.isArray(it.perm) ? it.perm.some((p) => hasPerm(p)) : hasPerm(it.perm);
+          })
+          .map((it) =>
+            it.key === '/nodes' && !hasPerm('node:governance')
+              ? { ...it, text: '执行节点管理' }
+              : it
+          ),
       })).filter((g) => g.items.length > 0),
     [hasPerm]
   );

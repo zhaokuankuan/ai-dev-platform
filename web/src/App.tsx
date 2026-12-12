@@ -52,10 +52,11 @@ const ProtectedLayout: React.FC = () => {
   return <AppShell />;
 };
 
-const RequirePerm: React.FC<{ perm: string; children: React.ReactNode }> = ({ perm, children }) => {
+const RequirePerm: React.FC<{ perm: string | string[]; children: React.ReactNode }> = ({ perm, children }) => {
   const { hasPerm } = useAuthStore();
   const navigate = useNavigate();
-  if (!hasPerm(perm)) {
+  const perms = Array.isArray(perm) ? perm : [perm];
+  if (!perms.some((p) => hasPerm(p))) {
     return (
       <div
         style={{
@@ -70,7 +71,7 @@ const RequirePerm: React.FC<{ perm: string; children: React.ReactNode }> = ({ pe
         <Empty
           image={<IconSafe style={{ fontSize: 56, color: 'var(--semi-color-warning)' }} />}
           title="无权限访问该页面 (403)"
-          description={`当前账号缺少所需权限（${perm}），请联系系统管理员分配角色或返回项目看板。`}
+          description={`当前账号缺少所需权限（${perms.join(' / ')}），请联系系统管理员分配角色或返回项目看板。`}
         >
           <Button theme="solid" type="primary" onClick={() => navigate('/')}>
             返回项目看板
@@ -98,7 +99,7 @@ export const App: React.FC = () => {
           <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />
           <Route path="exec" element={<RequirePerm perm="term:list"><WebTermPage /></RequirePerm>} />
           <Route path="workflows" element={<RequirePerm perm="workflow:view"><WorkflowsPage /></RequirePerm>} />
-          <Route path="nodes" element={<RequirePerm perm="node:governance"><NodesAndGovernancePage /></RequirePerm>} />
+          <Route path="nodes" element={<RequirePerm perm={['node:manage', 'node:governance']}><NodesAndGovernancePage /></RequirePerm>} />
           <Route path="mcp" element={<RequirePerm perm="mcp:use"><MCPPage /></RequirePerm>} />
           <Route path="im-notify" element={<RequirePerm perm="im:manage"><IMNotifyPage /></RequirePerm>} />
           <Route path="usage" element={<RequirePerm perm="usage:view"><UsagePage /></RequirePerm>} />

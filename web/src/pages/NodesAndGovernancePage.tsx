@@ -20,9 +20,13 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconCopy, IconDelete, IconEyeOpened, IconPlus, IconRefresh, IconSend, IconSync } from '@douyinfe/semi-icons';
 import { AgentNode, EnrollmentCode, v1Api } from '../api/v1';
+import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
 
 export const NodesAndGovernancePage: React.FC = () => {
+  const { hasPerm } = useAuthStore();
+  const canManageNodes = hasPerm('node:manage');
+  const canGov = hasPerm('node:governance');
   const [agents, setAgents] = useState<AgentNode[]>([]);
   const [codes, setCodes] = useState<EnrollmentCode[]>([]);
   const [serverURL, setServerURL] = useState(window.location.origin);
@@ -57,31 +61,39 @@ export const NodesAndGovernancePage: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ag, ac, ro, rm, sk, ev, eo] = await Promise.all([
-        v1Api.listAgents(),
-        v1Api.listAccessCodes(),
-        v1Api.rulesOverview(),
-        v1Api.rulesMatrix(),
-        v1Api.listSkills(),
-        v1Api.listEnvVars(),
-        v1Api.envOverview(),
-      ]);
-      setAgents(ag.items || []);
-      setCodes(ac.items || []);
-      if (ac.server_url) setServerURL(ac.server_url);
-      setRuleCur(ro.current || null);
-      setRuleText(ro.current?.content || '');
-      setRuleNodes(ro.nodes || []);
-      setRuleMatrix(rm.rows || []);
-      setSkills(sk.items || []);
-      setEnvVars(ev.items || []);
-      setEnvNodes(eo.nodes || []);
+      const nodePromise = canManageNodes
+        ? Promise.all([v1Api.listAgents(), v1Api.listAccessCodes()]).then(([ag, ac]) => {
+            setAgents(ag.items || []);
+            setCodes(ac.items || []);
+            if (ac.server_url) setServerURL(ac.server_url);
+          })
+        : Promise.resolve();
+
+      const govPromise = canGov
+        ? Promise.all([
+            v1Api.rulesOverview(),
+            v1Api.rulesMatrix(),
+            v1Api.listSkills(),
+            v1Api.listEnvVars(),
+            v1Api.envOverview(),
+          ]).then(([ro, rm, sk, ev, eo]) => {
+            setRuleCur(ro.current || null);
+            setRuleText(ro.current?.content || '');
+            setRuleNodes(ro.nodes || []);
+            setRuleMatrix(rm.rows || []);
+            setSkills(sk.items || []);
+            setEnvVars(ev.items || []);
+            setEnvNodes(eo.nodes || []);
+          })
+        : Promise.resolve();
+
+      await Promise.all([nodePromise, govPromise]);
     } catch {
       // ignore
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManageNodes, canGov]);
 
   useEffect(() => {
     loadAll();
@@ -95,15 +107,16 @@ export const NodesAndGovernancePage: React.FC = () => {
     <div>
       <div className="page-toolbar">
         <Typography.Title heading={4} style={{ margin: 0 }}>
-          节点管理、全局规则、Skill 与托管环境变量中心
+          {canGov ? '节点管理、全局规则、Skill 与托管环境变量中心' : '执行节点管理与客户端接入'}
         </Typography.Title>
         <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
           刷新全部
         </Button>
       </div>
 
-      <Tabs type="line">
+      <Tabs type="line" defaultActiveKey={canManageNodes ? 'nodes' : 'rules'}>
         {/* Tab 1: Nodes */}
+        {canManageNodes && (
         <TabPane tab={`执行节点 (${agents.length})`} itemKey="nodes">
           <Table
             rowKey="agent_id"
@@ -171,8 +184,10 @@ export const NodesAndGovernancePage: React.FC = () => {
             ]}
           />
         </TabPane>
+        )}
 
         {/* Tab 2: Enrollment Codes */}
+        {canManageNodes && (
         <TabPane tab={`对接码与安装指引 (${codes.length})`} itemKey="codes">
           <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Typography.Text type="secondary">
@@ -215,8 +230,10 @@ export const NodesAndGovernancePage: React.FC = () => {
             ]}
           />
         </TabPane>
+        )}
 
         {/* Tab 3: Global Rules CLAUDE.md */}
+        {canGov && (
         <TabPane tab="全局规则 (CLAUDE.md)" itemKey="rules">
           <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 14 }}>
             <Card
@@ -317,8 +334,10 @@ export const NodesAndGovernancePage: React.FC = () => {
             </Card>
           </div>
         </TabPane>
+        )}
 
         {/* Tab 4: Skill Center */}
+        {canGov && (
         <TabPane tab={`Skill 中心 (${skills.length})`} itemKey="skills">
           <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
             <Button theme="solid" icon={<IconPlus />} onClick={() => setSkillModal(true)}>
@@ -364,8 +383,10 @@ export const NodesAndGovernancePage: React.FC = () => {
             ]}
           />
         </TabPane>
+        )}
 
         {/* Tab 5: Managed Node Env */}
+        {canGov && (
         <TabPane tab={`托管环境变量 (${envVars.length})`} itemKey="env">
           <Banner
             type="info"
@@ -426,6 +447,7 @@ export const NodesAndGovernancePage: React.FC = () => {
             ]}
           />
         </TabPane>
+        )}
       </Tabs>
 
       {/* Modals */}
