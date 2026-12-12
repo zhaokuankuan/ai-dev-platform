@@ -155,7 +155,11 @@ export const AppShell: React.FC = () => {
         const isExpanded = openKeys.includes(g.key);
         return {
           itemKey: g.key,
-          icon: <span className={`app-nav-l1-icon accent-${g.accent}`}>{g.icon}</span>,
+          icon: (
+            <span className={`app-nav-l1-icon accent-${g.accent} ${isCurrentGroup ? 'is-active-group' : ''}`}>
+              {g.icon}
+            </span>
+          ),
           text: (
             <span className={`app-nav-l1-label ${isCurrentGroup ? 'is-current-group' : ''}`}>
               <span>{g.title}</span>
@@ -233,13 +237,19 @@ export const AppShell: React.FC = () => {
           />
         </div>
 
-        {!siderCollapsed && (
+        {!siderCollapsed ? (
           <div className="app-sider-footer">
             <div className="app-sider-status">
               <span className="app-status-dot" />
               <span>控制面运行正常</span>
             </div>
             <span className="app-sider-ver">{brand.version_label || 'v1.0'}</span>
+          </div>
+        ) : (
+          <div className="app-sider-footer collapsed">
+            <Tooltip content={`控制面运行正常 · ${brand.version_label || 'v1.0'}`} position="right">
+              <span className="app-status-dot" />
+            </Tooltip>
           </div>
         )}
       </aside>
