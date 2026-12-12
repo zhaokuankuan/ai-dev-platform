@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"ai-dev-platform/server/internal/asyncjob"
 	"ai-dev-platform/server/internal/auth"
 	"ai-dev-platform/server/internal/complex"
 	"ai-dev-platform/server/internal/config"
@@ -74,11 +75,13 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler := term.NewHandler(db, termHub, authSvc, audit, telemetry)
 	wfSvc := workflow.NewService(db, termHub)
 	wfHandler := workflow.NewHandler(db, wfSvc, termHub, audit)
+	jobMgr := asyncjob.NewManager(db)
+	jobHandler := asyncjob.NewHandler(db, jobMgr)
 	qaSvc := qa.NewService(db, cfg, termHub, llmSvc, wfSvc)
-	qaHandler := qa.NewHandler(db, qaSvc, audit)
+	qaHandler := qa.NewHandler(db, qaSvc, jobMgr, audit)
 	wfSvc.OnTestEnvHealthy = qaSvc.RunAutoSmokeGate
 	planSvc := planning.NewService(db, llmSvc, reqHandler.Service())
-	planHandler := planning.NewHandler(db, planSvc, audit)
+	planHandler := planning.NewHandler(db, planSvc, jobMgr, audit)
 	mcpSrv := mcp.NewServer(db, reqHandler.Service(), scSvc, termHub, telemetry)
 	mcpHandler := mcp.NewHandler(db, mcpSrv, audit)
 
@@ -90,7 +93,19 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	scHandler.OnRequirementCreated = autoTrigger
 	planSvc.OnRequirementCreated = autoTrigger
 	reqHandler.OnSyncPRD = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
-		_, _ = planSvc.SyncRequirementToDoc(tenantID, userID, userName, projectID, 0, reqID)
+		_, _ = jobMgr.Start(asyncjob.StartSpec{
+			TenantID:      tenantID,
+			ProjectID:     projectID,
+			Kind:          asyncjob.KindPRDSync,
+			Title:         fmt.Sprintf("验收反哺：需求 #%d 同步到全景 PRD", reqID),
+			InitialMsg:    fmt.Sprintf("正在后台将已验收需求 #%d 合并进项目全景 PRD...", reqID),
+			TargetPath:    fmt.Sprintf("/planning?project_id=%d", projectID),
+			CreatedBy:     userID,
+			CreatedByName: userName,
+		}, func(report func(string)) (any, error) {
+			report(fmt.Sprintf("大模型正在将需求 #%d 的新功能与接口规则增量融合至全景 PRD...", reqID))
+			return planSvc.SyncRequirementToDoc(tenantID, userID, userName, projectID, 0, reqID)
+		})
 	}
 	projHandler.OnProjectCreated = func(tenantID, projectID uint64, userName string) {
 		_, _, _ = planSvc.InitStandardDocs(tenantID, projectID, userName)
@@ -156,6 +171,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	wfHandler.RegisterRoutes(protected)
 	qaHandler.RegisterProtectedRoutes(protected)
 	planHandler.RegisterRoutes(protected)
+	jobHandler.RegisterRoutes(protected)
 	mcpHandler.RegisterProtectedRoutes(protected)
 	complexHandler.RegisterRoutes(protected)
 	govHandler.RegisterRoutes(protected)

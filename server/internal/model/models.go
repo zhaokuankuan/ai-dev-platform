@@ -398,6 +398,7 @@ func AllModels() []any {
 		&ProjectDoc{},
 		&ProjectDocRevision{},
 		&ProjectEpic{},
+		&AsyncJob{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

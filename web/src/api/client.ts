@@ -22,9 +22,17 @@ export function setStoredToken(token: string) {
 
 export const http = axios.create({
   baseURL: '/api/v1',
-  timeout: 20000,
+  timeout: 30000,
   withCredentials: true,
 });
+
+export function notifyJobStarted(job?: AsyncJob) {
+  try {
+    window.dispatchEvent(new CustomEvent('aidev:job-started', { detail: job }));
+  } catch {
+    // ignore
+  }
+}
 
 http.interceptors.request.use((cfg) => {
   const token = getStoredToken();
@@ -552,6 +560,8 @@ export interface DecomposedReqItem {
 }
 
 export interface DecomposeResult {
+  doc_id?: number;
+  epic_id?: number;
   suggested_epic: {
     title: string;
     version_tag: string;
@@ -559,6 +569,30 @@ export interface DecomposeResult {
     priority: string;
   };
   requirements: DecomposedReqItem[];
+}
+
+export interface AsyncJob<T = any> {
+  id: number;
+  tenant_id: number;
+  project_id: number;
+  kind: 'ai_decompose' | 'ai_bootstrap_prd' | 'prd_sync' | 'qa_ai_gen' | 'qa_run' | string;
+  title: string;
+  status: 'running' | 'succeeded' | 'failed';
+  progress_msg: string;
+  result?: T;
+  error_msg?: string;
+  target_path?: string;
+  created_by: number;
+  created_by_name: string;
+  started_at: string;
+  finished_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AsyncJobAck {
+  job: AsyncJob;
+  async: boolean;
 }
 
 export interface FlowColumn {
@@ -745,9 +779,9 @@ export const api = {
   qaRunTests: (
     pid: number,
     data: { suite_id?: number; case_ids?: number[]; smoke_only?: boolean; requirement_id?: number; base_url?: string }
-  ) => http.post<never, { run: QATestRun; items: QATestRunItem[] }>(`/projects/${pid}/qa/run`, data),
+  ) => http.post<never, AsyncJobAck>(`/projects/${pid}/qa/run`, data),
   qaAIGenerateCases: (pid: number, data: { suite_id?: number; requirement_id?: number; extra_prompt?: string }) =>
-    http.post<never, { items: QATestCase[]; count: number }>(`/projects/${pid}/qa/ai-generate-cases`, data),
+    http.post<never, AsyncJobAck>(`/projects/${pid}/qa/ai-generate-cases`, data),
   qaListRuns: (pid: number) => http.get<never, { items: QATestRun[] }>(`/projects/${pid}/qa/runs`),
   qaGetRunDetail: (runId: number) => http.get<never, { run: QATestRun; items: QATestRunItem[] }>(`/qa/runs/${runId}`),
   qaFixWithAI: (runId: number) =>
@@ -769,9 +803,9 @@ export const api = {
   planInitTemplate: (pid: number) =>
     http.post<never, { docs: ProjectDoc[]; epics: ProjectEpic[] }>(`/projects/${pid}/docs/init-template`),
   planAIBootstrapPRD: (pid: number) =>
-    http.post<never, { items: ProjectDoc[] }>(`/projects/${pid}/docs/ai-bootstrap`),
+    http.post<never, AsyncJobAck>(`/projects/${pid}/docs/ai-bootstrap`),
   planSyncFromReq: (pid: number, docId: number, requirement_id: number) =>
-    http.post<never, ProjectDoc>(`/projects/${pid}/docs/${docId}/sync-from-req`, { requirement_id }),
+    http.post<never, AsyncJobAck>(`/projects/${pid}/docs/${docId}/sync-from-req`, { requirement_id }),
 
   planListEpics: (pid: number) =>
     http.get<never, { items: ProjectEpic[]; unassigned_requirements: ProjectEpic['requirements'] }>(`/projects/${pid}/epics`),
@@ -783,7 +817,20 @@ export const api = {
   planAssignEpicReqs: (pid: number, epicId: number, requirement_ids: number[]) =>
     http.post<never, { updated: number; epic_id: number }>(`/projects/${pid}/epics/${epicId}/assign`, { requirement_ids }),
   planAIDecompose: (pid: number, data: { doc_id?: number; epic_id?: number; extra_prompt?: string }) =>
-    http.post<never, DecomposeResult>(`/projects/${pid}/epics/ai-decompose`, data),
+    http.post<never, AsyncJobAck>(`/projects/${pid}/epics/ai-decompose`, data),
+
+  // Generic Background Async Jobs
+  listJobs: (
+    params?: { project_id?: number; kind?: string; status?: string; limit?: number; include_result?: number },
+    silent = true
+  ) =>
+    http.get<never, { items: AsyncJob[]; running_count: number }>('/jobs', {
+      params,
+      ...(silent ? ({ silent: true } as any) : {}),
+    }),
+  getJob: <T = any>(jobId: number, silent = true) =>
+    http.get<never, AsyncJob<T>>(`/jobs/${jobId}`, silent ? ({ silent: true } as any) : undefined),
+  deleteJob: (jobId: number) => http.delete(`/jobs/${jobId}`),
   planBatchCommit: (
     pid: number,
     data: {

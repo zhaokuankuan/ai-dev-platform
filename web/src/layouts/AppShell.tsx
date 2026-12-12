@@ -30,6 +30,7 @@ import {
 import { useAuthStore } from '../stores/authStore';
 import { UIStyle, useUIStore } from '../stores/uiStore';
 import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
+import { AsyncJobsIndicator } from '../components/AsyncJobsIndicator';
 
 interface NavEntry {
   key: string;
@@ -272,6 +273,7 @@ export const AppShell: React.FC = () => {
           </div>
 
           <div className="app-header-right">
+            <AsyncJobsIndicator />
             <Dropdown
               trigger="click"
               render={

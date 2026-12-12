@@ -655,7 +655,7 @@ func (s *Service) AIGenerateCases(tenantID, userID uint64, userName string, proj
   }
 }`)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
 		{Role: "system", Content: "你是资深测试架构师，专精自动化接口测试、单元测试和 Playwright E2E 测试。请严格只返回合法的 JSON 数组。"},

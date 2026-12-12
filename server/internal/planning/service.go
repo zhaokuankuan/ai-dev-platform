@@ -240,7 +240,7 @@ func (s *Service) AIBootstrapPRD(tenantID, userID uint64, userName string, proje
   {"doc_type": "roadmap", "title": "5. 非功能要求与版本路线图", "content_md": "..."}
 ]`, proj.Name, proj.Name, proj.Code, proj.Description, proj.TechStack, proj.TestEnvURL, proj.CodingRules, strings.Join(fixLines, "\n"), strings.Join(reqLines, "\n"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
 		{Role: "system", Content: "你是资深产品架构师。请基于真实项目资料提炼精炼、结构化的中文项目全景 PRD，只输出合法 JSON 数组。"},
@@ -362,7 +362,7 @@ func (s *Service) SyncRequirementToDoc(tenantID, userID uint64, userName string,
 【交付与验收记录】
 %s`, req.ID, req.Title, doc.Title, doc.ContentMD, req.ID, req.Title, req.BodyMD, strings.Join(logLines, "\n"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
 		{Role: "system", Content: "你是资深产品技术文档维护专家，擅长增量更新活文档（Living PRD）。只输出更新后的完整 Markdown。"},
@@ -496,7 +496,7 @@ func (s *Service) AIDecompose(tenantID, userID uint64, userName string, projectI
 注意：category 取值 1=功能开发, 2=Bug修复, 4=自动化测试；depends_on_indices 只能引用序号更小的 index（不能形成环）。`,
 		proj.Name, proj.TechStack, prdCtx, focusBlock.String(), strings.Join(existLines, "\n"), fallback(extraPrompt, "按底座/数据模型 → 后端接口 → 前端页面与验收顺序合理拆解"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
 		{Role: "system", Content: "你是资深软件架构师与敏捷产品经理，擅长把宏观 PRD 拆解为高质量原子需求与 DAG 依赖链。严格只输出合法 JSON 对象。"},

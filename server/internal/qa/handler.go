@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ai-dev-platform/server/internal/asyncjob"
 	"ai-dev-platform/server/internal/auth"
 	"ai-dev-platform/server/internal/httpx"
 	"ai-dev-platform/server/internal/model"
@@ -18,11 +19,12 @@ import (
 type Handler struct {
 	db    *gorm.DB
 	svc   *Service
+	jobs  *asyncjob.Manager
 	audit *auth.AuditLogger
 }
 
-func NewHandler(db *gorm.DB, svc *Service, audit *auth.AuditLogger) *Handler {
-	return &Handler{db: db, svc: svc, audit: audit}
+func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, audit *auth.AuditLogger) *Handler {
+	return &Handler{db: db, svc: svc, jobs: jobs, audit: audit}
 }
 
 func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
@@ -389,13 +391,45 @@ func (h *Handler) runTests(c *gin.Context) {
 	if body.TriggerSource == "" {
 		body.TriggerSource = "manual"
 	}
-	run, items, err := h.svc.RunTests(p.User.TenantID, p.User.ID, p.User.Nickname, body)
-	if err != nil {
-		httpx.BadRequest(c, err.Error())
+	if c.Query("sync") == "1" || h.jobs == nil {
+		run, items, err := h.svc.RunTests(p.User.TenantID, p.User.ID, p.User.Nickname, body)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		h.audit.Record(c, "质量测试", "执行自动化测试", fmt.Sprintf("项目 #%d 执行 Run #%d（%s -> %s）", pid, run.ID, run.SuiteName, run.Status), "")
+		httpx.OK(c, gin.H{"run": run, "items": items})
 		return
 	}
-	h.audit.Record(c, "质量测试", "执行自动化测试", fmt.Sprintf("项目 #%d 执行 Run #%d（%s -> %s）", pid, run.ID, run.SuiteName, run.Status), "")
-	httpx.OK(c, gin.H{"run": run, "items": items})
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	reqCopy := body
+	title := fmt.Sprintf("执行自动化测试（项目 #%d）", pid)
+	if reqCopy.SmokeOnly {
+		title = fmt.Sprintf("执行 P0 冒烟回归（项目 #%d）", pid)
+	}
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindQARun,
+		Title:         title,
+		InitialMsg:    "已调度执行节点运行 API / 单测 / Playwright E2E 自动化测试...",
+		TargetPath:    "/qa",
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("正在本地节点执行自动化测试套件与截图采集，请稍候...")
+		run, items, err := h.svc.RunTests(tenantID, userID, userName, reqCopy)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"run": run, "items": items}, nil
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建自动化测试后台任务失败")
+		return
+	}
+	h.audit.Record(c, "质量测试", "执行自动化测试", fmt.Sprintf("项目 #%d 已启动后台自动化测试任务 #%d", pid, job.ID), "")
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }
 
 func (h *Handler) aiGenerateCases(c *gin.Context) {
@@ -407,13 +441,41 @@ func (h *Handler) aiGenerateCases(c *gin.Context) {
 		ExtraPrompt   string `json:"extra_prompt"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	items, err := h.svc.AIGenerateCases(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.SuiteID, body.RequirementID, body.ExtraPrompt)
-	if err != nil {
-		httpx.BadRequest(c, err.Error())
+	if c.Query("sync") == "1" || h.jobs == nil {
+		items, err := h.svc.AIGenerateCases(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.SuiteID, body.RequirementID, body.ExtraPrompt)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		h.audit.Record(c, "质量测试", "AI 生成用例", fmt.Sprintf("项目 #%d AI 生成 %d 条自动化测试用例", pid, len(items)), "")
+		httpx.OK(c, gin.H{"items": items, "count": len(items)})
 		return
 	}
-	h.audit.Record(c, "质量测试", "AI 生成用例", fmt.Sprintf("项目 #%d AI 生成 %d 条自动化测试用例", pid, len(items)), "")
-	httpx.OK(c, gin.H{"items": items, "count": len(items)})
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	suiteID, reqID, extra := body.SuiteID, body.RequirementID, body.ExtraPrompt
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindQAAIGen,
+		Title:         fmt.Sprintf("AI 一键生成测试用例（项目 #%d）", pid),
+		InitialMsg:    "正在读取项目规范、测试夹具与需求上下文，准备生成自动化用例...",
+		TargetPath:    "/qa",
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("大模型正在编写 API / 单测 / Playwright E2E 用例并入库（通常需 25～60 秒）...")
+		items, err := h.svc.AIGenerateCases(tenantID, userID, userName, pid, suiteID, reqID, extra)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"items": items, "count": len(items)}, nil
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建 AI 生成用例后台任务失败")
+		return
+	}
+	h.audit.Record(c, "质量测试", "AI 生成用例", fmt.Sprintf("项目 #%d 已启动后台 AI 生成用例任务 #%d", pid, job.ID), "")
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }
 
 func decodeRunScreenshots(r *model.TestRun) {

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ai-dev-platform/server/internal/asyncjob"
 	"ai-dev-platform/server/internal/auth"
 	"ai-dev-platform/server/internal/httpx"
 	"ai-dev-platform/server/internal/model"
@@ -15,11 +16,12 @@ import (
 type Handler struct {
 	db    *gorm.DB
 	svc   *Service
+	jobs  *asyncjob.Manager
 	audit *auth.AuditLogger
 }
 
-func NewHandler(db *gorm.DB, svc *Service, audit *auth.AuditLogger) *Handler {
-	return &Handler{db: db, svc: svc, audit: audit}
+func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, audit *auth.AuditLogger) *Handler {
+	return &Handler{db: db, svc: svc, jobs: jobs, audit: audit}
 }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
@@ -209,13 +211,40 @@ func (h *Handler) initTemplate(c *gin.Context) {
 func (h *Handler) aiBootstrapPRD(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	docs, err := h.svc.AIBootstrapPRD(p.User.TenantID, p.User.ID, p.User.Nickname, pid)
-	if err != nil {
-		httpx.BadRequest(c, err.Error())
+	if c.Query("sync") == "1" || h.jobs == nil {
+		docs, err := h.svc.AIBootstrapPRD(p.User.TenantID, p.User.ID, p.User.Nickname, pid)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		h.audit.Record(c, "全景规划", "AI 生成全景 PRD", fmt.Sprintf("项目 #%d 由 AI 反推生成 %d 章节全景 PRD", pid, len(docs)), "")
+		httpx.OK(c, gin.H{"items": docs})
 		return
 	}
-	h.audit.Record(c, "全景规划", "AI 生成全景 PRD", fmt.Sprintf("项目 #%d 由 AI 反推生成 %d 章节全景 PRD", pid, len(docs)), "")
-	httpx.OK(c, gin.H{"items": docs})
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindAIBootstrapPRD,
+		Title:         fmt.Sprintf("AI 逆向生成全景 PRD（项目 #%d）", pid),
+		InitialMsg:    "正在扫描项目历史需求、开发规范与测试资料，调用大模型撰写 5 章节全景 PRD...",
+		TargetPath:    fmt.Sprintf("/planning?project_id=%d", pid),
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("大模型正在分析项目现状并撰写 5 章节全景 PRD（通常需 30～90 秒）...")
+		docs, err := h.svc.AIBootstrapPRD(tenantID, userID, userName, pid)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"items": docs, "count": len(docs)}, nil
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建后台任务失败")
+		return
+	}
+	h.audit.Record(c, "全景规划", "AI 生成全景 PRD", fmt.Sprintf("项目 #%d 已启动后台 AI 逆向生成 PRD 任务 #%d", pid, job.ID), "")
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }
 
 func (h *Handler) syncFromReq(c *gin.Context) {
@@ -229,12 +258,35 @@ func (h *Handler) syncFromReq(c *gin.Context) {
 		httpx.BadRequest(c, "请指定要同步的需求 ID")
 		return
 	}
-	doc, err := h.svc.SyncRequirementToDoc(p.User.TenantID, p.User.ID, p.User.Nickname, pid, docID, body.RequirementID)
-	if err != nil {
-		httpx.BadRequest(c, err.Error())
+	if c.Query("sync") == "1" || h.jobs == nil {
+		doc, err := h.svc.SyncRequirementToDoc(p.User.TenantID, p.User.ID, p.User.Nickname, pid, docID, body.RequirementID)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		httpx.OK(c, doc)
 		return
 	}
-	httpx.OK(c, doc)
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	reqID := body.RequirementID
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindPRDSync,
+		Title:         fmt.Sprintf("需求 #%d 交付反哺全景 PRD", reqID),
+		InitialMsg:    fmt.Sprintf("正在将需求 #%d 的交付变更增量融合到全景 PRD...", reqID),
+		TargetPath:    fmt.Sprintf("/planning?project_id=%d", pid),
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report(fmt.Sprintf("大模型正在把需求 #%d 的功能与规则合并进全景 PRD...", reqID))
+		return h.svc.SyncRequirementToDoc(tenantID, userID, userName, pid, docID, reqID)
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建后台同步任务失败")
+		return
+	}
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }
 
 // ==================== Epics / Milestones ====================
@@ -415,12 +467,56 @@ func (h *Handler) aiDecompose(c *gin.Context) {
 		ExtraPrompt string `json:"extra_prompt"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	res, err := h.svc.AIDecompose(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.DocID, body.EpicID, body.ExtraPrompt)
-	if err != nil {
-		httpx.BadRequest(c, err.Error())
+	if c.Query("sync") == "1" || h.jobs == nil {
+		res, err := h.svc.AIDecompose(p.User.TenantID, p.User.ID, p.User.Nickname, pid, body.DocID, body.EpicID, body.ExtraPrompt)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		httpx.OK(c, res)
 		return
 	}
-	httpx.OK(c, res)
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	docID, epicID, extra := body.DocID, body.EpicID, body.ExtraPrompt
+	title := fmt.Sprintf("AI 拆解史诗需求（项目 #%d）", pid)
+	if epicID > 0 {
+		var ep model.ProjectEpic
+		if h.db.Select("title, version_tag").First(&ep, epicID).Error == nil && ep.Title != "" {
+			title = fmt.Sprintf("AI 拆解：%s %s", ep.VersionTag, ep.Title)
+		}
+	} else if docID > 0 {
+		var d model.ProjectDoc
+		if h.db.Select("title").First(&d, docID).Error == nil && d.Title != "" {
+			title = fmt.Sprintf("AI 拆解：%s", d.Title)
+		}
+	}
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindAIDecompose,
+		Title:         strings.TrimSpace(title),
+		InitialMsg:    "正在读取项目全景 PRD 与已有需求，准备调用大模型拆解原子需求与依赖链...",
+		TargetPath:    fmt.Sprintf("/planning?project_id=%d", pid),
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("大模型正在后台深度拆解子需求并规划 DAG 前置依赖链（通常需 30～90 秒，可安全关闭弹窗或切换页面）...")
+		res, err := h.svc.AIDecompose(tenantID, userID, userName, pid, docID, epicID, extra)
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{
+			"doc_id":         docID,
+			"epic_id":        epicID,
+			"suggested_epic": res.SuggestedEpic,
+			"requirements":   res.Requirements,
+		}, nil
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建后台拆解任务失败")
+		return
+	}
+	httpx.OK(c, gin.H{"job": job, "async": true})
 }
 
 func (h *Handler) batchCommit(c *gin.Context) {

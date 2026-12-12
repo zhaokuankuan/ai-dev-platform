@@ -10,6 +10,7 @@ import {
   Select,
   SideSheet,
   Space,
+  Spin,
   Switch,
   TabPane,
   Table,
@@ -32,6 +33,8 @@ import {
 } from '@douyinfe/semi-icons';
 import {
   api,
+  AsyncJob,
+  notifyJobStarted,
   ProjectItem,
   QATestCase,
   QATestFixture,
@@ -106,6 +109,7 @@ export const QACenterPage: React.FC = () => {
   const [running, setRunning] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
   const [fixingRunId, setFixingRunId] = useState<number | null>(null);
+  const [qaJobs, setQaJobs] = useState<AsyncJob[]>([]);
 
   // Suite modal
   const [suiteModalOpen, setSuiteModalOpen] = useState(false);
@@ -182,9 +186,39 @@ export const QACenterPage: React.FC = () => {
     }
   }, [projectId, selectedSuiteId, typeFilter, keyword]);
 
+  const loadQAJobs = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await api.listJobs({ project_id: projectId, kind: 'qa_run,qa_ai_gen', status: 'running', limit: 6 }, true);
+      setQaJobs(res.items || []);
+    } catch {
+      // ignore
+    }
+  }, [projectId]);
+
   useEffect(() => {
     loadAll();
-  }, [loadAll]);
+    loadQAJobs();
+  }, [loadAll, loadQAJobs]);
+
+  useEffect(() => {
+    if (!projectId || qaJobs.length === 0) return;
+    const t = window.setInterval(loadQAJobs, 2500);
+    return () => window.clearInterval(t);
+  }, [projectId, qaJobs.length, loadQAJobs]);
+
+  useEffect(() => {
+    const onFinished = (e: Event) => {
+      const job = (e as CustomEvent<AsyncJob>).detail;
+      if (!job || job.project_id !== projectId) return;
+      if (job.kind === 'qa_run' || job.kind === 'qa_ai_gen') {
+        loadQAJobs();
+        loadAll();
+      }
+    };
+    window.addEventListener('aidev:job-finished', onFinished);
+    return () => window.removeEventListener('aidev:job-finished', onFinished);
+  }, [projectId, loadAll, loadQAJobs]);
 
   const openRunDetail = async (runId: number) => {
     const res = await api.qaGetRunDetail(runId);
@@ -197,14 +231,9 @@ export const QACenterPage: React.FC = () => {
     setRunning(true);
     try {
       const res = await api.qaRunTests(projectId, opts);
-      if (res.run.status === 'passed') {
-        Toast.success(`Run #${res.run.id} 全部通过（${res.run.passed_count}/${res.run.total_count}）`);
-      } else {
-        Toast.warning(`Run #${res.run.id} 存在失败用例（通过 ${res.run.passed_count} / 失败 ${res.run.failed_count}）`);
-      }
-      setDetailRun(res.run);
-      setDetailItems(res.items || []);
-      loadAll();
+      notifyJobStarted(res.job);
+      loadQAJobs();
+      Toast.success('已提交后台执行自动化测试套件，完成后将自动刷新执行报告与截图');
     } finally {
       setRunning(false);
     }
@@ -357,10 +386,11 @@ export const QACenterPage: React.FC = () => {
         requirement_id: aiReqId || undefined,
         extra_prompt: aiExtraPrompt.trim() || undefined,
       });
-      Toast.success(`AI 已成功生成并入库 ${res.count} 条自动化测试用例！`);
+      notifyJobStarted(res.job);
+      loadQAJobs();
+      Toast.success('已启动后台 AI 生成自动化测试用例，完成后将自动刷新用例列表');
       setAiModalOpen(false);
       setAiExtraPrompt('');
-      loadAll();
     } finally {
       setAiGenerating(false);
     }
@@ -438,6 +468,36 @@ export const QACenterPage: React.FC = () => {
           </Button>
         </Space>
       </div>
+
+      {qaJobs.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+          {qaJobs.map((j) => (
+            <div
+              key={j.id}
+              style={{
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: 'var(--semi-color-primary-light-default)',
+                border: '1px solid var(--semi-color-primary-light-active)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <Space spacing={8}>
+                <Spin size="small" />
+                <b>{j.title}</b>
+                <span style={{ fontSize: 12.5, color: 'var(--semi-color-text-1)' }}>{j.progress_msg}</span>
+              </Space>
+              <Typography.Text type="tertiary" size="small">
+                后台运行中，完成后自动刷新列表与测试报告
+              </Typography.Text>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="kpi-grid">

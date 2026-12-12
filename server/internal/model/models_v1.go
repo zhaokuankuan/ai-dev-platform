@@ -813,3 +813,25 @@ type ProjectEpic struct {
 	ProgressPercent int     `gorm:"-" json:"progress_percent"`
 	TotalCostCNY    float64 `gorm:"-" json:"total_cost_cny"`
 }
+
+// AsyncJob tracks long-running background AI & QA operations so HTTP requests return immediately
+// and users never lose results on page refresh, navigation, or network hiccups.
+type AsyncJob struct {
+	ID            uint64     `gorm:"primaryKey" json:"id"`
+	TenantID      uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64     `gorm:"index;not null;default:0" json:"project_id"`
+	Kind          string     `gorm:"size:64;index;not null" json:"kind"` // ai_decompose | ai_bootstrap_prd | prd_sync | qa_ai_gen | qa_run
+	Title         string     `gorm:"size:256;not null" json:"title"`
+	Status        string     `gorm:"size:24;index;not null;default:'running'" json:"status"` // running | succeeded | failed
+	ProgressMsg   string     `gorm:"size:512" json:"progress_msg"`
+	ResultJSON    string     `gorm:"type:text" json:"-"`
+	Result        any        `gorm:"-" json:"result,omitempty"`
+	ErrorMsg      string     `gorm:"type:text" json:"error_msg"`
+	TargetPath    string     `gorm:"size:256" json:"target_path"`
+	CreatedBy     uint64     `json:"created_by"`
+	CreatedByName string     `gorm:"size:64" json:"created_by_name"`
+	StartedAt     time.Time  `gorm:"index" json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}

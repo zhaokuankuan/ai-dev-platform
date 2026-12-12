@@ -13,6 +13,7 @@ import {
   Select,
   SideSheet,
   Space,
+  Spin,
   Switch,
   TabPane,
   Tabs,
@@ -36,8 +37,10 @@ import {
 } from '@douyinfe/semi-icons';
 import {
   api,
+  AsyncJob,
   DecomposedReqItem,
   DecomposeResult,
+  notifyJobStarted,
   ProjectDoc,
   ProjectDocRevision,
   ProjectEpic,
@@ -65,7 +68,7 @@ const EPIC_STATUS_META: Record<string, { label: string; color: 'blue' | 'cyan' |
 
 export const PlanningPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -131,6 +134,11 @@ export const PlanningPage: React.FC = () => {
   const [syncReqId, setSyncReqId] = useState<number>(0);
   const [syncing, setSyncing] = useState(false);
 
+  // Background async jobs for this project
+  const [projJobs, setProjJobs] = useState<AsyncJob[]>([]);
+  const [activeDecJobId, setActiveDecJobId] = useState<number | null>(null);
+  const [activeDecJob, setActiveDecJob] = useState<AsyncJob<DecomposeResult> | null>(null);
+
   useEffect(() => {
     const qPid = Number(searchParams.get('project_id') || 0);
     api.myProjects().then((ps) => {
@@ -179,9 +187,113 @@ export const PlanningPage: React.FC = () => {
     }
   }, [projectId, activeDocId, selectDoc]);
 
+  const applyDecomposeResult = useCallback((res: DecomposeResult) => {
+    setDecResult(res);
+    setDecItems(res.requirements || []);
+    setDecSelectedIdx((res.requirements || []).map((r) => r.index));
+    if (res.doc_id) setDecDocId(res.doc_id);
+    if (res.epic_id) {
+      setDecEpicId(res.epic_id);
+      setDecCreateEpic(false);
+    } else if (res.suggested_epic) {
+      setDecCreateEpic(true);
+      setDecEpicTitle(res.suggested_epic.title || '');
+      setDecEpicVer(res.suggested_epic.version_tag || 'V1.2');
+      setDecEpicGoal(res.suggested_epic.goal_md || '');
+    }
+  }, []);
+
+  const openDecomposeFromJob = useCallback(
+    async (jobId: number) => {
+      const full = await api.getJob<DecomposeResult>(jobId, false);
+      if (full.status === 'succeeded' && full.result) {
+        setActiveDecJobId(null);
+        setActiveDecJob(null);
+        applyDecomposeResult(full.result);
+        setDecOpen(true);
+      } else if (full.status === 'running') {
+        setDecResult(null);
+        setActiveDecJobId(full.id);
+        setActiveDecJob(full);
+        setDecOpen(true);
+      } else if (full.status === 'failed') {
+        Toast.error(full.error_msg || 'AI 拆解任务执行失败');
+      }
+    },
+    [applyDecomposeResult]
+  );
+
+  const loadProjectJobs = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await api.listJobs(
+        { project_id: projectId, kind: 'ai_decompose,ai_bootstrap_prd,prd_sync,qa_run', limit: 8 },
+        true
+      );
+      setProjJobs(res.items || []);
+    } catch {
+      // ignore
+    }
+  }, [projectId]);
+
   useEffect(() => {
     loadAll();
+    loadProjectJobs();
   }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-open completed/running decompose job when jumped from top-bar indicator (?job_id=...)
+  useEffect(() => {
+    const qJob = Number(searchParams.get('job_id') || 0);
+    if (qJob > 0 && projectId > 0) {
+      openDecomposeFromJob(qJob);
+      const next = new URLSearchParams(searchParams);
+      next.delete('job_id');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, projectId, openDecomposeFromJob, setSearchParams]);
+
+  // Poll project jobs while any job is running
+  const hasRunningJob = projJobs.some((j) => j.status === 'running') || !!activeDecJobId;
+  useEffect(() => {
+    if (!projectId || !hasRunningJob) return;
+    const t = window.setInterval(async () => {
+      loadProjectJobs();
+      if (activeDecJobId) {
+        try {
+          const j = await api.getJob<DecomposeResult>(activeDecJobId, true);
+          setActiveDecJob(j);
+          if (j.status === 'succeeded' && j.result) {
+            setActiveDecJobId(null);
+            applyDecomposeResult(j.result);
+            Toast.success(`AI 后台拆解完成，共 ${j.result.requirements?.length || 0} 条带依赖子需求，请审核入库！`);
+          } else if (j.status === 'failed') {
+            setActiveDecJobId(null);
+            Toast.error(`AI 拆解失败：${j.error_msg || '请重试'}`);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }, 2500);
+    return () => window.clearInterval(t);
+  }, [projectId, hasRunningJob, activeDecJobId, loadProjectJobs, applyDecomposeResult]);
+
+  // Auto-refresh docs/epics when background jobs finish (triggered globally)
+  useEffect(() => {
+    const onFinished = (e: Event) => {
+      const job = (e as CustomEvent<AsyncJob>).detail;
+      if (!job || job.project_id !== projectId) return;
+      loadProjectJobs();
+      if (job.kind === 'ai_bootstrap_prd' || job.kind === 'prd_sync') {
+        loadAll();
+      }
+      if (job.kind === 'ai_decompose' && activeDecJobId === job.id) {
+        openDecomposeFromJob(job.id);
+      }
+    };
+    window.addEventListener('aidev:job-finished', onFinished);
+    return () => window.removeEventListener('aidev:job-finished', onFinished);
+  }, [projectId, activeDecJobId, loadAll, loadProjectJobs, openDecomposeFromJob]);
 
   const activeDoc = docs.find((d) => d.id === activeDocId) || null;
   const allProjectReqs = [
@@ -223,8 +335,9 @@ export const PlanningPage: React.FC = () => {
     setBootstrapping(true);
     try {
       const res = await api.planAIBootstrapPRD(projectId);
-      Toast.success(`AI 已基于项目现状反推生成 ${res.items.length} 章节全景 PRD！`);
-      await loadAll();
+      notifyJobStarted(res.job);
+      Toast.success('已启动后台 AI 逆向生成全景 PRD，完成后将自动刷新文档（可自由切换页面）');
+      loadProjectJobs();
     } finally {
       setBootstrapping(false);
     }
@@ -288,6 +401,8 @@ export const PlanningPage: React.FC = () => {
     setDecEpicId(opts?.epicId || 0);
     setDecPrompt('');
     setDecResult(null);
+    setActiveDecJobId(null);
+    setActiveDecJob(null);
     setDecItems([]);
     setDecSelectedIdx([]);
     setDecCreateEpic(!opts?.epicId);
@@ -303,16 +418,11 @@ export const PlanningPage: React.FC = () => {
         epic_id: decEpicId || undefined,
         extra_prompt: decPrompt.trim() || undefined,
       });
-      setDecResult(res);
-      setDecItems(res.requirements || []);
-      setDecSelectedIdx((res.requirements || []).map((r) => r.index));
-      if (!decEpicId && res.suggested_epic) {
-        setDecCreateEpic(true);
-        setDecEpicTitle(res.suggested_epic.title || '');
-        setDecEpicVer(res.suggested_epic.version_tag || 'V1.2');
-        setDecEpicGoal(res.suggested_epic.goal_md || '');
-      }
-      Toast.success(`AI 已拆解出 ${res.requirements.length} 条带前置依赖的原子需求，请审核确认`);
+      notifyJobStarted(res.job);
+      setActiveDecJobId(res.job.id);
+      setActiveDecJob(res.job);
+      loadProjectJobs();
+      Toast.info('已转入后台异步拆解（不会超时），可留在弹窗等待或随时关闭先处理其他工作');
     } finally {
       setDecLoading(false);
     }
@@ -355,11 +465,9 @@ export const PlanningPage: React.FC = () => {
     setRunningQA(true);
     try {
       const res = await api.qaRunTests(projectId, {});
-      if (res.run.status === 'passed') {
-        Toast.success(`全量回归通过 (${res.run.passed_count}/${res.run.total_count})，截图 ${res.run.screenshots?.length || 0} 张！`);
-      } else {
-        Toast.warning(`回归存在失败 (${res.run.passed_count}/${res.run.total_count})，请前往质量测试中心查看`);
-      }
+      notifyJobStarted(res.job);
+      loadProjectJobs();
+      Toast.success('已启动后台全量自动化回归测试，可在顶部「后台任务」或质量测试中心查看进度与截图');
     } finally {
       setRunningQA(false);
     }
@@ -404,6 +512,80 @@ export const PlanningPage: React.FC = () => {
           </Button>
         </Space>
       </div>
+
+      {/* Live Project Background Jobs Strip */}
+      {(() => {
+        const runningJobs = projJobs.filter((j) => j.status === 'running');
+        const readyDecompose = projJobs.find((j) => j.kind === 'ai_decompose' && j.status === 'succeeded');
+        if (runningJobs.length === 0 && !readyDecompose) return null;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+            {runningJobs.map((j) => (
+              <div
+                key={j.id}
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  background: 'var(--semi-color-primary-light-default)',
+                  border: '1px solid var(--semi-color-primary-light-active)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space spacing={8}>
+                  <Spin size="small" />
+                  <b>{j.title}</b>
+                  <span style={{ fontSize: 12.5, color: 'var(--semi-color-text-1)' }}>{j.progress_msg}</span>
+                </Space>
+                <Typography.Text type="tertiary" size="small">
+                  后台持久运行中（可安全切换页面或刷新）
+                </Typography.Text>
+              </div>
+            ))}
+            {readyDecompose && (
+              <div
+                style={{
+                  padding: '9px 14px',
+                  borderRadius: 8,
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  border: '1px solid rgba(16, 185, 129, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space spacing={8}>
+                  <Tag color="green" type="solid" size="small">拆解就绪</Tag>
+                  <b>{readyDecompose.title}</b>
+                  <Typography.Text type="tertiary" size="small">
+                    完成于 {formatDateTime(readyDecompose.finished_at || readyDecompose.updated_at)}
+                  </Typography.Text>
+                </Space>
+                <Space spacing={6}>
+                  <Button size="small" theme="solid" icon={<IconTickCircle />} onClick={() => openDecomposeFromJob(readyDecompose.id)}>
+                    查看拆解结果并入库
+                  </Button>
+                  <Button
+                    size="small"
+                    theme="borderless"
+                    onClick={async () => {
+                      await api.deleteJob(readyDecompose.id);
+                      loadProjectJobs();
+                    }}
+                  >
+                    忽略
+                  </Button>
+                </Space>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <Tabs type="line" activeKey={activeTab} onChange={setActiveTab}>
         {/* Tab 1: Panorama PRD Docs */}
@@ -821,10 +1003,11 @@ export const PlanningPage: React.FC = () => {
           }
           setSyncing(true);
           try {
-            const updated = await api.planSyncFromReq(projectId, activeDoc.id, syncReqId);
-            Toast.success(`已融合更新至「${updated.title}」(v${updated.version})`);
+            const res = await api.planSyncFromReq(projectId, activeDoc.id, syncReqId);
+            notifyJobStarted(res.job);
+            Toast.success('已启动后台 AI 反哺全景文档，完成后将自动刷新当前章节');
             setSyncOpen(false);
-            loadAll();
+            loadProjectJobs();
           } finally {
             setSyncing(false);
           }
@@ -911,17 +1094,38 @@ export const PlanningPage: React.FC = () => {
                 确认批量入库 ({decSelectedIdx.length} 条)
               </Button>
             </Space>
+          ) : activeDecJobId ? (
+            <Space>
+              <Button theme="light" onClick={() => setDecOpen(false)}>
+                切到后台继续运行（关闭弹窗）
+              </Button>
+            </Space>
           ) : (
             <Space>
               <Button onClick={() => setDecOpen(false)}>取消</Button>
               <Button theme="solid" icon={<IconBolt />} loading={decLoading} onClick={runAIDecompose}>
-                开始 AI 智能拆解
+                开始 AI 后台智能拆解
               </Button>
             </Space>
           )
         }
       >
-        {!decResult ? (
+        {activeDecJobId && !decResult ? (
+          <div style={{ padding: '28px 16px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+            <Spin size="large" />
+            <Typography.Title heading={5} style={{ margin: 0 }}>
+              AI 正在后台深度拆解需求（任务 #{activeDecJobId}）
+            </Typography.Title>
+            <Typography.Text type="secondary">
+              {activeDecJob?.progress_msg || '正在结合项目全景 PRD 与已有需求规划原子子需求与 DAG 依赖链...'}
+            </Typography.Text>
+            <Banner
+              type="info"
+              fullMode={false}
+              description="任务已在服务端后台持久化执行，完全不受超时限制。你可以留在此处等待自动弹出结果，也可以直接关闭弹窗去处理其他工作——完成后顶部「后台任务」与页面状态条都会自动提醒你一键审核入库。"
+            />
+          </div>
+        ) : !decResult ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Banner
               type="info"
