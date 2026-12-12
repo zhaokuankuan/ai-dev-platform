@@ -50,6 +50,7 @@ function parseBlocks(markdown: string): BlockNode[] {
   let i = 0;
 
   while (i < lines.length) {
+    const startI = i;
     const line = lines[i];
     const trimmed = line.trim();
 
@@ -168,18 +169,19 @@ function parseBlocks(markdown: string): BlockNode[] {
     }
     if (pLines.length > 0) {
       blocks.push({ type: 'paragraph', text: pLines.join('\n') });
-    } else {
-      // Safety fallback to avoid infinite loop
+    }
+    // Mathematical guarantee against any infinite loop in block parsing
+    if (i <= startI) {
       blocks.push({ type: 'paragraph', text: trimmed });
-      i++;
+      i = startI + 1;
     }
   }
 
   return blocks;
 }
 
-const INLINE_RE =
-  /(`[^`]+`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*]+)\*\*\*)|(\*\*([^*]+)\*\*)|(__([^_]+)__)|(~~([^~]+)~~)|(\*([^*\n]+)\*)/g;
+const INLINE_PATTERN =
+  '(`[^`]+`)|(\\[([^\\]]+)\\]\\(([^)\\s]+)\\))|(\\*\\*\\*([^*]+)\\*\\*\\*)|(\\*\\*([^*]+)\\*\\*)|(__([^_]+)__)|(~~([^~]+)~~)|(\\*([^*\n]+)\\*)';
 
 function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   const lines = text.split('\n');
@@ -187,21 +189,28 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     const out: React.ReactNode[] = [];
     lines.forEach((ln, idx) => {
       if (idx > 0) out.push(<br key={`${keyPrefix}-br-${idx}`} />);
-      out.push(...renderInlineSingle(ln, `${keyPrefix}-l${idx}`));
+      out.push(...renderInlineSingle(ln, `${keyPrefix}-l${idx}`, 0));
     });
     return out;
   }
-  return renderInlineSingle(text, keyPrefix);
+  return renderInlineSingle(text, keyPrefix, 0);
 }
 
-function renderInlineSingle(text: string, keyPrefix: string): React.ReactNode[] {
+function renderInlineSingle(text: string, keyPrefix: string, depth: number): React.ReactNode[] {
+  if (!text || depth > 5) {
+    return text ? [text] : [];
+  }
+  const re = new RegExp(INLINE_PATTERN, 'g');
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let seq = 0;
 
-  INLINE_RE.lastIndex = 0;
-  while ((match = INLINE_RE.exec(text)) !== null) {
+  while ((match = re.exec(text)) !== null) {
+    if (re.lastIndex <= match.index) {
+      re.lastIndex = match.index + 1;
+      continue;
+    }
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index));
     }
@@ -228,7 +237,7 @@ function renderInlineSingle(text: string, keyPrefix: string): React.ReactNode[] 
             rel={external ? 'noopener noreferrer' : undefined}
             className="md-link"
           >
-            {renderInlineSingle(label, `${k}-a`)}
+            {renderInlineSingle(label, `${k}-a`, depth + 1)}
           </a>
         );
       } else {
@@ -237,19 +246,19 @@ function renderInlineSingle(text: string, keyPrefix: string): React.ReactNode[] 
     } else if (match[5]) {
       nodes.push(
         <strong key={k}>
-          <em>{renderInlineSingle(match[6], `${k}-bi`)}</em>
+          <em>{renderInlineSingle(match[6], `${k}-bi`, depth + 1)}</em>
         </strong>
       );
     } else if (match[7]) {
-      nodes.push(<strong key={k}>{renderInlineSingle(match[8], `${k}-b`)}</strong>);
+      nodes.push(<strong key={k}>{renderInlineSingle(match[8], `${k}-b`, depth + 1)}</strong>);
     } else if (match[9]) {
-      nodes.push(<strong key={k}>{renderInlineSingle(match[10], `${k}-b2`)}</strong>);
+      nodes.push(<strong key={k}>{renderInlineSingle(match[10], `${k}-b2`, depth + 1)}</strong>);
     } else if (match[11]) {
-      nodes.push(<del key={k}>{renderInlineSingle(match[12], `${k}-d`)}</del>);
+      nodes.push(<del key={k}>{renderInlineSingle(match[12], `${k}-d`, depth + 1)}</del>);
     } else if (match[13]) {
-      nodes.push(<em key={k}>{renderInlineSingle(match[14], `${k}-i`)}</em>);
+      nodes.push(<em key={k}>{renderInlineSingle(match[14], `${k}-i`, depth + 1)}</em>);
     }
-    lastIndex = INLINE_RE.lastIndex;
+    lastIndex = re.lastIndex;
   }
 
   if (lastIndex < text.length) {
