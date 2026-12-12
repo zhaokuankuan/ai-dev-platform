@@ -17,14 +17,28 @@ import (
 )
 
 type Handler struct {
-	db    *gorm.DB
-	svc   *Service
-	jobs  *asyncjob.Manager
-	audit *auth.AuditLogger
+	db      *gorm.DB
+	svc     *Service
+	jobs    *asyncjob.Manager
+	authSvc *auth.Service
+	audit   *auth.AuditLogger
 }
 
-func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, audit *auth.AuditLogger) *Handler {
-	return &Handler{db: db, svc: svc, jobs: jobs, audit: audit}
+func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
+	return &Handler{db: db, svc: svc, jobs: jobs, authSvc: authSvc, audit: audit}
+}
+
+func (h *Handler) requireProjPerm(perm string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p := auth.MustPrincipal(c)
+		pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+		if h.authSvc != nil && !h.authSvc.HasProjectPerm(p, pid, perm) {
+			httpx.Forbidden(c, "无权限执行该质量测试操作")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }
 
 func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
@@ -33,31 +47,31 @@ func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
 
 func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
 	// Suites
-	api.GET("/projects/:id/qa/suites", h.listSuites)
-	api.POST("/projects/:id/qa/suites", h.createSuite)
-	api.PUT("/projects/:id/qa/suites/:suiteId", h.updateSuite)
-	api.DELETE("/projects/:id/qa/suites/:suiteId", h.deleteSuite)
+	api.GET("/projects/:id/qa/suites", h.requireProjPerm(auth.PermQAView), h.listSuites)
+	api.POST("/projects/:id/qa/suites", h.requireProjPerm(auth.PermQAManage), h.createSuite)
+	api.PUT("/projects/:id/qa/suites/:suiteId", h.requireProjPerm(auth.PermQAManage), h.updateSuite)
+	api.DELETE("/projects/:id/qa/suites/:suiteId", h.requireProjPerm(auth.PermQAManage), h.deleteSuite)
 
 	// Cases
-	api.GET("/projects/:id/qa/cases", h.listCases)
-	api.POST("/projects/:id/qa/cases", h.createCase)
-	api.PUT("/projects/:id/qa/cases/:caseId", h.updateCase)
-	api.DELETE("/projects/:id/qa/cases/:caseId", h.deleteCase)
-	api.POST("/projects/:id/qa/cases/promote", h.promoteCases)
+	api.GET("/projects/:id/qa/cases", h.requireProjPerm(auth.PermQAView), h.listCases)
+	api.POST("/projects/:id/qa/cases", h.requireProjPerm(auth.PermQAManage), h.createCase)
+	api.PUT("/projects/:id/qa/cases/:caseId", h.requireProjPerm(auth.PermQAManage), h.updateCase)
+	api.DELETE("/projects/:id/qa/cases/:caseId", h.requireProjPerm(auth.PermQAManage), h.deleteCase)
+	api.POST("/projects/:id/qa/cases/promote", h.requireProjPerm(auth.PermQAManage), h.promoteCases)
 
 	// Fixtures (Test Data / Accounts / Docs)
-	api.GET("/projects/:id/qa/fixtures", h.listFixtures)
-	api.POST("/projects/:id/qa/fixtures", h.createFixture)
-	api.PUT("/projects/:id/qa/fixtures/:fixtureId", h.updateFixture)
-	api.DELETE("/projects/:id/qa/fixtures/:fixtureId", h.deleteFixture)
+	api.GET("/projects/:id/qa/fixtures", h.requireProjPerm(auth.PermQAView), h.listFixtures)
+	api.POST("/projects/:id/qa/fixtures", h.requireProjPerm(auth.PermQAManage), h.createFixture)
+	api.PUT("/projects/:id/qa/fixtures/:fixtureId", h.requireProjPerm(auth.PermQAManage), h.updateFixture)
+	api.DELETE("/projects/:id/qa/fixtures/:fixtureId", h.requireProjPerm(auth.PermQAManage), h.deleteFixture)
 
 	// Runner & AI Generator
-	api.POST("/projects/:id/qa/run", h.runTests)
-	api.POST("/projects/:id/qa/ai-generate-cases", h.aiGenerateCases)
-	api.GET("/projects/:id/qa/runs", h.listRuns)
+	api.POST("/projects/:id/qa/run", h.requireProjPerm(auth.PermQAManage), h.runTests)
+	api.POST("/projects/:id/qa/ai-generate-cases", h.requireProjPerm(auth.PermQAManage), h.aiGenerateCases)
+	api.GET("/projects/:id/qa/runs", h.requireProjPerm(auth.PermQAView), h.listRuns)
 	api.GET("/qa/runs/:runId", h.getRunDetail)
-	api.POST("/qa/runs/:runId/fix-with-ai", h.fixWithAI)
-	api.POST("/qa/run-items/:itemId/calibrate-with-ai", h.calibrateWithAI)
+	api.POST("/qa/runs/:runId/fix-with-ai", auth.RequireGlobalPerm(auth.PermQAManage), h.fixWithAI)
+	api.POST("/qa/run-items/:itemId/calibrate-with-ai", auth.RequireGlobalPerm(auth.PermQAManage), h.calibrateWithAI)
 }
 
 func (h *Handler) serveScreenshot(c *gin.Context) {

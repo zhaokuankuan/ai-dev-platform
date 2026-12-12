@@ -79,10 +79,10 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	jobHandler := asyncjob.NewHandler(db, jobMgr)
 	qaSvc := qa.NewService(db, cfg, termHub, llmSvc, wfSvc)
 	qaSvc.SetJobManager(jobMgr)
-	qaHandler := qa.NewHandler(db, qaSvc, jobMgr, audit)
+	qaHandler := qa.NewHandler(db, qaSvc, jobMgr, authSvc, audit)
 	wfSvc.OnTestEnvHealthy = qaSvc.RunAutoSmokeGate
 	planSvc := planning.NewService(db, llmSvc, reqHandler.Service())
-	planHandler := planning.NewHandler(db, planSvc, jobMgr, audit)
+	planHandler := planning.NewHandler(db, planSvc, jobMgr, authSvc, audit)
 	mcpSrv := mcp.NewServer(db, reqHandler.Service(), scSvc, termHub, telemetry)
 	mcpHandler := mcp.NewHandler(db, mcpSrv, audit)
 

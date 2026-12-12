@@ -38,51 +38,51 @@ func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
 }
 
 func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
-	// Enrollment Codes
-	api.GET("/term/access-codes", h.listAccessCodes)
-	api.POST("/term/access-codes", h.createAccessCode)
-	api.DELETE("/term/access-codes/:id", h.deleteAccessCode)
+	// Enrollment Codes & Node Administration
+	api.GET("/term/access-codes", auth.RequireGlobalPerm(auth.PermNodeManage), h.listAccessCodes)
+	api.POST("/term/access-codes", auth.RequireGlobalPerm(auth.PermNodeManage), h.createAccessCode)
+	api.DELETE("/term/access-codes/:id", auth.RequireGlobalPerm(auth.PermNodeManage), h.deleteAccessCode)
 
-	// Agent Nodes
+	// Agent Nodes (GET list allowed for SmartChat/Term users; edit/delete requires node:manage)
 	api.GET("/term/agents", h.listAgents)
-	api.PUT("/term/agents/:agentId", h.updateAgent)
-	api.DELETE("/term/agents/:agentId", h.deleteAgent)
-	api.GET("/term/agents/:agentId/metrics", h.agentMetrics)
+	api.PUT("/term/agents/:agentId", auth.RequireGlobalPerm(auth.PermNodeManage), h.updateAgent)
+	api.DELETE("/term/agents/:agentId", auth.RequireGlobalPerm(auth.PermNodeManage), h.deleteAgent)
+	api.GET("/term/agents/:agentId/metrics", auth.RequireGlobalPerm(auth.PermTermList), h.agentMetrics)
 
 	// Remote File Browser
-	api.GET("/term/agents/:agentId/fs/list", h.fsList)
-	api.GET("/term/agents/:agentId/fs/read", h.fsRead)
-	api.POST("/term/agents/:agentId/fs/write", h.fsWrite)
-	api.POST("/term/agents/:agentId/fs/mkdir", h.fsMkdir)
+	api.GET("/term/agents/:agentId/fs/list", auth.RequireGlobalPerm(auth.PermTermConnect), h.fsList)
+	api.GET("/term/agents/:agentId/fs/read", auth.RequireGlobalPerm(auth.PermTermConnect), h.fsRead)
+	api.POST("/term/agents/:agentId/fs/write", auth.RequireGlobalPerm(auth.PermTermConnect), h.fsWrite)
+	api.POST("/term/agents/:agentId/fs/mkdir", auth.RequireGlobalPerm(auth.PermTermConnect), h.fsMkdir)
 
 	// Sessions & Pipeline
-	api.GET("/term/sessions", h.listSessions)
-	api.POST("/term/sessions", h.createSession)
-	api.PUT("/term/sessions/:agentId/:name/note", h.updateSessionNote)
-	api.POST("/term/sessions/:agentId/:name/restart", h.restartSession)
-	api.POST("/term/sessions/:agentId/:name/clear", h.clearSession)
-	api.DELETE("/term/sessions/:agentId/:name", h.closeSession)
-	api.POST("/term/sessions/:agentId/:name/input", h.sendSessionInput)
-	api.GET("/term/sessions/:agentId/:name/screen", h.readSessionScreen)
-	api.GET("/term/sessions/search", h.searchSessions)
-	api.GET("/term/pipeline", h.pipeline)
+	api.GET("/term/sessions", auth.RequireGlobalPerm(auth.PermTermList), h.listSessions)
+	api.POST("/term/sessions", auth.RequireGlobalPerm(auth.PermTermConnect), h.createSession)
+	api.PUT("/term/sessions/:agentId/:name/note", auth.RequireGlobalPerm(auth.PermTermConnect), h.updateSessionNote)
+	api.POST("/term/sessions/:agentId/:name/restart", auth.RequireGlobalPerm(auth.PermTermConnect), h.restartSession)
+	api.POST("/term/sessions/:agentId/:name/clear", auth.RequireGlobalPerm(auth.PermTermConnect), h.clearSession)
+	api.DELETE("/term/sessions/:agentId/:name", auth.RequireGlobalPerm(auth.PermTermConnect), h.closeSession)
+	api.POST("/term/sessions/:agentId/:name/input", auth.RequireGlobalPerm(auth.PermTermConnect), h.sendSessionInput)
+	api.GET("/term/sessions/:agentId/:name/screen", auth.RequireGlobalPerm(auth.PermTermList), h.readSessionScreen)
+	api.GET("/term/sessions/search", auth.RequireGlobalPerm(auth.PermTermList), h.searchSessions)
+	api.GET("/term/pipeline", auth.RequireGlobalPerm(auth.PermTermList), h.pipeline)
 
 	// Session Groups
-	api.GET("/term/session-groups", h.listSessionGroups)
-	api.POST("/term/session-groups", h.createSessionGroup)
-	api.DELETE("/term/session-groups/:id", h.deleteSessionGroup)
+	api.GET("/term/session-groups", auth.RequireGlobalPerm(auth.PermTermList), h.listSessionGroups)
+	api.POST("/term/session-groups", auth.RequireGlobalPerm(auth.PermTermConnect), h.createSessionGroup)
+	api.DELETE("/term/session-groups/:id", auth.RequireGlobalPerm(auth.PermTermConnect), h.deleteSessionGroup)
 
 	// Presets (Scripts & Secret-Safe Snippets)
-	api.GET("/term/presets", h.listPresets)
-	api.POST("/term/presets", h.createPreset)
-	api.PUT("/term/presets/:id", h.updatePreset)
-	api.DELETE("/term/presets/:id", h.deletePreset)
-	api.POST("/term/presets/:id/send", h.sendPresetToSession)
+	api.GET("/term/presets", auth.RequireGlobalPerm(auth.PermTermList), h.listPresets)
+	api.POST("/term/presets", auth.RequireGlobalPerm(auth.PermTermConnect), h.createPreset)
+	api.PUT("/term/presets/:id", auth.RequireGlobalPerm(auth.PermTermConnect), h.updatePreset)
+	api.DELETE("/term/presets/:id", auth.RequireGlobalPerm(auth.PermTermConnect), h.deletePreset)
+	api.POST("/term/presets/:id/send", auth.RequireGlobalPerm(auth.PermTermConnect), h.sendPresetToSession)
 
 	// Timed Inputs
-	api.GET("/term/timed-inputs", h.listTimedInputs)
-	api.POST("/term/timed-inputs", h.createTimedInput)
-	api.DELETE("/term/timed-inputs/:id", h.cancelTimedInput)
+	api.GET("/term/timed-inputs", auth.RequireGlobalPerm(auth.PermTermList), h.listTimedInputs)
+	api.POST("/term/timed-inputs", auth.RequireGlobalPerm(auth.PermTermConnect), h.createTimedInput)
+	api.DELETE("/term/timed-inputs/:id", auth.RequireGlobalPerm(auth.PermTermConnect), h.cancelTimedInput)
 }
 
 func hashToken(tok string) string {

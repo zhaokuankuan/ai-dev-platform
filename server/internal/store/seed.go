@@ -34,17 +34,35 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 	// 2. Seed built-in global & project roles
 	allPerms := auth.AllPermissionKeys()
 	devGlobalPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermDashboardView,
+		auth.PermPlanningView, auth.PermPlanningManage,
+		auth.PermQAView, auth.PermQAManage,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
 		auth.PermReqSupplement, auth.PermReqEdit, auth.PermReqDelete, auth.PermReqRelease,
-		auth.PermReqTestConfirm, auth.PermReqTokenCost,
+		auth.PermReqTokenCost,
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress, auth.PermDevBackToPending,
-		auth.PermProjectView, auth.PermProjectCreate, auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse, auth.PermTermList,
+		auth.PermProjectView, auth.PermProjectCreate,
+		auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse,
+		auth.PermTermList, auth.PermTermConnect, auth.PermUsageView,
+	}
+	pmQAGlobalPerms := []string{
+		auth.PermDashboardView,
+		auth.PermPlanningView, auth.PermPlanningManage,
+		auth.PermQAView, auth.PermQAManage,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermReqSupplement, auth.PermReqReview, auth.PermReqReviewBack, auth.PermReqEdit,
+		auth.PermReqTestConfirm,
+		auth.PermProjectView,
 	}
 	viewerGlobalPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermDevView, auth.PermProjectView,
+		auth.PermDashboardView, auth.PermPlanningView, auth.PermQAView,
+		auth.PermReqView, auth.PermDevView, auth.PermProjectView,
 	}
 	projOwnerPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermDashboardView,
+		auth.PermPlanningView, auth.PermPlanningManage,
+		auth.PermQAView, auth.PermQAManage,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
 		auth.PermReqSupplement, auth.PermReqReview, auth.PermReqReviewBack, auth.PermReqEdit,
 		auth.PermReqDelete, auth.PermReqDeleteAny, auth.PermReqRestore, auth.PermReqRelease,
 		auth.PermReqTestConfirm, auth.PermReqAssignee, auth.PermReqTokenCost,
@@ -55,17 +73,26 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermWorkflowRun, auth.PermWorkflowTakeover, auth.PermMCPUse,
 	}
 	projDevPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermDashboardView,
+		auth.PermPlanningView, auth.PermPlanningManage,
+		auth.PermQAView, auth.PermQAManage,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
 		auth.PermReqSupplement, auth.PermReqEdit, auth.PermReqRelease, auth.PermReqTokenCost,
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress,
 		auth.PermDevBackToPending, auth.PermWorkflowRun, auth.PermMCPUse,
 	}
 	projQAPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermDashboardView,
+		auth.PermPlanningView,
+		auth.PermQAView, auth.PermQAManage,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
 		auth.PermReqSupplement, auth.PermReqTestConfirm, auth.PermDevView, auth.PermMCPUse,
 	}
 	projPMPerms := []string{
-		auth.PermDashboardView, auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
+		auth.PermDashboardView,
+		auth.PermPlanningView, auth.PermPlanningManage,
+		auth.PermQAView,
+		auth.PermReqView, auth.PermReqCreate, auth.PermReqSmartChat,
 		auth.PermReqSupplement, auth.PermReqReview, auth.PermReqReviewBack, auth.PermReqEdit,
 		auth.PermReqDelete, auth.PermReqRestore, auth.PermReqTestConfirm, auth.PermReqAssignee,
 	}
@@ -79,12 +106,23 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		Perms    []string
 	}{
 		{"sys_admin", "系统管理员", model.RoleScopeGlobal, 1, "拥有全站所有权限与系统配置能力", allPerms},
-		{"rd_member", "研发成员", model.RoleScopeGlobal, 20, "具备常规需求录入、开发推进、智能会话与 MCP 能力", devGlobalPerms},
-		{"readonly", "只读成员", model.RoleScopeGlobal, 90, "仅查看看板、项目与需求进展", viewerGlobalPerms},
-		{"proj_owner", "项目负责人", model.RoleScopeProject, 10, "项目内最高权限，含审核、成员分配与归档", projOwnerPerms},
-		{"proj_dev", "项目研发", model.RoleScopeProject, 30, "项目内开发执行、拆分模块、更新进度与发布上线", projDevPerms},
-		{"proj_qa", "项目测试", model.RoleScopeProject, 40, "项目内测试验收、退回返工与缺陷提报", projQAPerms},
-		{"proj_pm", "产品/需求方", model.RoleScopeProject, 50, "项目内录入需求、需求审核与验收确认", projPMPerms},
+		{"rd_member", "研发成员", model.RoleScopeGlobal, 20, "具备项目交付、终端连接、工作流发起、MCP 与用量查看能力", devGlobalPerms},
+		{"pm_qa_member", "产品与测试成员", model.RoleScopeGlobal, 40, "专注项目交付（看板/智能会话/全景规划/需求/质量测试），隐藏底层终端与运维配置", pmQAGlobalPerms},
+		{"readonly", "只读成员", model.RoleScopeGlobal, 90, "仅查看看板、全景规划、测试报告、项目与需求进展", viewerGlobalPerms},
+		{"proj_owner", "项目负责人", model.RoleScopeProject, 10, "项目内最高权限，含 PRD/QA 治理、审核、成员分配与归档", projOwnerPerms},
+		{"proj_dev", "项目研发", model.RoleScopeProject, 30, "项目内开发执行、PRD/QA 协作、拆分模块、更新进度与发布上线", projDevPerms},
+		{"proj_qa", "项目测试", model.RoleScopeProject, 40, "项目内测试资料库维护、自动化回归、用例晋升与测试验收确认", projQAPerms},
+		{"proj_pm", "产品/需求方", model.RoleScopeProject, 50, "项目内全景 PRD 规划、需求录入审核与验收确认", projPMPerms},
+	}
+
+	// Newly introduced permission keys that should be backfilled into existing builtin roles on upgrade
+	backfillKeys := map[string]bool{
+		auth.PermPlanningView:   true,
+		auth.PermPlanningManage: true,
+		auth.PermQAView:         true,
+		auth.PermQAManage:       true,
+		auth.PermUsageView:      true,
+		auth.PermTermConnect:    true,
 	}
 
 	roleByCode := map[string]model.Role{}
@@ -108,6 +146,26 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 			}
 		} else if err != nil {
 			return err
+		} else if r.IsBuiltin {
+			// Backfill newly introduced permission keys into existing builtin roles without overwriting custom edits
+			existing := auth.DecodeStringSlice(r.PermissionsJSON)
+			existSet := map[string]bool{}
+			for _, k := range existing {
+				existSet[k] = true
+			}
+			changed := false
+			for _, k := range rd.Perms {
+				if (rd.Code == "sys_admin" || backfillKeys[k]) && !existSet[k] {
+					existing = append(existing, k)
+					existSet[k] = true
+					changed = true
+				}
+			}
+			if changed {
+				pb, _ := json.Marshal(existing)
+				r.PermissionsJSON = string(pb)
+				_ = db.Model(&r).Update("permissions_json", r.PermissionsJSON).Error
+			}
 		}
 		roleByCode[rd.Code] = r
 	}

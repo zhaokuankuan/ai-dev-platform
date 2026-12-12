@@ -23,12 +23,13 @@ func NewHandler(db *gorm.DB, svc *Service, audit *auth.AuditLogger) *Handler {
 }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
-	api.GET("/im-channels", h.listChannels)
-	api.POST("/im-channels", h.createChannel)
-	api.PUT("/im-channels/:id", h.updateChannel)
-	api.DELETE("/im-channels/:id", h.deleteChannel)
-	api.POST("/im-channels/:id/test", h.testChannel)
-	api.POST("/im-channels/:id/inbound", h.inboundMessage)
+	imGrp := api.Group("", auth.RequireGlobalPerm(auth.PermIMManage))
+	imGrp.GET("/im-channels", h.listChannels)
+	imGrp.POST("/im-channels", h.createChannel)
+	imGrp.PUT("/im-channels/:id", h.updateChannel)
+	imGrp.DELETE("/im-channels/:id", h.deleteChannel)
+	imGrp.POST("/im-channels/:id/test", h.testChannel)
+	imGrp.POST("/im-channels/:id/inbound", h.inboundMessage)
 }
 
 func (h *Handler) listChannels(c *gin.Context) {

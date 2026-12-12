@@ -29,15 +29,15 @@ func NewHandler(db *gorm.DB, svc *Service, termHub *term.Hub, audit *auth.AuditL
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	// Workflows CRUD & Revisions
 	api.GET("/workflows", h.listWorkflows)
-	api.POST("/workflows", h.createWorkflow)
-	api.PUT("/workflows/:id", h.updateWorkflow)
-	api.DELETE("/workflows/:id", h.deleteWorkflow)
+	api.POST("/workflows", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.createWorkflow)
+	api.PUT("/workflows/:id", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.updateWorkflow)
+	api.DELETE("/workflows/:id", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.deleteWorkflow)
 	api.GET("/workflows/:id/revisions", h.listRevisions)
-	api.POST("/workflows/:id/revisions/:revId/restore", h.restoreRevision)
+	api.POST("/workflows/:id/revisions/:revId/restore", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.restoreRevision)
 
 	// Global Dev Kill-Switch
 	api.GET("/workflow/dev-control", h.getDevControl)
-	api.PUT("/workflow/dev-control", h.setDevControl)
+	api.PUT("/workflow/dev-control", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.setDevControl)
 
 	// Workflow Runs
 	api.GET("/workflow-runs", h.listRuns)

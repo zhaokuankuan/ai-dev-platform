@@ -37,13 +37,13 @@ func NewHandler(db *gorm.DB, telemetry store.TelemetryStore, audit *auth.AuditLo
 }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
-	api.GET("/usage/overview", h.overview)
-	api.GET("/usage/series", h.series)
-	api.GET("/usage/by-dimension", h.byDimension)
-	api.GET("/usage/plan-limits", h.listPlanLimits)
-	api.POST("/usage/plan-limits", h.upsertPlanLimit)
-	api.GET("/usage/api-prefer", h.getAPIPrefer)
-	api.PUT("/usage/api-prefer", h.setAPIPrefer)
+	api.GET("/usage/overview", auth.RequireGlobalPerm(auth.PermUsageView), h.overview)
+	api.GET("/usage/series", auth.RequireGlobalPerm(auth.PermUsageView), h.series)
+	api.GET("/usage/by-dimension", auth.RequireGlobalPerm(auth.PermUsageView), h.byDimension)
+	api.GET("/usage/plan-limits", auth.RequireGlobalPerm(auth.PermUsageView), h.listPlanLimits)
+	api.POST("/usage/plan-limits", auth.RequireGlobalPerm(auth.PermModelAccess), h.upsertPlanLimit)
+	api.GET("/usage/api-prefer", auth.RequireGlobalPerm(auth.PermUsageView), h.getAPIPrefer)
+	api.PUT("/usage/api-prefer", auth.RequireGlobalPerm(auth.PermModelAccess), h.setAPIPrefer)
 }
 
 func parseDays(c *gin.Context, def int) time.Time {

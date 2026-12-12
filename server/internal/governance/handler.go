@@ -28,33 +28,34 @@ func NewHandler(db *gorm.DB, termHub *term.Hub, audit *auth.AuditLogger) *Handle
 }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
+	gov := api.Group("", auth.RequireGlobalPerm(auth.PermNodeGovernance))
 	// Global Rules (CLAUDE.md)
-	api.GET("/global-rules/overview", h.rulesOverview)
-	api.POST("/global-rules/center", h.publishRuleCenter)
-	api.GET("/global-rules/versions", h.listRuleVersions)
-	api.POST("/global-rules/adopt", h.adoptRuleVersion)
-	api.GET("/global-rules/matrix", h.rulesMatrix)
-	api.POST("/global-rules/nodes/:agentId/join", h.setNodeRuleJoin)
-	api.PUT("/global-rules/nodes/:agentId/local", h.updateNodeLocalRule)
-	api.POST("/global-rules/promote", h.promoteRuleLines)
-	api.POST("/global-rules/scan", h.scanAndSyncRules)
+	gov.GET("/global-rules/overview", h.rulesOverview)
+	gov.POST("/global-rules/center", h.publishRuleCenter)
+	gov.GET("/global-rules/versions", h.listRuleVersions)
+	gov.POST("/global-rules/adopt", h.adoptRuleVersion)
+	gov.GET("/global-rules/matrix", h.rulesMatrix)
+	gov.POST("/global-rules/nodes/:agentId/join", h.setNodeRuleJoin)
+	gov.PUT("/global-rules/nodes/:agentId/local", h.updateNodeLocalRule)
+	gov.POST("/global-rules/promote", h.promoteRuleLines)
+	gov.POST("/global-rules/scan", h.scanAndSyncRules)
 
 	// Skill Center
-	api.GET("/skills", h.listSkills)
-	api.POST("/skills", h.createSkill)
-	api.PUT("/skills/:id", h.updateSkill)
-	api.DELETE("/skills/:id", h.deleteSkill)
-	api.GET("/skills/:id/versions", h.listSkillVersions)
-	api.POST("/skills/:id/toggle", h.toggleSkill)
-	api.POST("/skills/:id/deploy", h.deploySkill)
+	gov.GET("/skills", h.listSkills)
+	gov.POST("/skills", h.createSkill)
+	gov.PUT("/skills/:id", h.updateSkill)
+	gov.DELETE("/skills/:id", h.deleteSkill)
+	gov.GET("/skills/:id/versions", h.listSkillVersions)
+	gov.POST("/skills/:id/toggle", h.toggleSkill)
+	gov.POST("/skills/:id/deploy", h.deploySkill)
 
 	// Managed Node Env
-	api.GET("/node-env/overview", h.envOverview)
-	api.GET("/node-env/vars", h.listEnvVars)
-	api.POST("/node-env/vars", h.upsertEnvVar)
-	api.DELETE("/node-env/vars/:id", h.deleteEnvVar)
-	api.POST("/node-env/vars/:id/reveal", h.revealEnvVar)
-	api.POST("/node-env/sync", h.syncEnvToNodes)
+	gov.GET("/node-env/overview", h.envOverview)
+	gov.GET("/node-env/vars", h.listEnvVars)
+	gov.POST("/node-env/vars", h.upsertEnvVar)
+	gov.DELETE("/node-env/vars/:id", h.deleteEnvVar)
+	gov.POST("/node-env/vars/:id/reveal", h.revealEnvVar)
+	gov.POST("/node-env/sync", h.syncEnvToNodes)
 }
 
 func sha256Hex(s string) string {

@@ -57,10 +57,10 @@ const NAV_GROUPS: NavGroup[] = [
     icon: <IconApps />,
     items: [
       { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
-      { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile /> },
+      { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment />, perm: 'requirement:smart_chat' },
+      { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile />, perm: 'planning:view' },
       { key: '/requirements', text: '需求开发', path: '/requirements', icon: <IconList />, perm: 'requirement:view' },
-      { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle /> },
-      { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment /> },
+      { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle />, perm: 'qa:view' },
       { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
     ],
   },
@@ -70,10 +70,10 @@ const NAV_GROUPS: NavGroup[] = [
     accent: 'purple',
     icon: <IconTerminal />,
     items: [
-      { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal /> },
-      { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch /> },
-      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer /> },
-      { key: '/mcp', text: 'MCP 接入', path: '/mcp', icon: <IconCode /> },
+      { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
+      { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
+      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer />, perm: 'node:governance' },
+      { key: '/mcp', text: 'MCP 接入', path: '/mcp', icon: <IconCode />, perm: 'mcp:use' },
     ],
   },
   {
@@ -82,9 +82,9 @@ const NAV_GROUPS: NavGroup[] = [
     accent: 'teal',
     icon: <IconBolt />,
     items: [
-      { key: '/model-access', text: '模型接入', path: '/model-access', icon: <IconBolt /> },
-      { key: '/im-notify', text: '飞书/钉钉协同', path: '/im-notify', icon: <IconSend /> },
-      { key: '/usage', text: 'Token 与额度', path: '/usage', icon: <IconHistogram /> },
+      { key: '/model-access', text: '模型接入', path: '/model-access', icon: <IconBolt />, perm: 'model:manage' },
+      { key: '/im-notify', text: '飞书/钉钉协同', path: '/im-notify', icon: <IconSend />, perm: 'im:manage' },
+      { key: '/usage', text: 'Token 与额度', path: '/usage', icon: <IconHistogram />, perm: 'usage:view' },
     ],
   },
   {

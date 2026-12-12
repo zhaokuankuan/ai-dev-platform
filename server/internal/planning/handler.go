@@ -14,36 +14,50 @@ import (
 )
 
 type Handler struct {
-	db    *gorm.DB
-	svc   *Service
-	jobs  *asyncjob.Manager
-	audit *auth.AuditLogger
+	db      *gorm.DB
+	svc     *Service
+	jobs    *asyncjob.Manager
+	authSvc *auth.Service
+	audit   *auth.AuditLogger
 }
 
-func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, audit *auth.AuditLogger) *Handler {
-	return &Handler{db: db, svc: svc, jobs: jobs, audit: audit}
+func NewHandler(db *gorm.DB, svc *Service, jobs *asyncjob.Manager, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
+	return &Handler{db: db, svc: svc, jobs: jobs, authSvc: authSvc, audit: audit}
+}
+
+func (h *Handler) requireProjPerm(perm string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p := auth.MustPrincipal(c)
+		pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+		if h.authSvc != nil && !h.authSvc.HasProjectPerm(p, pid, perm) {
+			httpx.Forbidden(c, "无权限执行该全景规划操作")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	// Project Panorama PRD Docs & Revisions
-	api.GET("/projects/:id/docs", h.listDocs)
-	api.POST("/projects/:id/docs", h.createDoc)
-	api.PUT("/projects/:id/docs/:docId", h.updateDoc)
-	api.DELETE("/projects/:id/docs/:docId", h.deleteDoc)
-	api.GET("/projects/:id/docs/:docId/revisions", h.listRevisions)
-	api.POST("/projects/:id/docs/:docId/revisions/:revId/restore", h.restoreRevision)
-	api.POST("/projects/:id/docs/init-template", h.initTemplate)
-	api.POST("/projects/:id/docs/ai-bootstrap", h.aiBootstrapPRD)
-	api.POST("/projects/:id/docs/:docId/sync-from-req", h.syncFromReq)
+	api.GET("/projects/:id/docs", h.requireProjPerm(auth.PermPlanningView), h.listDocs)
+	api.POST("/projects/:id/docs", h.requireProjPerm(auth.PermPlanningManage), h.createDoc)
+	api.PUT("/projects/:id/docs/:docId", h.requireProjPerm(auth.PermPlanningManage), h.updateDoc)
+	api.DELETE("/projects/:id/docs/:docId", h.requireProjPerm(auth.PermPlanningManage), h.deleteDoc)
+	api.GET("/projects/:id/docs/:docId/revisions", h.requireProjPerm(auth.PermPlanningView), h.listRevisions)
+	api.POST("/projects/:id/docs/:docId/revisions/:revId/restore", h.requireProjPerm(auth.PermPlanningManage), h.restoreRevision)
+	api.POST("/projects/:id/docs/init-template", h.requireProjPerm(auth.PermPlanningManage), h.initTemplate)
+	api.POST("/projects/:id/docs/ai-bootstrap", h.requireProjPerm(auth.PermPlanningManage), h.aiBootstrapPRD)
+	api.POST("/projects/:id/docs/:docId/sync-from-req", h.requireProjPerm(auth.PermPlanningManage), h.syncFromReq)
 
 	// Project Epics / Milestones & AI Decompose
-	api.GET("/projects/:id/epics", h.listEpics)
-	api.POST("/projects/:id/epics", h.createEpic)
-	api.PUT("/projects/:id/epics/:epicId", h.updateEpic)
-	api.DELETE("/projects/:id/epics/:epicId", h.deleteEpic)
-	api.POST("/projects/:id/epics/:epicId/assign", h.assignEpicReqs)
-	api.POST("/projects/:id/epics/ai-decompose", h.aiDecompose)
-	api.POST("/projects/:id/epics/batch-commit", h.batchCommit)
+	api.GET("/projects/:id/epics", h.requireProjPerm(auth.PermPlanningView), h.listEpics)
+	api.POST("/projects/:id/epics", h.requireProjPerm(auth.PermPlanningManage), h.createEpic)
+	api.PUT("/projects/:id/epics/:epicId", h.requireProjPerm(auth.PermPlanningManage), h.updateEpic)
+	api.DELETE("/projects/:id/epics/:epicId", h.requireProjPerm(auth.PermPlanningManage), h.deleteEpic)
+	api.POST("/projects/:id/epics/:epicId/assign", h.requireProjPerm(auth.PermPlanningManage), h.assignEpicReqs)
+	api.POST("/projects/:id/epics/ai-decompose", h.requireProjPerm(auth.PermPlanningManage), h.aiDecompose)
+	api.POST("/projects/:id/epics/batch-commit", h.requireProjPerm(auth.PermPlanningManage), h.batchCommit)
 }
 
 func (h *Handler) listDocs(c *gin.Context) {

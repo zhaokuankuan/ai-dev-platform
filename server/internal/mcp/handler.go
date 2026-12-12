@@ -41,12 +41,13 @@ func (h *Handler) RegisterPublicRoutes(root *gin.Engine, api *gin.RouterGroup) {
 }
 
 func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
-	api.GET("/my/mcp-keys", h.listKeys)
-	api.POST("/my/mcp-keys", h.createKey)
-	api.PUT("/my/mcp-keys/:id", h.updateKey)
-	api.DELETE("/my/mcp-keys/:id", h.deleteKey)
-	api.POST("/my/mcp-keys/:id/reveal", h.revealKey)
-	api.GET("/mcp/tools", h.listRegisteredTools)
+	mcpGrp := api.Group("", auth.RequireGlobalPerm(auth.PermMCPUse))
+	mcpGrp.GET("/my/mcp-keys", h.listKeys)
+	mcpGrp.POST("/my/mcp-keys", h.createKey)
+	mcpGrp.PUT("/my/mcp-keys/:id", h.updateKey)
+	mcpGrp.DELETE("/my/mcp-keys/:id", h.deleteKey)
+	mcpGrp.POST("/my/mcp-keys/:id/reveal", h.revealKey)
+	mcpGrp.GET("/mcp/tools", h.listRegisteredTools)
 }
 
 func extractMCPKey(c *gin.Context) string {

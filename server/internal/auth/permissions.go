@@ -51,6 +51,12 @@ const (
 	PermProjectArchive         = "project:archive"
 	PermProjectDelete          = "project:delete"
 
+	// Panorama Planning & QA Center (M6/M7)
+	PermPlanningView   = "planning:view"
+	PermPlanningManage = "planning:manage"
+	PermQAView         = "qa:view"
+	PermQAManage       = "qa:manage"
+
 	// Workflows, MCP & Execution (M2/M3/M4 foundations)
 	PermWorkflowView     = "workflow:view"
 	PermWorkflowManage   = "workflow:manage"
@@ -63,6 +69,7 @@ const (
 	PermNodeGovernance   = "node:governance" // global rules / skills / env
 	PermModelAccess      = "model:manage"
 	PermIMManage         = "im:manage"
+	PermUsageView        = "usage:view"
 
 	// Users, Roles, Audit & System
 	PermUserView        = "user:view"
@@ -93,6 +100,20 @@ func PermissionTree() []PermissionNode {
 			Key: "group:dashboard", Title: "项目看板", Scope: p,
 			Children: []PermissionNode{
 				leaf(PermDashboardView, "项目看板-查看", p, ""),
+			},
+		},
+		{
+			Key: "group:planning", Title: "全景需求规划", Scope: p,
+			Children: []PermissionNode{
+				leaf(PermPlanningView, "全景规划-查看PRD与史诗", p, ""),
+				leaf(PermPlanningManage, "全景规划-编辑PRD与AI拆解", p, ""),
+			},
+		},
+		{
+			Key: "group:qa", Title: "质量与测试中心", Scope: p,
+			Children: []PermissionNode{
+				leaf(PermQAView, "质量测试-查看用例与报告", p, ""),
+				leaf(PermQAManage, "质量测试-编辑执行与用例晋升", p, ""),
 			},
 		},
 		{
@@ -156,6 +177,7 @@ func PermissionTree() []PermissionNode {
 				leaf(PermNodeGovernance, "节点管理-规则/Skill/环境变量", g, RiskSystem),
 				leaf(PermModelAccess, "模型接入-渠道与计价管理", g, RiskSystem),
 				leaf(PermIMManage, "消息推送-飞书/钉钉通道管理", g, RiskSystem),
+				leaf(PermUsageView, "用量观测-查看Token与额度报表", g, ""),
 			},
 		},
 		{
