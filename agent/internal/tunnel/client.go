@@ -266,6 +266,17 @@ func (c *Client) handleFrame(f Frame) {
 		res, err := gitops.StatusAndDiff(p.RepoDir, p.MaxDiffBytes)
 		c.replyRPC(f.ReqID, res, err)
 
+	case "git_init_repo":
+		var p struct {
+			RepoDir       string `json:"repo_dir"`
+			DefaultBranch string `json:"default_branch"`
+			ProjectName   string `json:"project_name"`
+			GitURL        string `json:"git_url"`
+		}
+		_ = json.Unmarshal(f.Payload, &p)
+		res, err := gitops.InitRepo(p.RepoDir, p.DefaultBranch, p.ProjectName, p.GitURL)
+		c.replyRPC(f.ReqID, res, err)
+
 	case "git_commit_push":
 		var p struct {
 			RepoDir string `json:"repo_dir"`

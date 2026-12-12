@@ -69,6 +69,83 @@ func EnsureBranch(repoDir, branch string) (map[string]any, error) {
 	return map[string]any{"branch": branch, "output": out}, nil
 }
 
+// InitRepo creates repoDir if missing, initializes a Git repository with defaultBranch,
+// and ensures an initial commit exists so git worktree and branch isolation work immediately.
+func InitRepo(repoDir, defaultBranch, projectName, gitURL string) (map[string]any, error) {
+	repoDir = strings.TrimSpace(repoDir)
+	if repoDir == "" {
+		return nil, fmt.Errorf("本地代码目录不能为空")
+	}
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+
+	createdDir := false
+	if st, err := os.Stat(repoDir); err != nil {
+		if err := os.MkdirAll(repoDir, 0o755); err != nil {
+			return nil, fmt.Errorf("创建目录 %s 失败: %v", repoDir, err)
+		}
+		createdDir = true
+	} else if !st.IsDir() {
+		return nil, fmt.Errorf("路径 %s 已存在且不是目录", repoDir)
+	}
+
+	initializedGit := false
+	if out, err := runGit(repoDir, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(out) != "true" {
+		if _, err := runGit(repoDir, "init", "-b", defaultBranch); err != nil {
+			if outInit, err2 := runGit(repoDir, "init"); err2 != nil {
+				return nil, fmt.Errorf("git init 失败: %v (%s)", err2, outInit)
+			}
+			_, _ = runGit(repoDir, "checkout", "-B", defaultBranch)
+		}
+		initializedGit = true
+	}
+
+	createdCommit := false
+	if _, err := runGit(repoDir, "rev-parse", "--verify", "HEAD"); err != nil {
+		readmePath := filepath.Join(repoDir, "README.md")
+		if _, err := os.Stat(readmePath); err != nil {
+			title := strings.TrimSpace(projectName)
+			if title == "" {
+				title = filepath.Base(repoDir)
+			}
+			_ = os.WriteFile(readmePath, []byte(fmt.Sprintf("# %s\n\n由 AI自动化开发平台 自动初始化的本地 Git 仓库。\n", title)), 0o644)
+		}
+		ignorePath := filepath.Join(repoDir, ".gitignore")
+		if _, err := os.Stat(ignorePath); err != nil {
+			_ = os.WriteFile(ignorePath, []byte("node_modules/\n__pycache__/\n.env\n*.log\ndist/\n.aidev/\n"), 0o644)
+		}
+		_, _ = runGit(repoDir, "add", "-A")
+		if outC, errC := runGit(repoDir, "-c", "user.name=ai-dev-platform", "-c", "user.email=aidev@local", "commit", "-m", "chore: initialize repository via ai-dev-platform"); errC != nil {
+			return nil, fmt.Errorf("创建初始提交失败: %v (%s)", errC, outC)
+		}
+		createdCommit = true
+	}
+
+	if gu := strings.TrimSpace(gitURL); gu != "" {
+		if _, err := runGit(repoDir, "remote", "get-url", "origin"); err != nil {
+			_, _ = runGit(repoDir, "remote", "add", "origin", gu)
+		}
+	}
+
+	branch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+	headCommit, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
+	msg := fmt.Sprintf("仓库已就绪（分支 %s · Commit %s）", branch, headCommit)
+	if initializedGit || createdDir {
+		msg = fmt.Sprintf("已在节点自动创建并初始化 Git 仓库（分支 %s · Commit %s）", branch, headCommit)
+	}
+	return map[string]any{
+		"repo_dir":               repoDir,
+		"branch":                 branch,
+		"head_commit":            headCommit,
+		"created_dir":            createdDir,
+		"initialized_git":        initializedGit,
+		"created_initial_commit": createdCommit,
+		"message":                msg,
+	}, nil
+}
+
 func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, fmt.Errorf("项目未配置本地代码目录")

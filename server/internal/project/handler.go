@@ -20,6 +20,7 @@ type Handler struct {
 	OnDeployTestEnv   func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
+	OnInitLocalRepo   func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
 	OnProjectCreated  func(tenantID, projectID uint64, userName string)
 	IsAgentOnline     func(agentID string) bool
 }
@@ -32,9 +33,11 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/my/projects", h.MyProjects)
 	rg.GET("/projects", h.ListProjects)
 	rg.GET("/projects/candidate-options", h.CandidateOptions)
+	rg.POST("/projects/init-local-repo", h.InitLocalRepo)
 	rg.POST("/projects", auth.RequireGlobalPerm(auth.PermProjectCreate), h.CreateProject)
 	rg.GET("/projects/:id", h.GetProject)
 	rg.PUT("/projects/:id", h.UpdateProject)
+	rg.POST("/projects/:id/init-local-repo", h.InitLocalRepo)
 	rg.POST("/projects/:id/archive", h.ArchiveProject)
 	rg.POST("/projects/:id/unarchive", h.UnarchiveProject)
 	rg.POST("/projects/:id/deploy-test-env", h.DeployTestEnv)
@@ -1066,6 +1069,39 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 		"project_roles": projRoles,
 		"agents":        aOpts,
 	})
+}
+
+func (h *Handler) InitLocalRepo(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if pid > 0 {
+		if !h.authSvc.HasProjectPerm(p, pid, auth.PermProjectEdit) && !p.HasGlobalPerm(auth.PermProjectEditAll) && !h.authSvc.HasProjectPerm(p, pid, auth.PermDevStart) {
+			httpx.Forbidden(c, "无权限初始化该项目本地仓库")
+			return
+		}
+	} else if !p.HasGlobalPerm(auth.PermProjectCreate) && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+		httpx.Forbidden(c, "无权限初始化本地仓库")
+		return
+	}
+	if h.OnInitLocalRepo == nil {
+		httpx.InternalError(c, "本地仓库初始化服务未初始化")
+		return
+	}
+	var body struct {
+		LocalWorkdir     string `json:"local_workdir"`
+		DefaultBranch    string `json:"default_branch"`
+		ProjectName      string `json:"project_name"`
+		GitURL           string `json:"git_url"`
+		PreferredAgentID string `json:"preferred_agent_id"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	res, err := h.OnInitLocalRepo(p.User.TenantID, pid, body.LocalWorkdir, body.DefaultBranch, body.ProjectName, body.GitURL, body.PreferredAgentID)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "项目管理", "初始化本地Git仓库", fmt.Sprintf("目录 %v 初始化完成（节点 %v）", res["repo_dir"], res["agent_id"]), "")
+	httpx.OK(c, res)
 }
 
 func (h *Handler) loadUserNames(tenantID uint64) map[uint64]string {

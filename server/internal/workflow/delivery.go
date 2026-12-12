@@ -70,6 +70,64 @@ func (s *Service) GetProjectGitDiff(tenantID, projectID uint64, maxBytes int) (m
 	return out, nil
 }
 
+// InitProjectLocalRepo creates the local workdir (if missing) and initializes a Git repository
+// with an initial commit on the project's bound/online Agent node.
+func (s *Service) InitProjectLocalRepo(tenantID uint64, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error) {
+	var proj *model.Project
+	if projectID > 0 {
+		var found model.Project
+		if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&found).Error; err == nil {
+			proj = &found
+			if strings.TrimSpace(repoDir) == "" {
+				repoDir = found.LocalWorkdir
+			}
+			if strings.TrimSpace(defaultBranch) == "" {
+				defaultBranch = found.DefaultBranch
+			}
+			if strings.TrimSpace(projectName) == "" {
+				projectName = found.Name
+			}
+			if strings.TrimSpace(gitURL) == "" {
+				gitURL = found.GitURL
+			}
+			if strings.TrimSpace(preferredAgentID) == "" {
+				preferredAgentID = found.PreferredAgentID
+			}
+		}
+	}
+	repoDir = strings.TrimSpace(repoDir)
+	if repoDir == "" {
+		return nil, errors.New("请先填写「节点默认代码目录」")
+	}
+	if strings.TrimSpace(defaultBranch) == "" {
+		defaultBranch = "main"
+	}
+	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, proj, preferredAgentID, "")
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("当前无在线执行节点，无法初始化本地目录")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "git_init_repo", "", map[string]any{
+		"repo_dir":       repoDir,
+		"default_branch": defaultBranch,
+		"project_name":   projectName,
+		"git_url":        gitURL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	out["agent_id"] = agentID
+	return out, nil
+}
+
 func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error) {
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {

@@ -942,6 +942,24 @@ export const api = {
       project_roles: { id: number; name: string; code: string }[];
       agents: { agent_id: string; name: string; hostname: string; os: string; online: boolean }[];
     }>('/projects/candidate-options'),
+  initProjectLocalRepo: (data: {
+    project_id?: number;
+    local_workdir: string;
+    default_branch?: string;
+    project_name?: string;
+    git_url?: string;
+    preferred_agent_id?: string;
+  }) =>
+    http.post<never, {
+      repo_dir: string;
+      branch: string;
+      head_commit: string;
+      created_dir: boolean;
+      initialized_git: boolean;
+      created_initial_commit: boolean;
+      agent_id: string;
+      message: string;
+    }>(data.project_id ? `/projects/${data.project_id}/init-local-repo` : '/projects/init-local-repo', data),
   myTodos: (silent = true) =>
     http.get<never, {
       total: number;

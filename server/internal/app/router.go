@@ -150,6 +150,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
 	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
+	projHandler.OnInitLocalRepo = wfSvc.InitProjectLocalRepo
 	projHandler.IsAgentOnline = termHub.IsAgentOnline
 
 	// Wire SmartChat CLI-mode dispatch into TermHub

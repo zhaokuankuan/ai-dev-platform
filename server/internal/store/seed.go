@@ -43,7 +43,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress, auth.PermDevBackToPending,
 		auth.PermProjectView, auth.PermProjectCreate,
 		auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse,
-		auth.PermTermList, auth.PermTermConnect, auth.PermUsageView,
+		auth.PermTermList, auth.PermTermConnect, auth.PermNodeManage, auth.PermNodeGovernance, auth.PermUsageView,
 	}
 	pmQAGlobalPerms := []string{
 		auth.PermDashboardView,
@@ -106,7 +106,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		Perms    []string
 	}{
 		{"sys_admin", "系统管理员", model.RoleScopeGlobal, 1, "拥有全站所有权限与系统配置能力", allPerms},
-		{"rd_member", "研发成员", model.RoleScopeGlobal, 20, "具备项目交付、终端连接、工作流发起、MCP 与用量查看能力", devGlobalPerms},
+		{"rd_member", "研发成员", model.RoleScopeGlobal, 20, "具备项目交付、节点接入配置、终端连接、工作流发起、MCP 与用量查看能力", devGlobalPerms},
 		{"pm_qa_member", "产品与测试成员", model.RoleScopeGlobal, 40, "专注项目交付（看板/智能会话/全景规划/需求/质量测试），隐藏底层终端与运维配置", pmQAGlobalPerms},
 		{"readonly", "只读成员", model.RoleScopeGlobal, 90, "仅查看看板、全景规划、测试报告、项目与需求进展", viewerGlobalPerms},
 		{"proj_owner", "项目负责人", model.RoleScopeProject, 10, "项目内最高权限，含 PRD/QA 治理、审核、成员分配与归档", projOwnerPerms},
@@ -123,6 +123,8 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermQAManage:       true,
 		auth.PermUsageView:      true,
 		auth.PermTermConnect:    true,
+		auth.PermNodeManage:     true,
+		auth.PermNodeGovernance: true,
 	}
 
 	roleByCode := map[string]model.Role{}

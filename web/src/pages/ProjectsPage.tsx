@@ -96,6 +96,8 @@ export const ProjectsPage: React.FC = () => {
   const [allProjRoles, setAllProjRoles] = useState<{ id: number; name: string; code: string }[]>([]);
   const [initMemberIds, setInitMemberIds] = useState<number[]>([]);
   const [initMemberRoleId, setInitMemberRoleId] = useState<number>(0);
+  const [initializingRepo, setInitializingRepo] = useState(false);
+  const [repoInitMsg, setRepoInitMsg] = useState('');
   const [enableRelease, setEnableRelease] = useState(true);
   const [skipReview, setSkipReview] = useState(false);
   const [autoWorkflow, setAutoWorkflow] = useState(false);
@@ -189,6 +191,7 @@ export const ProjectsPage: React.FC = () => {
     setPreferredAgentId('');
     setInitMemberIds([]);
     setInitMemberRoleId(0);
+    setRepoInitMsg('');
     setEnableRelease(true);
     setSkipReview(false);
     setAutoWorkflow(false);
@@ -220,6 +223,7 @@ export const ProjectsPage: React.FC = () => {
     setPreferredAgentId(p.preferred_agent_id || '');
     setInitMemberIds([]);
     setInitMemberRoleId(0);
+    setRepoInitMsg('');
     setEnableRelease(p.enable_release_stage);
     setSkipReview(p.skip_review);
     setAutoWorkflow(p.auto_workflow);
@@ -863,7 +867,14 @@ export const ProjectsPage: React.FC = () => {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>节点默认代码目录（可选）</div>
-              <Input value={workdir} onChange={setWorkdir} placeholder="如：/data/projects/smart-cs 或 D:\repos\smart-cs" />
+              <Input
+                value={workdir}
+                onChange={(v) => {
+                  setWorkdir(v);
+                  setRepoInitMsg('');
+                }}
+                placeholder="如：/data/projects/smart-cs 或 E:\git\smart-cs"
+              />
             </div>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>绑定执行节点（多机防漂移，离线则严格报错）</div>
@@ -881,6 +892,50 @@ export const ProjectsPage: React.FC = () => {
               />
             </div>
           </div>
+          {workdir.trim() && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                padding: '8px 12px',
+                borderRadius: 8,
+                background: 'var(--semi-color-fill-0)',
+              }}
+            >
+              <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
+                {repoInitMsg || '若该目录尚不存在或未执行 git init，点击右侧按钮可直接在在线节点自动创建目录并初始化 Git 仓库'}
+              </div>
+              <Button
+                size="small"
+                theme="light"
+                type="primary"
+                icon={<IconBranch />}
+                loading={initializingRepo}
+                onClick={async () => {
+                  setInitializingRepo(true);
+                  try {
+                    const res = await api.initProjectLocalRepo({
+                      project_id: editing?.id,
+                      local_workdir: workdir.trim(),
+                      default_branch: branch.trim() || 'main',
+                      project_name: name.trim(),
+                      git_url: gitUrl.trim(),
+                      preferred_agent_id: preferredAgentId,
+                    });
+                    setRepoInitMsg(res.message || `已初始化分支 ${res.branch}`);
+                    Toast.success(res.message || '本地 Git 仓库已就绪');
+                  } finally {
+                    setInitializingRepo(false);
+                  }
+                }}
+              >
+                一键创建并初始化 Git 仓库
+              </Button>
+            </div>
+          )}
           {!editing && allCandidateUsers.length > 0 && (
             <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12, fontWeight: 600 }}>初始项目成员配置（创建人自动为项目负责人，可选同步拉入协作人员）</div>
