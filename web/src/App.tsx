@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Spin } from '@douyinfe/semi-ui';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Button, Empty, Spin } from '@douyinfe/semi-ui';
+import { IconSafe } from '@douyinfe/semi-icons';
 import { useAuthStore } from './stores/authStore';
 import { getStoredToken } from './api/client';
 import { AppShell } from './layouts/AppShell';
@@ -51,6 +52,36 @@ const ProtectedLayout: React.FC = () => {
   return <AppShell />;
 };
 
+const RequirePerm: React.FC<{ perm: string; children: React.ReactNode }> = ({ perm, children }) => {
+  const { hasPerm } = useAuthStore();
+  const navigate = useNavigate();
+  if (!hasPerm(perm)) {
+    return (
+      <div
+        style={{
+          minHeight: '60vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 14,
+        }}
+      >
+        <Empty
+          image={<IconSafe style={{ fontSize: 56, color: 'var(--semi-color-warning)' }} />}
+          title="无权限访问该页面 (403)"
+          description={`当前账号缺少所需权限（${perm}），请联系系统管理员分配角色或返回项目看板。`}
+        >
+          <Button theme="solid" type="primary" onClick={() => navigate('/')}>
+            返回项目看板
+          </Button>
+        </Empty>
+      </div>
+    );
+  }
+  return <>{children}</>;
+};
+
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
@@ -58,23 +89,23 @@ export const App: React.FC = () => {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<ProtectedLayout />}>
           <Route index element={<DashboardPage />} />
-          <Route path="planning" element={<PlanningPage />} />
-          <Route path="requirements" element={<RequirementsPage />} />
-          <Route path="qa" element={<QACenterPage />} />
-          <Route path="projects" element={<ProjectsPage />} />
-          <Route path="smart-chat" element={<SmartChatPage />} />
+          <Route path="planning" element={<RequirePerm perm="planning:view"><PlanningPage /></RequirePerm>} />
+          <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsPage /></RequirePerm>} />
+          <Route path="qa" element={<RequirePerm perm="qa:view"><QACenterPage /></RequirePerm>} />
+          <Route path="projects" element={<RequirePerm perm="project:view"><ProjectsPage /></RequirePerm>} />
+          <Route path="smart-chat" element={<RequirePerm perm="requirement:smart_chat"><SmartChatPage /></RequirePerm>} />
           <Route path="smart-chat/share/:token" element={<SmartChatSharePage />} />
-          <Route path="model-access" element={<ModelAccessPage />} />
-          <Route path="exec" element={<WebTermPage />} />
-          <Route path="workflows" element={<WorkflowsPage />} />
-          <Route path="nodes" element={<NodesAndGovernancePage />} />
-          <Route path="mcp" element={<MCPPage />} />
-          <Route path="im-notify" element={<IMNotifyPage />} />
-          <Route path="usage" element={<UsagePage />} />
-          <Route path="users" element={<UsersPage />} />
-          <Route path="roles" element={<RolesPage />} />
-          <Route path="logs" element={<OpLogsPage />} />
-          <Route path="settings" element={<SettingsPage />} />
+          <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />
+          <Route path="exec" element={<RequirePerm perm="term:list"><WebTermPage /></RequirePerm>} />
+          <Route path="workflows" element={<RequirePerm perm="workflow:view"><WorkflowsPage /></RequirePerm>} />
+          <Route path="nodes" element={<RequirePerm perm="node:governance"><NodesAndGovernancePage /></RequirePerm>} />
+          <Route path="mcp" element={<RequirePerm perm="mcp:use"><MCPPage /></RequirePerm>} />
+          <Route path="im-notify" element={<RequirePerm perm="im:manage"><IMNotifyPage /></RequirePerm>} />
+          <Route path="usage" element={<RequirePerm perm="usage:view"><UsagePage /></RequirePerm>} />
+          <Route path="users" element={<RequirePerm perm="user:view"><UsersPage /></RequirePerm>} />
+          <Route path="roles" element={<RequirePerm perm="role:view"><RolesPage /></RequirePerm>} />
+          <Route path="logs" element={<RequirePerm perm="log:view"><OpLogsPage /></RequirePerm>} />
+          <Route path="settings" element={<RequirePerm perm="system:settings"><SettingsPage /></RequirePerm>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

@@ -20,8 +20,9 @@ const (
 	KindAIBootstrapPRD = "ai_bootstrap_prd"
 	KindPRDSync        = "prd_sync"
 	KindQAAIGen        = "qa_ai_gen"
-	KindQARun          = "qa_run"
-	KindQACalibrate    = "qa_calibrate"
+	KindQARun             = "qa_run"
+	KindQACalibrate       = "qa_calibrate"
+	KindReleaseNotePolish = "release_note_polish"
 )
 
 type StartSpec struct {

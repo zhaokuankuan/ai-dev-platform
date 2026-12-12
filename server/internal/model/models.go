@@ -36,6 +36,16 @@ const (
 	ReqStatusDraft          = 8 // 草稿
 )
 
+// PrereqSatisfiedStatuses returns the upstream requirement statuses considered "code ready"
+// to unblock downstream requirements that depend on them.
+func PrereqSatisfiedStatuses() []int {
+	return []int{ReqStatusTesting, ReqStatusPendingRelease, ReqStatusCompleted, ReqStatusDeleted}
+}
+
+func IsPrereqSatisfiedStatus(status int) bool {
+	return status == ReqStatusTesting || status == ReqStatusPendingRelease || status == ReqStatusCompleted || status == ReqStatusDeleted
+}
+
 // Requirement categories (0..12)
 const (
 	ReqCatAuto          = 0  // 自动判断
@@ -109,6 +119,7 @@ type Project struct {
 	GitURL             string     `gorm:"size:512" json:"git_url"`
 	DefaultBranch      string     `gorm:"size:64;default:'main'" json:"default_branch"`
 	LocalWorkdir       string     `gorm:"size:512" json:"local_workdir"`
+	PreferredAgentID   string     `gorm:"size:64" json:"preferred_agent_id"`
 	EnableReleaseStage bool       `gorm:"not null;default:true" json:"enable_release_stage"`
 	SkipReview         bool       `gorm:"not null;default:false" json:"skip_review"`
 	AutoWorkflow       bool       `gorm:"not null;default:false" json:"auto_workflow"`

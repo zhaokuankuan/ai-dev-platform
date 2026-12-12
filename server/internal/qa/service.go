@@ -75,15 +75,36 @@ func (s *Service) saveScreenshotB64(name, dataB64 string) string {
 	return "/api/v1/qa/screenshots/" + fname
 }
 
-func (s *Service) pickOnlineAgent(tenantID uint64, preferSess string) string {
+func (s *Service) pickOnlineAgent(tenantID uint64, proj *model.Project) (string, error) {
 	if s.termHub == nil {
-		return ""
+		return "", errors.New("终端调度中心未初始化")
 	}
-	if strings.TrimSpace(preferSess) != "" {
+	if proj != nil && strings.TrimSpace(proj.PreferredAgentID) != "" {
+		pinned := strings.TrimSpace(proj.PreferredAgentID)
+		var node model.AgentNode
+		label := pinned
+		if err := s.db.Where("tenant_id = ? AND agent_id = ?", tenantID, pinned).First(&node).Error; err != nil {
+			return "", fmt.Errorf("项目绑定执行节点 [%s] 不存在，请在项目配置中重新选择", pinned)
+		}
+		if strings.TrimSpace(node.Name) != "" {
+			label = fmt.Sprintf("%s (%s)", node.Name, pinned)
+		} else if strings.TrimSpace(node.Hostname) != "" {
+			label = fmt.Sprintf("%s (%s)", node.Hostname, pinned)
+		}
+		if !s.termHub.IsAgentOnline(pinned) {
+			return "", fmt.Errorf("项目绑定执行节点 [%s] 当前离线，请先启动该节点", label)
+		}
+		return pinned, nil
+	}
+	preferSess := ""
+	if proj != nil {
+		preferSess = strings.TrimSpace(proj.TestSessionName)
+	}
+	if preferSess != "" {
 		var sess model.TermSession
-		if s.db.Where("tenant_id = ? AND name = ?", tenantID, strings.TrimSpace(preferSess)).Order("id DESC").First(&sess).Error == nil {
+		if s.db.Where("tenant_id = ? AND name = ?", tenantID, preferSess).Order("id DESC").First(&sess).Error == nil {
 			if s.termHub.IsAgentOnline(sess.AgentID) {
-				return sess.AgentID
+				return sess.AgentID, nil
 			}
 		}
 	}
@@ -91,10 +112,10 @@ func (s *Service) pickOnlineAgent(tenantID uint64, preferSess string) string {
 	_ = s.db.Where("tenant_id = ? AND enabled = ?", tenantID, true).Order("pty_count ASC, id ASC").Find(&nodes).Error
 	for _, n := range nodes {
 		if s.termHub.IsAgentOnline(n.AgentID) {
-			return n.AgentID
+			return n.AgentID, nil
 		}
 	}
-	return ""
+	return "", errors.New("当前无在线执行节点，无法运行自动化测试")
 }
 
 func (s *Service) buildFixtureVars(tenantID, projectID uint64, proj *model.Project) map[string]string {
@@ -199,8 +220,11 @@ func (s *Service) RunTests(tenantID, userID uint64, userName string, req RunTest
 		return nil, nil, errors.New("未找到可执行的测试用例，请先在测试资料库中添加或由 AI 生成用例")
 	}
 
-	agentID := s.pickOnlineAgent(tenantID, proj.TestSessionName)
-	if agentID == "" {
+	agentID, err := s.pickOnlineAgent(tenantID, &proj)
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, nil, err
+		}
 		return nil, nil, errors.New("当前无在线执行节点，无法运行自动化测试")
 	}
 

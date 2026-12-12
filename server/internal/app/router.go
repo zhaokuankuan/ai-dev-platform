@@ -91,8 +91,12 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		_, _ = wfSvc.AutoTriggerIfEnabled(tenantID, userID, userName, reqID)
 	}
 	reqHandler.OnRequirementReady = autoTrigger
+	reqHandler.OnRequirementReadyForce = func(tenantID, userID uint64, userName string, reqID uint64, force bool) {
+		_, _ = wfSvc.AutoTriggerForReq(tenantID, userID, userName, reqID, force)
+	}
 	scHandler.OnRequirementCreated = autoTrigger
 	planSvc.OnRequirementCreated = autoTrigger
+	planSvc.OnDeployEnv = wfSvc.ExecuteEnvironmentActionWithMeta
 	reqHandler.OnSyncPRD = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
 		_, _ = jobMgr.Start(asyncjob.StartSpec{
 			TenantID:      tenantID,
@@ -135,15 +139,18 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	}
 	reqHandler.OnEnterTesting = autoDeployTest
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
+	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	reqHandler.OnAutoCommit = wfSvc.CommitProjectGit
 	reqHandler.OnCompleted = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
 		wfSvc.AutoDeployEnvsForStatus(tenantID, userID, userName, projectID, reqID, model.ReqStatusCompleted)
 	}
 	mcpSrv.OnEnterTesting = autoDeployTest
 	mcpSrv.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
+	mcpSrv.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
 	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
+	projHandler.IsAgentOnline = termHub.IsAgentOnline
 
 	// Wire SmartChat CLI-mode dispatch into TermHub
 	scSvc.OnCLIDispatch = func(chat *model.SmartChat, msg *model.SmartChatMessage) error {

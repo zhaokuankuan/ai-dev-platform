@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Button, Checkbox, Input, Progress, Select, Space, Table, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { IconDownload, IconEdit, IconPlus, IconRefresh, IconSearch } from '@douyinfe/semi-icons';
 import { api, ProjectEpic, ProjectItem, RequirementItem, RequirementTag } from '../api/client';
@@ -14,9 +15,13 @@ import {
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { RequirementFormModal } from '../components/RequirementFormModal';
 import { useUIStore } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
 
 export const RequirementsPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
+  const { hasPerm } = useAuthStore();
+  const canCreateReq = hasPerm('requirement:create');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
   const [epicFilter, setEpicFilter] = useState<number | undefined>(undefined);
@@ -80,10 +85,28 @@ export const RequirementsPage: React.FC = () => {
     load();
   }, [load]);
 
+  useEffect(() => {
+    const pid = Number(searchParams.get('project_id') || 0);
+    const rid = Number(searchParams.get('req_id') || 0);
+    if (pid > 0 && pid !== selectedProjectId) {
+      setSelectedProjectId(pid);
+    }
+    if (rid > 0) {
+      setDetailId(rid);
+      const next = new URLSearchParams(searchParams);
+      next.delete('req_id');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, selectedProjectId, setSelectedProjectId, setSearchParams]);
+
   const handleBatchStartDev = async () => {
     const ids = selectedRowKeys.map(Number);
     const res = await api.batchStartDev(ids);
-    Toast.success(`批量进入开发成功 ${res.succeeded} 条`);
+    if (res.skipped && res.skipped.length > 0) {
+      Toast.warning(`进入开发成功 ${res.succeeded} 条，跳过 ${res.skipped.length} 条（${res.skipped[0].reason}）`);
+    } else {
+      Toast.success(`批量进入开发成功 ${res.succeeded} 条`);
+    }
     setSelectedRowKeys([]);
     load();
   };
@@ -186,16 +209,18 @@ export const RequirementsPage: React.FC = () => {
           <Button icon={<IconRefresh />} onClick={load} loading={loading}>
             刷新
           </Button>
-          <Button
-            theme="solid"
-            icon={<IconPlus />}
-            onClick={() => {
-              setEditTarget(null);
-              setModalOpen(true);
-            }}
-          >
-            录入需求
-          </Button>
+          {canCreateReq && (
+            <Button
+              theme="solid"
+              icon={<IconPlus />}
+              onClick={() => {
+                setEditTarget(null);
+                setModalOpen(true);
+              }}
+            >
+              录入需求
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -268,11 +293,15 @@ export const RequirementsPage: React.FC = () => {
                       {r.module_count} 模块
                     </Tag>
                   )}
-                  {r.prereq_ids.length > 0 && (
+                  {r.prereq_blocked ? (
+                    <Tag size="small" color="amber" type="solid">
+                      前置阻塞 ({(r.unmet_prereq_ids || []).map((id) => `#${id}`).join(',')})
+                    </Tag>
+                  ) : r.prereq_ids.length > 0 ? (
                     <Tag size="small" color="amber" type="light">
                       前置 {r.prereq_ids.length}
                     </Tag>
-                  )}
+                  ) : null}
                   {r.back_count > 0 && (
                     <Tag size="small" color="red">
                       返工 {r.back_count} 次

@@ -21,6 +21,7 @@ type Service struct {
 	reqSvc *requirement.Service
 
 	OnRequirementCreated func(tenantID, userID uint64, userName string, reqID uint64)
+	OnDeployEnv          func(tenantID, userID uint64, userName string, envID, reqID, epicID uint64, versionTag, releaseNoteMD, action string) (*model.DeploymentRecord, error)
 }
 
 func NewService(db *gorm.DB, llmSvc *llm.Service, reqSvc *requirement.Service) *Service {
@@ -712,6 +713,359 @@ func (s *Service) BuildEpicContext(tenantID, epicID, currentReqID uint64) string
 		}
 	}
 	return sb.String()
+}
+
+// ==================== M9: Epic Release Note & One-Click Multi-Env Release ====================
+
+func (s *Service) BuildEpicReleaseNote(tenantID, projectID, epicID uint64) (map[string]any, error) {
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, errors.New("项目不存在")
+	}
+	var epic model.ProjectEpic
+	if err := s.db.Where("tenant_id = ? AND project_id = ? AND id = ?", tenantID, projectID, epicID).First(&epic).Error; err != nil {
+		return nil, errors.New("史诗/里程碑不存在")
+	}
+
+	var reqs []model.Requirement
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND epic_id = ? AND status != ?", tenantID, projectID, epicID, model.ReqStatusDeleted).
+		Order("id ASC").Find(&reqs).Error
+
+	reqIDs := make([]uint64, 0, len(reqs))
+	var completedReqs, inProgressReqs []model.Requirement
+	var features, bugfixes, others []model.Requirement
+	var totalPoints, totalDays float64
+	for _, r := range reqs {
+		reqIDs = append(reqIDs, r.ID)
+		totalPoints += r.BillingPoints
+		totalDays += r.EstimatedDays
+		if r.Status == model.ReqStatusCompleted {
+			completedReqs = append(completedReqs, r)
+		} else {
+			inProgressReqs = append(inProgressReqs, r)
+		}
+		switch r.Category {
+		case model.ReqCatBugfix:
+			bugfixes = append(bugfixes, r)
+		case model.ReqCatFeature:
+			features = append(features, r)
+		default:
+			others = append(others, r)
+		}
+	}
+
+	var totalCostCNY float64
+	if len(reqIDs) > 0 {
+		var costSum struct{ Total float64 }
+		_ = s.db.Model(&model.TokenUsageRecord{}).
+			Select("COALESCE(SUM(cost_cny), 0) AS total").
+			Where("tenant_id = ? AND requirement_id IN ?", tenantID, reqIDs).
+			Scan(&costSum).Error
+		totalCostCNY = math.Round(costSum.Total*100) / 100
+	}
+
+	// Collect Git commit logs from child requirements
+	type commitRow struct {
+		RequirementID uint64    `json:"requirement_id"`
+		Note          string    `json:"note"`
+		CreatedByName string    `json:"created_by_name"`
+		CreatedAt     time.Time `json:"created_at"`
+	}
+	commits := make([]commitRow, 0)
+	if len(reqIDs) > 0 {
+		var logs []model.RequirementLog
+		_ = s.db.Where("tenant_id = ? AND requirement_id IN ? AND action = ?", tenantID, reqIDs, "git_commit").
+			Order("id DESC").Limit(50).Find(&logs).Error
+		for _, l := range logs {
+			commits = append(commits, commitRow{
+				RequirementID: l.RequirementID,
+				Note:          l.Note,
+				CreatedByName: l.CreatedByName,
+				CreatedAt:     l.CreatedAt,
+			})
+		}
+	}
+
+	// Collect QA test runs summary
+	var qaRuns []model.TestRun
+	if len(reqIDs) > 0 {
+		_ = s.db.Where("tenant_id = ? AND project_id = ? AND (requirement_id IN ? OR requirement_id = 0)", tenantID, projectID, reqIDs).
+			Order("id DESC").Limit(10).Find(&qaRuns).Error
+	} else {
+		_ = s.db.Where("tenant_id = ? AND project_id = ?", tenantID, projectID).
+			Order("id DESC").Limit(5).Find(&qaRuns).Error
+	}
+	qaTotal, qaPassed, qaFailed := 0, 0, 0
+	var screenshots []string
+	for _, tr := range qaRuns {
+		qaTotal += tr.TotalCount
+		qaPassed += tr.PassedCount
+		qaFailed += tr.FailedCount
+		if tr.ScreenshotsJSON != "" && len(screenshots) < 6 {
+			var ss []string
+			if json.Unmarshal([]byte(tr.ScreenshotsJSON), &ss) == nil {
+				for _, u := range ss {
+					if len(screenshots) < 6 {
+						screenshots = append(screenshots, u)
+					}
+				}
+			}
+		}
+	}
+	qaPassRate := 0.0
+	if qaTotal > 0 {
+		qaPassRate = math.Round(float64(qaPassed)*1000/float64(qaTotal)) / 10
+	}
+
+	// Multi-environment targets & recent deployments
+	var envs []model.ProjectEnvironment
+	_ = s.db.Where("tenant_id = ? AND project_id = ?", tenantID, projectID).Order("sort ASC, id ASC").Find(&envs).Error
+	var recentDeploys []model.DeploymentRecord
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND epic_id = ?", tenantID, projectID, epicID).Order("id DESC").Limit(10).Find(&recentDeploys).Error
+
+	// Render deterministic Markdown Release Note
+	ver := strings.TrimSpace(epic.VersionTag)
+	if ver == "" {
+		ver = fmt.Sprintf("Epic #%d", epic.ID)
+	}
+	stLabel := func(st int) string {
+		switch st {
+		case model.ReqStatusCompleted:
+			return "已完成"
+		case model.ReqStatusTesting:
+			return "待测试"
+		case model.ReqStatusPendingRelease:
+			return "待上线"
+		case model.ReqStatusInDev:
+			return "开发中"
+		case model.ReqStatusDevPending:
+			return "开发待审"
+		case model.ReqStatusReviewPending:
+			return "需求待审"
+		default:
+			return "进行中"
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# %s %s 发布说明 (Release Note)\n\n", proj.Name, ver))
+	sb.WriteString(fmt.Sprintf("- **里程碑**：%s（优先级 %s）\n", epic.Title, epic.Priority))
+	sb.WriteString(fmt.Sprintf("- **生成时间**：%s\n", time.Now().Format("2006-01-02 15:04")))
+	if strings.TrimSpace(epic.TargetDate) != "" {
+		sb.WriteString(fmt.Sprintf("- **目标发布日**：%s\n", epic.TargetDate))
+	}
+	sb.WriteString(fmt.Sprintf("- **交付统计**：共 %d 条需求（已完成 %d 条，进行中 %d 条）· 计费 %.1f 点 · 预估 %.1f 人天 · AI 成本 ¥%.2f\n",
+		len(reqs), len(completedReqs), len(inProgressReqs), totalPoints, totalDays, totalCostCNY))
+	if qaTotal > 0 {
+		sb.WriteString(fmt.Sprintf("- **质量与自动化测试**：近 %d 次回归累计执行 %d 条用例，通过 %d 条，失败 %d 条（通过率 **%.1f%%**）\n",
+			len(qaRuns), qaTotal, qaPassed, qaFailed, qaPassRate))
+	}
+	sb.WriteString("\n")
+	if strings.TrimSpace(epic.GoalMD) != "" {
+		sb.WriteString("## 版本目标\n\n")
+		sb.WriteString(strings.TrimSpace(epic.GoalMD) + "\n\n")
+	}
+	if len(features) > 0 {
+		sb.WriteString("## ✨ 新增功能\n\n")
+		for _, r := range features {
+			sb.WriteString(fmt.Sprintf("- **#%d %s**（%s · 进度 %d%%）\n", r.ID, r.Title, stLabel(r.Status), r.Progress))
+		}
+		sb.WriteString("\n")
+	}
+	if len(bugfixes) > 0 {
+		sb.WriteString("## 🐛 问题修复\n\n")
+		for _, r := range bugfixes {
+			sb.WriteString(fmt.Sprintf("- **#%d %s**（%s · 进度 %d%%）\n", r.ID, r.Title, stLabel(r.Status), r.Progress))
+		}
+		sb.WriteString("\n")
+	}
+	if len(others) > 0 {
+		sb.WriteString("## 🔧 优化与测试项\n\n")
+		for _, r := range others {
+			sb.WriteString(fmt.Sprintf("- **#%d %s**（%s · 进度 %d%%）\n", r.ID, r.Title, stLabel(r.Status), r.Progress))
+		}
+		sb.WriteString("\n")
+	}
+	if len(commits) > 0 {
+		sb.WriteString("## 📦 代码提交记录\n\n")
+		for i, cm := range commits {
+			if i >= 20 {
+				sb.WriteString(fmt.Sprintf("- ... 其余 %d 条提交记录略\n", len(commits)-i))
+				break
+			}
+			sb.WriteString(fmt.Sprintf("- [#%d] %s（%s · %s）\n", cm.RequirementID, cm.Note, cm.CreatedByName, cm.CreatedAt.Format("01-02 15:04")))
+		}
+		sb.WriteString("\n")
+	}
+	if len(inProgressReqs) > 0 {
+		sb.WriteString("## ⚠️ 尚未完全验收的需求提醒\n\n")
+		for _, r := range inProgressReqs {
+			sb.WriteString(fmt.Sprintf("- #%d %s（当前状态：%s · 进度 %d%%）\n", r.ID, r.Title, stLabel(r.Status), r.Progress))
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("## ✅ 上线与回滚检查清单\n\n")
+	sb.WriteString("- [ ] 已核对数据库迁移与配置项变更\n")
+	sb.WriteString("- [ ] 已确认 P0 冒烟自动化测试通过\n")
+	sb.WriteString("- [ ] 已通知相关业务与测试人员进行线上冒烟验证\n")
+
+	return map[string]any{
+		"epic":               epic,
+		"version_tag":        ver,
+		"markdown":           sb.String(),
+		"requirements":       reqs,
+		"git_commits":        commits,
+		"environments":       envs,
+		"recent_deployments": recentDeploys,
+		"stats": map[string]any{
+			"total_reqs":     len(reqs),
+			"completed_reqs": len(completedReqs),
+			"pending_reqs":   len(inProgressReqs),
+			"total_points":   math.Round(totalPoints*100) / 100,
+			"total_days":     math.Round(totalDays*100) / 100,
+			"total_cost_cny": totalCostCNY,
+			"qa_runs":        len(qaRuns),
+			"qa_total":       qaTotal,
+			"qa_passed":      qaPassed,
+			"qa_failed":      qaFailed,
+			"qa_pass_rate":   qaPassRate,
+			"screenshots":    screenshots,
+		},
+	}, nil
+}
+
+func (s *Service) PolishReleaseNoteWithAI(tenantID, userID, projectID, epicID uint64, draftMD, audience string) (map[string]any, error) {
+	if s.llmSvc == nil {
+		return nil, errors.New("LLM 服务未初始化")
+	}
+	ch, err := s.llmSvc.ResolveChannel(tenantID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(draftMD) == "" {
+		built, err := s.BuildEpicReleaseNote(tenantID, projectID, epicID)
+		if err != nil {
+			return nil, err
+		}
+		draftMD, _ = built["markdown"].(string)
+	}
+	aud := strings.TrimSpace(audience)
+	if aud == "" {
+		aud = "面向产品、研发、测试与业务干系人的正式发版公告"
+	}
+	prompt := fmt.Sprintf(`请将下面这份版本发布说明草稿润色为结构清晰、专业精炼的中文 Markdown Release Note。
+目标受众：%s
+
+要求：
+1. 保留所有真实的需求编号（#ID）、版本号、QA 通过率、工时成本和关键提交数据，严禁虚构不存在的功能或数据；
+2. 提炼一个「版本亮点摘要（3~5 条）」放在开头，让业务方 10 秒看懂本次发布价值；
+3. 按「新增功能 / 问题修复 / 质量验收结论 / 上线注意事项」清晰分节，使用 GFM 表格或列表提升可读性；
+4. 直接输出最终 Markdown 正文，不要用 `+"```markdown"+` 外层包裹。
+
+【Release Note 草稿】
+%s`, aud, draftMD)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
+		{Role: "system", Content: "你是资深发版经理与技术文档专家，擅长撰写清晰、准确、可读性极高的 Release Note。"},
+		{Role: "user", Content: prompt},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.llmSvc.RecordUsage(ctx, tenantID, projectID, 0, userID, "release_note_polish", res.ModelName, res.Usage)
+	return map[string]any{
+		"epic_id":  epicID,
+		"markdown": strings.TrimSpace(res.Content),
+	}, nil
+}
+
+type PublishEpicReleaseReq struct {
+	VersionTag        string `json:"version_tag"`
+	ReleaseNoteMD     string `json:"release_note_md"`
+	SaveToDoc         bool   `json:"save_to_doc"`
+	MarkEpicCompleted bool   `json:"mark_epic_completed"`
+	EnvID             uint64 `json:"env_id"`
+}
+
+func (s *Service) PublishEpicRelease(tenantID, userID uint64, userName string, projectID, epicID uint64, req PublishEpicReleaseReq) (map[string]any, error) {
+	var epic model.ProjectEpic
+	if err := s.db.Where("tenant_id = ? AND project_id = ? AND id = ?", tenantID, projectID, epicID).First(&epic).Error; err != nil {
+		return nil, errors.New("史诗/里程碑不存在")
+	}
+	ver := strings.TrimSpace(req.VersionTag)
+	if ver == "" {
+		ver = strings.TrimSpace(epic.VersionTag)
+	}
+	if ver == "" {
+		ver = fmt.Sprintf("Epic-%d", epic.ID)
+	}
+	md := strings.TrimSpace(req.ReleaseNoteMD)
+	if md == "" {
+		built, err := s.BuildEpicReleaseNote(tenantID, projectID, epicID)
+		if err != nil {
+			return nil, err
+		}
+		md, _ = built["markdown"].(string)
+	}
+
+	var savedDoc *model.ProjectDoc
+	if req.SaveToDoc {
+		docTitle := fmt.Sprintf("版本发布说明 · %s %s", ver, epic.Title)
+		var existing model.ProjectDoc
+		if err := s.db.Where("tenant_id = ? AND project_id = ? AND doc_type = ? AND title = ?", tenantID, projectID, "release_note", docTitle).First(&existing).Error; err == nil {
+			existing.ContentMD = md
+			existing.Version++
+			existing.UpdatedByName = userName
+			_ = s.db.Save(&existing).Error
+			_ = s.db.Create(&model.ProjectDocRevision{
+				TenantID: tenantID, DocID: existing.ID, Version: existing.Version, Title: existing.Title,
+				ContentMD: md, ChangeNote: fmt.Sprintf("更新 %s 发布说明", ver), ChangedByName: userName,
+			}).Error
+			savedDoc = &existing
+		} else {
+			doc := model.ProjectDoc{
+				TenantID: tenantID, ProjectID: projectID, Title: docTitle, DocType: "release_note",
+				ContentMD: md, Version: 1, PinnedToAI: false, Sort: 90, UpdatedByName: userName,
+			}
+			if err := s.db.Create(&doc).Error; err == nil {
+				_ = s.db.Create(&model.ProjectDocRevision{
+					TenantID: tenantID, DocID: doc.ID, Version: 1, Title: doc.Title,
+					ContentMD: md, ChangeNote: fmt.Sprintf("归档 %s 版本发布说明", ver), ChangedByName: userName,
+				}).Error
+				savedDoc = &doc
+			}
+		}
+	}
+
+	if req.MarkEpicCompleted {
+		epic.Status = "completed"
+		if ver != "" && epic.VersionTag == "" {
+			epic.VersionTag = ver
+		}
+		_ = s.db.Save(&epic).Error
+	}
+
+	var deployRec *model.DeploymentRecord
+	var deployErr string
+	if req.EnvID > 0 {
+		if s.OnDeployEnv == nil {
+			deployErr = "部署执行服务未初始化"
+		} else {
+			rec, err := s.OnDeployEnv(tenantID, userID, userName, req.EnvID, 0, epic.ID, ver, md, "deploy")
+			deployRec = rec
+			if err != nil {
+				deployErr = err.Error()
+			}
+		}
+	}
+
+	return map[string]any{
+		"epic":         epic,
+		"saved_doc":    savedDoc,
+		"deployment":   deployRec,
+		"deploy_error": deployErr,
+	}, nil
 }
 
 func extractJSONBlock(s string, openCh, closeCh byte) string {

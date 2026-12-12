@@ -44,6 +44,25 @@ func (s *Service) CanReviewRequirement(p *auth.Principal, req *model.Requirement
 	return s.authSvc.HasProjectPerm(p, req.ProjectID, auth.PermReqReview)
 }
 
+// GetUnmetPrereqs returns upstream prerequisite requirements whose code is not yet ready
+// (status not in Testing / PendingRelease / Completed / Deleted).
+func (s *Service) GetUnmetPrereqs(reqID uint64) []model.Requirement {
+	var links []model.RequirementPrereq
+	if err := s.db.Where("requirement_id = ?", reqID).Find(&links).Error; err != nil || len(links) == 0 {
+		return nil
+	}
+	ids := make([]uint64, 0, len(links))
+	for _, l := range links {
+		ids = append(ids, l.PrereqID)
+	}
+	var unmet []model.Requirement
+	_ = s.db.Select("id, title, status, progress").
+		Where("id IN ? AND status NOT IN ?", ids, model.PrereqSatisfiedStatuses()).
+		Order("id ASC").
+		Find(&unmet).Error
+	return unmet
+}
+
 // SetPrereqs replaces prerequisite links for reqID with cycle detection (DFS) & max-10 guard.
 func (s *Service) SetPrereqs(tenantID, projectID, reqID uint64, prereqIDs []uint64) error {
 	seen := map[uint64]bool{}

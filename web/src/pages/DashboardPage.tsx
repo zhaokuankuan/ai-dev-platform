@@ -357,6 +357,11 @@ export const DashboardPage: React.FC = () => {
                                         串行排队中
                                       </Tag>
                                     )}
+                                    {card.prereq_blocked && (
+                                      <Tag size="small" color="amber" type="solid">
+                                        前置阻塞 ({(card.unmet_prereq_ids || []).map((id) => `#${id}`).join(',')})
+                                      </Tag>
+                                    )}
                                     {card.latest_test_status && (
                                       <Tag
                                         size="small"

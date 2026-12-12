@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -45,6 +46,7 @@ import {
 } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
 import { useUIStore } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
 
 const CASE_TYPE_META: Record<string, { label: string; color: 'blue' | 'purple' | 'teal' | 'grey' }> = {
   api: { label: 'API 接口', color: 'blue' },
@@ -89,7 +91,10 @@ const DEFAULT_CONFIG_BY_TYPE: Record<string, string> = {
 };
 
 export const QACenterPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
+  const { hasPerm } = useAuthStore();
+  const canManageQA = hasPerm('qa:manage');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectId, setProjectId] = useState<number>(selectedProjectId || 0);
   const [activeTab, setActiveTab] = useState('cases');
@@ -202,6 +207,22 @@ export const QACenterPage: React.FC = () => {
     loadAll();
     loadQAJobs();
   }, [loadAll, loadQAJobs]);
+
+  useEffect(() => {
+    const pid = Number(searchParams.get('project_id') || 0);
+    const runId = Number(searchParams.get('run_id') || 0);
+    if (pid > 0 && pid !== projectId) {
+      setProjectId(pid);
+      setSelectedProjectId(pid);
+    }
+    if (runId > 0) {
+      setActiveTab('runs');
+      openRunDetail(runId).catch(() => {});
+      const next = new URLSearchParams(searchParams);
+      next.delete('run_id');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, projectId, setSelectedProjectId, setSearchParams]);
 
   useEffect(() => {
     if (!projectId || qaJobs.length === 0) return;
@@ -480,28 +501,32 @@ export const QACenterPage: React.FC = () => {
           <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadQAJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          <Button icon={<IconBolt />} type="secondary" theme="light" onClick={() => setAiModalOpen(true)} disabled={!projectId}>
-            AI 一键生成用例
-          </Button>
-          <Button
-            icon={<IconPlay />}
-            type="warning"
-            theme="light"
-            loading={running}
-            disabled={!projectId}
-            onClick={() => triggerRun({ smoke_only: true })}
-          >
-            跑冒烟套件 (P0)
-          </Button>
-          <Button
-            icon={<IconPlay />}
-            theme="solid"
-            loading={running}
-            disabled={!projectId}
-            onClick={() => triggerRun({ suite_id: selectedSuiteId || undefined })}
-          >
-            {selectedSuiteId ? '运行当前套件' : '运行全部用例'}
-          </Button>
+          {canManageQA && (
+            <>
+              <Button icon={<IconBolt />} type="secondary" theme="light" onClick={() => setAiModalOpen(true)} disabled={!projectId}>
+                AI 一键生成用例
+              </Button>
+              <Button
+                icon={<IconPlay />}
+                type="warning"
+                theme="light"
+                loading={running}
+                disabled={!projectId}
+                onClick={() => triggerRun({ smoke_only: true })}
+              >
+                跑冒烟套件 (P0)
+              </Button>
+              <Button
+                icon={<IconPlay />}
+                theme="solid"
+                loading={running}
+                disabled={!projectId}
+                onClick={() => triggerRun({ suite_id: selectedSuiteId || undefined })}
+              >
+                {selectedSuiteId ? '运行当前套件' : '运行全部用例'}
+              </Button>
+            </>
+          )}
         </Space>
       </div>
 

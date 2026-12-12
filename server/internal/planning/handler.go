@@ -58,6 +58,9 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/epics/:epicId/assign", h.requireProjPerm(auth.PermPlanningManage), h.assignEpicReqs)
 	api.POST("/projects/:id/epics/ai-decompose", h.requireProjPerm(auth.PermPlanningManage), h.aiDecompose)
 	api.POST("/projects/:id/epics/batch-commit", h.requireProjPerm(auth.PermPlanningManage), h.batchCommit)
+	api.GET("/projects/:id/epics/:epicId/release-note", h.requireProjPerm(auth.PermPlanningView), h.getEpicReleaseNote)
+	api.POST("/projects/:id/epics/:epicId/release-note/ai-polish", h.requireProjPerm(auth.PermPlanningManage), h.aiPolishReleaseNote)
+	api.POST("/projects/:id/epics/:epicId/release", h.requireProjPerm(auth.PermPlanningManage), h.publishEpicRelease)
 }
 
 func (h *Handler) listDocs(c *gin.Context) {
@@ -548,5 +551,75 @@ func (h *Handler) batchCommit(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "全景规划", "批量入库拆解需求", fmt.Sprintf("项目 #%d 批量入库 %v 条子需求（前置依赖 %v 条）", pid, res["count"], res["prereq_links"]), "")
+	httpx.OK(c, res)
+}
+
+func (h *Handler) getEpicReleaseNote(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	epicID, _ := strconv.ParseUint(c.Param("epicId"), 10, 64)
+	res, err := h.svc.BuildEpicReleaseNote(p.User.TenantID, pid, epicID)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	httpx.OK(c, res)
+}
+
+func (h *Handler) aiPolishReleaseNote(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	epicID, _ := strconv.ParseUint(c.Param("epicId"), 10, 64)
+	var body struct {
+		DraftMD  string `json:"draft_md"`
+		Audience string `json:"audience"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if h.jobs == nil {
+		res, err := h.svc.PolishReleaseNoteWithAI(p.User.TenantID, p.User.ID, pid, epicID, body.DraftMD, body.Audience)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		httpx.OK(c, res)
+		return
+	}
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	draftMD, audience := body.DraftMD, body.Audience
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindReleaseNotePolish,
+		Title:         fmt.Sprintf("AI 润色版本发布说明（史诗 #%d）", epicID),
+		InitialMsg:    "正在由大模型润色结构化 Release Note，提炼版本亮点与上线清单...",
+		TargetPath:    fmt.Sprintf("/planning?project_id=%d", pid),
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report("大模型正在生成面向干系人的正式 Release Note（通常需 15～40 秒）...")
+		return h.svc.PolishReleaseNoteWithAI(tenantID, userID, pid, epicID, draftMD, audience)
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建 AI 润色任务失败")
+		return
+	}
+	httpx.OK(c, gin.H{"job": job, "async": true})
+}
+
+func (h *Handler) publishEpicRelease(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	epicID, _ := strconv.ParseUint(c.Param("epicId"), 10, 64)
+	var body PublishEpicReleaseReq
+	if err := c.ShouldBindJSON(&body); err != nil {
+		httpx.BadRequest(c, "参数格式错误")
+		return
+	}
+	res, err := h.svc.PublishEpicRelease(p.User.TenantID, p.User.ID, p.User.Nickname, pid, epicID, body)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "全景规划", "史诗版本发布", fmt.Sprintf("项目 #%d 史诗 #%d 发布版本 %s（环境 #%d）", pid, epicID, body.VersionTag, body.EnvID), "")
 	httpx.OK(c, res)
 }

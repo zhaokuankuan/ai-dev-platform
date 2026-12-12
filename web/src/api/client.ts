@@ -55,16 +55,22 @@ http.interceptors.response.use(
   },
   (err) => {
     const status = err?.response?.status;
-    const msg = err?.response?.data?.msg || err?.message || '网络异常，请稍后重试';
+    const respData = err?.response?.data;
+    const msg = respData?.msg || respData?.message || err?.message || '网络异常，请稍后重试';
+    const isPrereqBlock = status === 409 && respData?.code === 40901;
     if (status === 401) {
       setStoredToken('');
       if (!window.location.pathname.startsWith('/login')) {
         window.location.href = '/login';
       }
-    } else if (!(err?.config as { silent?: boolean })?.silent) {
+    } else if (!isPrereqBlock && !(err?.config as { silent?: boolean })?.silent) {
       Toast.error(msg);
     }
-    return Promise.reject(new Error(msg));
+    const e: any = new Error(msg);
+    e.status = status;
+    e.code = respData?.code;
+    e.data = respData?.data;
+    return Promise.reject(e);
   }
 );
 
@@ -107,6 +113,9 @@ export interface ProjectItem {
   git_url: string;
   default_branch: string;
   local_workdir: string;
+  preferred_agent_id?: string;
+  preferred_agent_name?: string;
+  preferred_agent_online?: boolean;
   enable_release_stage: boolean;
   skip_review: boolean;
   auto_workflow: boolean;
@@ -209,6 +218,8 @@ export interface RequirementItem {
   tester_name: string;
   module_count: number;
   prereq_ids: number[];
+  unmet_prereq_ids?: number[];
+  prereq_blocked?: boolean;
   downstream_ids: number[];
   tags: RequirementTag[];
   status_changed_at: string;
@@ -340,6 +351,9 @@ export interface DeploymentRecord {
   env_name: string;
   env_type: string;
   requirement_id: number;
+  epic_id?: number;
+  version_tag?: string;
+  release_note_md?: string;
   action: string;
   status: string;
   git_commit: string;
@@ -454,6 +468,7 @@ export interface RequirementDetailResp {
   attachments: RequirementAttachment[];
   test_reports?: RequirementTestReport[];
   prereqs: { id: number; title: string; status: number; progress: number }[];
+  unmet_prereqs?: { id: number; title: string; status: number; progress: number }[];
   downstream_reqs: { id: number; title: string; status: number; progress: number }[];
   total_qa_case_count?: number;
   pending_qa_case_count?: number;
@@ -477,6 +492,8 @@ export interface FlowCard {
   developer_name: string;
   dwell_seconds: number;
   prereq_count: number;
+  unmet_prereq_ids?: number[];
+  prereq_blocked?: boolean;
   downstream_count: number;
   status_changed_at: string;
   test_env_url?: string;
@@ -597,6 +614,19 @@ export interface AsyncJob<T = any> {
 export interface AsyncJobAck {
   job: AsyncJob;
   async: boolean;
+}
+
+export interface TodoItem {
+  id: number;
+  kind: 'pending_review' | 'dev_or_rework' | 'pending_test' | 'qa_failures' | string;
+  project_id: number;
+  project_name: string;
+  title: string;
+  subtitle: string;
+  status?: number;
+  back_count?: number;
+  target_path: string;
+  updated_at: string;
 }
 
 export interface FlowColumn {
@@ -825,6 +855,64 @@ export const api = {
     http.post<never, { updated: number; epic_id: number }>(`/projects/${pid}/epics/${epicId}/assign`, { requirement_ids }),
   planAIDecompose: (pid: number, data: { doc_id?: number; epic_id?: number; extra_prompt?: string }) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/epics/ai-decompose`, data),
+  planGetEpicReleaseNote: (pid: number, epicId: number) =>
+    http.get<never, {
+      epic: ProjectEpic;
+      version_tag: string;
+      markdown: string;
+      requirements: RequirementItem[];
+      git_commits: { requirement_id: number; note: string; created_by_name: string; created_at: string }[];
+      environments: ProjectEnvironment[];
+      recent_deployments: DeploymentRecord[];
+      stats: {
+        total_reqs: number;
+        completed_reqs: number;
+        pending_reqs: number;
+        total_points: number;
+        total_days: number;
+        total_cost_cny: number;
+        qa_runs: number;
+        qa_total: number;
+        qa_passed: number;
+        qa_failed: number;
+        qa_pass_rate: number;
+        screenshots?: string[];
+      };
+    }>(`/projects/${pid}/epics/${epicId}/release-note`),
+  planAIPolishReleaseNote: (pid: number, epicId: number, data: { draft_md: string; audience?: string }) =>
+    http.post<never, AsyncJobAck>(`/projects/${pid}/epics/${epicId}/release-note/ai-polish`, data),
+  planPublishEpicRelease: (
+    pid: number,
+    epicId: number,
+    data: {
+      version_tag?: string;
+      release_note_md: string;
+      save_to_doc?: boolean;
+      mark_epic_completed?: boolean;
+      env_id?: number;
+    }
+  ) =>
+    http.post<never, { epic: ProjectEpic; saved_doc?: ProjectDoc; deployment?: DeploymentRecord; deploy_error?: string }>(
+      `/projects/${pid}/epics/${epicId}/release`,
+      data
+    ),
+  projectCandidateOptions: () =>
+    http.get<never, {
+      users: { id: number; username: string; nickname: string }[];
+      project_roles: { id: number; name: string; code: string }[];
+      agents: { agent_id: string; name: string; hostname: string; os: string; online: boolean }[];
+    }>('/projects/candidate-options'),
+  myTodos: (silent = true) =>
+    http.get<never, {
+      total: number;
+      counts: { pending_review: number; dev_or_rework: number; pending_test: number; qa_failures: number };
+      items: {
+        pending_review: TodoItem[];
+        dev_or_rework: TodoItem[];
+        pending_test: TodoItem[];
+        qa_failures: TodoItem[];
+      };
+    }>('/me/todos', silent ? ({ silent: true } as any) : undefined),
 
   // Generic Background Async Jobs
   listJobs: (
@@ -894,8 +982,8 @@ export const api = {
   reviewReject: (id: number, reason: string) => http.post(`/requirements/${id}/review-reject`, { reason }),
   reviewBack: (id: number, reason: string) => http.post(`/requirements/${id}/review-back`, { reason }),
   resubmitReq: (id: number, note?: string) => http.post(`/requirements/${id}/resubmit`, { note }),
-  startDev: (id: number, developer_id?: number, note?: string) =>
-    http.post(`/requirements/${id}/start-dev`, { developer_id, note }),
+  startDev: (id: number, developer_id?: number, note?: string, force?: boolean) =>
+    http.post(`/requirements/${id}/start-dev`, { developer_id, note, force }),
   rejectDev: (id: number, reason: string) => http.post(`/requirements/${id}/reject`, { reason }),
   devBack: (id: number, reason: string) => http.post(`/requirements/${id}/dev-back`, { reason }),
   updateProgress: (id: number, progress: number, note?: string, attachment_ids?: number[]) =>

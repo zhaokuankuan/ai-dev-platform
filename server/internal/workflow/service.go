@@ -113,6 +113,89 @@ func (s *Service) SetDevControl(tenantID, userID uint64, userName, mode, reason 
 	return st, nil
 }
 
+func (s *Service) agentDisplayLabel(tenantID uint64, agentID string) string {
+	var node model.AgentNode
+	if err := s.db.Where("tenant_id = ? AND agent_id = ?", tenantID, agentID).First(&node).Error; err == nil {
+		if strings.TrimSpace(node.Name) != "" {
+			return fmt.Sprintf("%s (%s)", node.Name, agentID)
+		}
+		if strings.TrimSpace(node.Hostname) != "" {
+			return fmt.Sprintf("%s (%s)", node.Hostname, agentID)
+		}
+	}
+	return agentID
+}
+
+// GetUnmetPrereqs returns upstream prerequisite requirements whose code is not yet ready
+// (status not in Testing / PendingRelease / Completed / Deleted).
+func (s *Service) GetUnmetPrereqs(reqID uint64) []model.Requirement {
+	var links []model.RequirementPrereq
+	if err := s.db.Where("requirement_id = ?", reqID).Find(&links).Error; err != nil || len(links) == 0 {
+		return nil
+	}
+	ids := make([]uint64, 0, len(links))
+	for _, l := range links {
+		ids = append(ids, l.PrereqID)
+	}
+	var unmet []model.Requirement
+	_ = s.db.Select("id, title, status, progress").
+		Where("id IN ? AND status NOT IN ?", ids, model.PrereqSatisfiedStatuses()).
+		Order("id ASC").
+		Find(&unmet).Error
+	return unmet
+}
+
+// ResolveOnlineAgentForProject strictly enforces Project.PreferredAgentID (or explicit preferAgentID)
+// when configured, failing fast if the pinned node is offline instead of silently drifting to another machine.
+func (s *Service) ResolveOnlineAgentForProject(tenantID uint64, proj *model.Project, preferAgentID, preferSessName string) (string, *model.TermSession, error) {
+	if s.termHub == nil {
+		return "", nil, errors.New("终端调度中心未初始化")
+	}
+	pinned := strings.TrimSpace(preferAgentID)
+	pinnedFromProject := false
+	if pinned == "" && proj != nil && strings.TrimSpace(proj.PreferredAgentID) != "" {
+		pinned = strings.TrimSpace(proj.PreferredAgentID)
+		pinnedFromProject = true
+	}
+	if pinned != "" {
+		var node model.AgentNode
+		if err := s.db.Where("tenant_id = ? AND agent_id = ?", tenantID, pinned).First(&node).Error; err != nil {
+			if pinnedFromProject {
+				return "", nil, fmt.Errorf("项目绑定执行节点 [%s] 不存在，请在项目配置中重新选择", pinned)
+			}
+			return "", nil, fmt.Errorf("指定的执行节点 [%s] 不存在", pinned)
+		}
+		if !s.termHub.IsAgentOnline(pinned) {
+			label := s.agentDisplayLabel(tenantID, pinned)
+			if pinnedFromProject {
+				return "", nil, fmt.Errorf("项目绑定执行节点 [%s] 当前离线，请先启动该节点", label)
+			}
+			return "", nil, fmt.Errorf("指定执行节点 [%s] 当前离线，请先启动该节点", label)
+		}
+		if strings.TrimSpace(preferSessName) != "" {
+			var es model.TermSession
+			if s.db.Where("tenant_id = ? AND agent_id = ? AND name = ?", tenantID, pinned, strings.TrimSpace(preferSessName)).Order("id DESC").First(&es).Error == nil {
+				return pinned, &es, nil
+			}
+		}
+		return pinned, nil, nil
+	}
+
+	if strings.TrimSpace(preferSessName) != "" {
+		var sess model.TermSession
+		if err := s.db.Where("tenant_id = ? AND name = ?", tenantID, strings.TrimSpace(preferSessName)).Order("id DESC").First(&sess).Error; err == nil {
+			if s.termHub.IsAgentOnline(sess.AgentID) {
+				return sess.AgentID, &sess, nil
+			}
+		}
+	}
+	node, err := s.pickEligibleAgent(tenantID, "")
+	if err == nil && node != nil && s.termHub.IsAgentOnline(node.AgentID) {
+		return node.AgentID, nil, nil
+	}
+	return "", nil, errors.New("当前无在线执行节点")
+}
+
 func (s *Service) pickEligibleAgent(tenantID uint64, preferAgentID string) (*model.AgentNode, error) {
 	if preferAgentID != "" {
 		var node model.AgentNode
@@ -381,18 +464,27 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		}).Error
 		return queuedRun, "", nil
 	}
+	// Strictly enforce project-bound PreferredAgentID (fail fast when pinned node is offline)
+	agentID := ""
+	if strings.TrimSpace(preferAgentID) == "" && strings.TrimSpace(proj.PreferredAgentID) != "" {
+		resolvedID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", "")
+		if err != nil {
+			return nil, "", err
+		}
+		agentID = resolvedID
+	} else {
+		node, err := s.pickEligibleAgent(tenantID, preferAgentID)
+		if err != nil {
+			return nil, "", err
+		}
+		if node != nil {
+			agentID = node.AgentID
+		}
+	}
+
 	tempKey, plainKey, err := s.IssueTempMCPKey(tenantID, userID, req.ID, proj.ID, "workflow_temp", fmt.Sprintf("wf-req-%d", req.ID), 12*time.Hour)
 	if err != nil {
 		return nil, "", err
-	}
-
-	node, err := s.pickEligibleAgent(tenantID, preferAgentID)
-	if err != nil {
-		return nil, "", err
-	}
-	agentID := ""
-	if node != nil {
-		agentID = node.AgentID
 	}
 
 	sessName := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
@@ -579,6 +671,10 @@ func fallbackStr(s, def string) string {
 // and automatically starts a workflow run when conditions are satisfied.
 // It is idempotent and never fails the caller's HTTP transition if no online agent is available.
 func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string, reqID uint64) (*model.WorkflowRun, error) {
+	return s.AutoTriggerForReq(tenantID, userID, userName, reqID, false)
+}
+
+func (s *Service) AutoTriggerForReq(tenantID, userID uint64, userName string, reqID uint64, bypassPrereq bool) (*model.WorkflowRun, error) {
 	if s.GetDevControl(tenantID).Mode != "enabled" {
 		return nil, nil
 	}
@@ -594,19 +690,30 @@ func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string,
 		return nil, nil
 	}
 
-	// Ensure all prerequisite requirements are completed before auto-starting dev/workflow
-	var prereqLinks []model.RequirementPrereq
-	_ = s.db.Where("requirement_id = ?", req.ID).Find(&prereqLinks).Error
-	if len(prereqLinks) > 0 {
-		prereqIDs := make([]uint64, 0, len(prereqLinks))
-		for _, l := range prereqLinks {
-			prereqIDs = append(prereqIDs, l.PrereqID)
-		}
-		var unfinished int64
-		s.db.Model(&model.Requirement{}).
-			Where("id IN ? AND status NOT IN ?", prereqIDs, []int{model.ReqStatusCompleted, model.ReqStatusDeleted}).
-			Count(&unfinished)
-		if unfinished > 0 {
+	// Ensure all prerequisite requirements are code-ready (Testing / PendingRelease / Completed) before auto-starting
+	if !bypassPrereq {
+		unmet := s.GetUnmetPrereqs(req.ID)
+		if len(unmet) > 0 {
+			ids := make([]string, 0, len(unmet))
+			for _, u := range unmet {
+				ids = append(ids, fmt.Sprintf("#%d", u.ID))
+			}
+			var lastLog model.RequirementLog
+			_ = s.db.Where("requirement_id = ?", req.ID).Order("id DESC").First(&lastLog).Error
+			if lastLog.Action != "workflow_prereq_waiting" {
+				_ = s.db.Create(&model.RequirementLog{
+					TenantID:      tenantID,
+					RequirementID: req.ID,
+					ProjectID:     req.ProjectID,
+					Action:        "workflow_prereq_waiting",
+					FromStatus:    req.Status,
+					ToStatus:      req.Status,
+					Note:          fmt.Sprintf("前置依赖门禁生效：等待上游需求 %s 开发就绪（进入待测试/已完成）后自动唤醒", strings.Join(ids, "、")),
+					CreatedBy:     userID,
+					CreatedByName: fallbackStr(userName, "依赖门禁"),
+					CreatedAt:     time.Now(),
+				}).Error
+			}
 			return nil, nil
 		}
 	}
@@ -652,9 +759,13 @@ func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string,
 		return nil, nil
 	}
 
-	// Only auto-dispatch when an eligible agent is actually online
-	node, err := s.pickEligibleAgent(tenantID, "")
-	if err != nil || node == nil || s.termHub == nil || !s.termHub.IsAgentOnline(node.AgentID) {
+	// Strictly honor project's pinned PreferredAgentID or pick an online eligible agent
+	agentID, _, resolveErr := s.ResolveOnlineAgentForProject(tenantID, &proj, "", "")
+	if resolveErr != nil || agentID == "" {
+		note := "项目已开启自动工作流，但当前无在线执行节点；待节点上线后可在详情「工作流」页手动启动"
+		if resolveErr != nil {
+			note = "项目已开启自动工作流，但未能自动派发：" + resolveErr.Error()
+		}
 		_ = s.db.Create(&model.RequirementLog{
 			TenantID:      tenantID,
 			RequirementID: req.ID,
@@ -662,7 +773,7 @@ func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string,
 			Action:        "workflow_auto_skipped",
 			FromStatus:    req.Status,
 			ToStatus:      req.Status,
-			Note:          "项目已开启自动工作流，但当前无在线执行节点；待节点上线后可在详情「工作流」页手动启动",
+			Note:          note,
 			CreatedBy:     userID,
 			CreatedByName: userName,
 			CreatedAt:     time.Now(),
@@ -670,11 +781,49 @@ func (s *Service) AutoTriggerIfEnabled(tenantID, userID uint64, userName string,
 		return nil, nil
 	}
 
-	run, _, err := s.StartRun(tenantID, userID, userName, req.ID, 0, node.AgentID, 1)
+	run, _, err := s.StartRun(tenantID, userID, userName, req.ID, 0, agentID, 1)
 	if err != nil {
 		return nil, err
 	}
 	return run, nil
+}
+
+// WakeDownstreamRequirements checks all downstream requirements depending on completedReqID
+// and auto-wakes any whose prerequisites are now completely satisfied.
+func (s *Service) WakeDownstreamRequirements(tenantID, userID uint64, userName string, projectID, completedReqID uint64) {
+	if completedReqID == 0 {
+		return
+	}
+	var links []model.RequirementPrereq
+	_ = s.db.Where("prereq_id = ?", completedReqID).Find(&links).Error
+	for _, l := range links {
+		var downReq model.Requirement
+		if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, l.RequirementID).First(&downReq).Error; err != nil {
+			continue
+		}
+		if downReq.Status != model.ReqStatusDevPending && downReq.Status != model.ReqStatusInDev {
+			continue
+		}
+		if len(s.GetUnmetPrereqs(downReq.ID)) > 0 {
+			continue
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: downReq.ID,
+			ProjectID:     downReq.ProjectID,
+			Action:        "prereq_unblocked",
+			FromStatus:    downReq.Status,
+			ToStatus:      downReq.Status,
+			Note:          fmt.Sprintf("上游前置需求 #%d 已开发就绪，所有前置依赖已满足，正在自动唤醒下游需求", completedReqID),
+			CreatedBy:     userID,
+			CreatedByName: fallbackStr(userName, "依赖调度器"),
+			CreatedAt:     time.Now(),
+		}).Error
+		_, _ = s.AutoTriggerIfEnabled(tenantID, userID, fallbackStr(userName, "依赖调度器"), downReq.ID)
+	}
+	if projectID > 0 {
+		s.DispatchNextQueued(tenantID, projectID)
+	}
 }
 
 // DeployTestEnv starts or restarts a project's configured test environment in a WebTerm session on an online agent.
@@ -696,23 +845,13 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		sessName = slug + "-test"
 	}
 
-	// Prefer the online agent that already hosts this test session
-	var existingSess model.TermSession
-	hasExistingSess := false
-	agentID := ""
-	if err := s.db.Where("tenant_id = ? AND name = ?", tenantID, sessName).Order("id DESC").First(&existingSess).Error; err == nil {
-		if s.termHub != nil && s.termHub.IsAgentOnline(existingSess.AgentID) {
-			agentID = existingSess.AgentID
-			hasExistingSess = existingSess.Status == "active"
+	agentID, existingSess, resolveErr := s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	hasExistingSess := existingSess != nil && existingSess.Status == "active"
+	if resolveErr != nil || agentID == "" {
+		errMsg := "当前无在线执行节点，无法启动测试环境"
+		if resolveErr != nil {
+			errMsg = resolveErr.Error()
 		}
-	}
-	if agentID == "" {
-		node, err := s.pickEligibleAgent(tenantID, "")
-		if err == nil && node != nil && s.termHub != nil && s.termHub.IsAgentOnline(node.AgentID) {
-			agentID = node.AgentID
-		}
-	}
-	if agentID == "" || s.termHub == nil || !s.termHub.IsAgentOnline(agentID) {
 		if reqID > 0 {
 			_ = s.db.Create(&model.RequirementLog{
 				TenantID:      tenantID,
@@ -721,13 +860,13 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 				Action:        "test_env_deploy_skipped",
 				FromStatus:    model.ReqStatusTesting,
 				ToStatus:      model.ReqStatusTesting,
-				Note:          "已开启开发完成自动启动测试环境，但当前无在线执行节点；节点上线后可点击「重启测试环境」手动触发",
+				Note:          "未能自动启动测试环境：" + errMsg,
 				CreatedBy:     userID,
 				CreatedByName: userName,
 				CreatedAt:     time.Now(),
 			}).Error
 		}
-		return nil, errors.New("当前无在线执行节点，无法启动测试环境")
+		return nil, errors.New(errMsg)
 	}
 
 	// Ensure the WebTerm session exists without killing an already-live session

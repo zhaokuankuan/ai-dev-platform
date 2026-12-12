@@ -55,6 +55,7 @@ type Server struct {
 
 	OnEnterTesting      func(tenantID, userID uint64, userName string, reqID uint64, reason string)
 	OnWorkflowSlotFreed func(tenantID, projectID uint64)
+	OnPrereqSatisfied   func(tenantID, userID uint64, userName string, projectID, completedReqID uint64)
 }
 
 func NewServer(db *gorm.DB, reqSvc *requirement.Service, scSvc *smartchat.Service, termHub *term.Hub, telemetry store.TelemetryStore) *Server {
@@ -444,6 +445,9 @@ func (s *Server) registerAllTools() {
 			}
 			if prog == 100 && s.OnWorkflowSlotFreed != nil {
 				go s.OnWorkflowSlotFreed(key.TenantID, r.ProjectID)
+			}
+			if model.IsPrereqSatisfiedStatus(r.Status) && !model.IsPrereqSatisfiedStatus(from) && s.OnPrereqSatisfied != nil {
+				go s.OnPrereqSatisfied(key.TenantID, key.UserID, "MCP:"+key.Name, r.ProjectID, r.ID)
 			}
 			return r, nil
 		},

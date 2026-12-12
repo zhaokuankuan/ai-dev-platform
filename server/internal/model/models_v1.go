@@ -656,6 +656,9 @@ type DeploymentRecord struct {
 	EnvName         string     `gorm:"size:64" json:"env_name"`
 	EnvType         string     `gorm:"size:24" json:"env_type"`
 	RequirementID   uint64     `gorm:"index;not null;default:0" json:"requirement_id"`
+	EpicID          uint64     `gorm:"index;not null;default:0" json:"epic_id"`
+	VersionTag      string     `gorm:"size:64" json:"version_tag"`
+	ReleaseNoteMD   string     `gorm:"type:text" json:"release_note_md"`
 	Action          string     `gorm:"size:24;not null;default:'deploy'" json:"action"` // deploy | rollback | stop
 	Status          string     `gorm:"size:24;not null;default:'running'" json:"status"` // running | success | failed
 	GitCommit       string     `gorm:"size:64" json:"git_commit"`

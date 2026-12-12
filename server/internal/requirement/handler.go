@@ -28,14 +28,16 @@ type Handler struct {
 	authSvc            *auth.Service
 	svc                *Service
 	audit              *auth.AuditLogger
-	OnRequirementReady  func(tenantID, userID uint64, userName string, reqID uint64)
-	OnEnterTesting      func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnRequirementReady      func(tenantID, userID uint64, userName string, reqID uint64)
+	OnRequirementReadyForce func(tenantID, userID uint64, userName string, reqID uint64, force bool)
+	OnEnterTesting          func(tenantID, userID uint64, userName string, reqID uint64, reason string)
 	OnWorkflowSlotFreed func(tenantID, projectID uint64)
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
 	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnSyncPRD           func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnPromoteQACases    func(tenantID, projectID, reqID uint64, addToSmoke bool) (int64, error)
 	OnGenQACases        func(tenantID, userID uint64, userName string, projectID, reqID uint64)
+	OnPrereqSatisfied   func(tenantID, userID uint64, userName string, projectID, completedReqID uint64)
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -402,6 +404,12 @@ func (h *Handler) Detail(c *gin.Context) {
 	if len(prereqIDs) > 0 {
 		_ = h.db.Select("id, title, status, progress").Where("id IN ?", prereqIDs).Find(&prereqReqs).Error
 	}
+	unmetPrereqs := make([]model.Requirement, 0)
+	for _, pr := range prereqReqs {
+		if !model.IsPrereqSatisfiedStatus(pr.Status) {
+			unmetPrereqs = append(unmetPrereqs, pr)
+		}
+	}
 
 	var downstreamLinks []model.RequirementPrereq
 	_ = h.db.Where("prereq_id = ?", req.ID).Find(&downstreamLinks).Error
@@ -448,6 +456,7 @@ func (h *Handler) Detail(c *gin.Context) {
 		"attachments":           attachments,
 		"test_reports":          testReports,
 		"prereqs":               prereqReqs,
+		"unmet_prereqs":         unmetPrereqs,
 		"downstream_reqs":       downstreamReqs,
 		"total_qa_case_count":   totalQACases,
 		"pending_qa_case_count": pendingQACases,
@@ -829,8 +838,27 @@ func (h *Handler) StartDev(c *gin.Context) {
 	var body struct {
 		DeveloperID uint64 `json:"developer_id"`
 		Note        string `json:"note"`
+		Force       bool   `json:"force"`
 	}
 	_ = c.ShouldBindJSON(&body)
+	unmet := h.svc.GetUnmetPrereqs(req.ID)
+	if len(unmet) > 0 && !body.Force {
+		ids := make([]string, 0, len(unmet))
+		for _, u := range unmet {
+			ids = append(ids, fmt.Sprintf("#%d", u.ID))
+		}
+		msg := fmt.Sprintf("存在 %d 条未就绪的前置需求（%s），请待上游进入待测试/已完成，或强制跳过门禁", len(unmet), strings.Join(ids, "、"))
+		c.JSON(http.StatusConflict, gin.H{
+			"code":    40901,
+			"msg":     msg,
+			"message": msg,
+			"data": gin.H{
+				"prereq_blocked": true,
+				"unmet_prereqs":  unmet,
+			},
+		})
+		return
+	}
 	devID := body.DeveloperID
 	if devID == 0 {
 		devID = p.User.ID
@@ -843,13 +871,29 @@ func (h *Handler) StartDev(c *gin.Context) {
 		req.DevStartedAt = &now
 	}
 	req.StatusChangedAt = now
+	logNote := strings.TrimSpace(body.Note)
+	if len(unmet) > 0 && body.Force {
+		ids := make([]string, 0, len(unmet))
+		for _, u := range unmet {
+			ids = append(ids, fmt.Sprintf("#%d", u.ID))
+		}
+		prefix := fmt.Sprintf("[强制跳过前置门禁：未就绪 %s]", strings.Join(ids, "、"))
+		if logNote != "" {
+			logNote = prefix + " " + logNote
+		} else {
+			logNote = prefix
+		}
+	}
 	_ = h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(req).Error; err != nil {
 			return err
 		}
-		return h.svc.AppendLog(tx, req, "start_dev", model.ReqStatusDevPending, model.ReqStatusInDev, body.Note, p)
+		return h.svc.AppendLog(tx, req, "start_dev", model.ReqStatusDevPending, model.ReqStatusInDev, logNote, p)
 	})
-	if h.OnRequirementReady != nil {
+	if body.Force && h.OnRequirementReadyForce != nil {
+		h.OnRequirementReadyForce(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, true)
+		_ = h.db.First(req, req.ID).Error
+	} else if h.OnRequirementReady != nil {
 		h.OnRequirementReady(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
 		_ = h.db.First(req, req.ID).Error
 	}
@@ -1009,6 +1053,9 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 	if body.Progress == 100 && h.OnWorkflowSlotFreed != nil {
 		go h.OnWorkflowSlotFreed(p.User.TenantID, req.ProjectID)
 	}
+	if model.IsPrereqSatisfiedStatus(req.Status) && !model.IsPrereqSatisfiedStatus(from) && h.OnPrereqSatisfied != nil {
+		go h.OnPrereqSatisfied(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+	}
 	httpx.OK(c, req)
 }
 
@@ -1101,6 +1148,9 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 	}
 	if h.OnCompleted != nil {
 		go h.OnCompleted(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+	}
+	if h.OnPrereqSatisfied != nil {
+		go h.OnPrereqSatisfied(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
 	}
 	if body.SyncPRD && h.OnSyncPRD != nil {
 		go h.OnSyncPRD(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
@@ -1277,6 +1327,14 @@ func (h *Handler) BatchStartDev(c *gin.Context) {
 		}
 		if !h.authSvc.HasProjectPerm(p, r.ProjectID, auth.PermDevStart) {
 			skipped = append(skipped, gin.H{"id": r.ID, "reason": "无权限"})
+			continue
+		}
+		if unmet := h.svc.GetUnmetPrereqs(r.ID); len(unmet) > 0 {
+			uIDs := make([]string, 0, len(unmet))
+			for _, u := range unmet {
+				uIDs = append(uIDs, fmt.Sprintf("#%d", u.ID))
+			}
+			skipped = append(skipped, gin.H{"id": r.ID, "reason": "前置需求未就绪：" + strings.Join(uIDs, "、")})
 			continue
 		}
 		r.Status = model.ReqStatusInDev
@@ -1547,6 +1605,9 @@ func (h *Handler) UpdateModuleProgress(c *gin.Context) {
 	})
 	if req.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && h.OnEnterTesting != nil {
 		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 模块全部完成进入待测试", req.ID))
+	}
+	if model.IsPrereqSatisfiedStatus(req.Status) && !model.IsPrereqSatisfiedStatus(from) && h.OnPrereqSatisfied != nil {
+		go h.OnPrereqSatisfied(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
 	}
 	httpx.OK(c, gin.H{"module": mod, "requirement": req})
 }
@@ -1894,6 +1955,8 @@ type EnrichedRequirement struct {
 	EpicVersionTag      string                 `json:"epic_version_tag"`
 	ModuleCount         int64                  `json:"module_count"`
 	PrereqIDs           []uint64               `json:"prereq_ids"`
+	UnmetPrereqIDs      []uint64               `json:"unmet_prereq_ids"`
+	PrereqBlocked       bool                   `json:"prereq_blocked"`
 	DownstreamIDs       []uint64               `json:"downstream_ids"`
 	Tags                []model.RequirementTag `json:"tags"`
 }
@@ -1943,8 +2006,22 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 	_ = h.db.Where("requirement_id IN ?", reqIDs).Find(&upLinks).Error
 	_ = h.db.Where("prereq_id IN ?", reqIDs).Find(&downLinks).Error
 	upMap := map[uint64][]uint64{}
+	allUpIDSet := map[uint64]bool{}
 	for _, l := range upLinks {
 		upMap[l.RequirementID] = append(upMap[l.RequirementID], l.PrereqID)
+		allUpIDSet[l.PrereqID] = true
+	}
+	upStatusMap := map[uint64]int{}
+	if len(allUpIDSet) > 0 {
+		allUpIDs := make([]uint64, 0, len(allUpIDSet))
+		for id := range allUpIDSet {
+			allUpIDs = append(allUpIDs, id)
+		}
+		var upReqs []model.Requirement
+		_ = h.db.Select("id, status").Where("id IN ?", allUpIDs).Find(&upReqs).Error
+		for _, ur := range upReqs {
+			upStatusMap[ur.ID] = ur.Status
+		}
 	}
 	downMap := map[uint64][]uint64{}
 	for _, l := range downLinks {
@@ -1975,6 +2052,12 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 		if up == nil {
 			up = []uint64{}
 		}
+		unmetIDs := make([]uint64, 0)
+		for _, pid := range up {
+			if st, ok := upStatusMap[pid]; ok && !model.IsPrereqSatisfiedStatus(st) {
+				unmetIDs = append(unmetIDs, pid)
+			}
+		}
 		dn := downMap[r.ID]
 		if dn == nil {
 			dn = []uint64{}
@@ -1996,6 +2079,8 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 			EpicVersionTag:      epicMap[r.EpicID].VersionTag,
 			ModuleCount:         mc,
 			PrereqIDs:           up,
+			UnmetPrereqIDs:      unmetIDs,
+			PrereqBlocked:       len(unmetIDs) > 0 && !model.IsPrereqSatisfiedStatus(r.Status),
 			DownstreamIDs:       dn,
 			Tags:                tg,
 		})

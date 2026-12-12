@@ -22,6 +22,7 @@ import {
 import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield, IconTerminal } from '@douyinfe/semi-icons';
 import { BypassAuthReq, ModelChannel, v1Api, WorkflowItem, WorkflowRevision, WorkflowRunItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
+import { useAuthStore } from '../stores/authStore';
 
 const CLI_TOOL_LABELS: Record<string, string> = {
   agy: 'Antigravity CLI (agy)',
@@ -63,6 +64,10 @@ const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 
 
 export const WorkflowsPage: React.FC = () => {
   const navigate = useNavigate();
+  const { hasPerm } = useAuthStore();
+  const canManageWf = hasPerm('workflow:manage');
+  const canDevControl = hasPerm('system:dev_control');
+  const canModelManage = hasPerm('model:manage');
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [allowedVars, setAllowedVars] = useState<string[]>([]);
   const [cliPresets, setCliPresets] = useState<Record<string, string>>({});
@@ -108,7 +113,7 @@ export const WorkflowsPage: React.FC = () => {
         v1Api.listWorkflowRuns(),
         v1Api.getDevControl(),
         v1Api.listBypassRequests(),
-        v1Api.listModelChannels().catch(() => [] as ModelChannel[]),
+        canModelManage ? v1Api.listModelChannels().catch(() => [] as ModelChannel[]) : Promise.resolve([] as ModelChannel[]),
       ]);
       setWorkflows(wfs.items || []);
       setAllowedVars(wfs.allowed_vars || []);
@@ -216,23 +221,27 @@ export const WorkflowsPage: React.FC = () => {
           AI 自动化工作流引擎与人工接管
         </Typography.Title>
         <Space>
-          <Button
-            type={devControl.mode === 'enabled' ? 'warning' : 'danger'}
-            icon={<IconShield />}
-            onClick={() => {
-              setDcMode(devControl.mode);
-              setDcReason(devControl.reason || '');
-              setDcOpen(true);
-            }}
-          >
-            全局总闸：{devControl.mode === 'enabled' ? '正常运行' : devControl.mode === 'draining' ? '排空中' : '已强制熔断'}
-          </Button>
+          {canDevControl && (
+            <Button
+              type={devControl.mode === 'enabled' ? 'warning' : 'danger'}
+              icon={<IconShield />}
+              onClick={() => {
+                setDcMode(devControl.mode);
+                setDcReason(devControl.reason || '');
+                setDcOpen(true);
+              }}
+            >
+              全局总闸：{devControl.mode === 'enabled' ? '正常运行' : devControl.mode === 'draining' ? '排空中' : '已强制熔断'}
+            </Button>
+          )}
           <Button icon={<IconRefresh />} onClick={load} loading={loading}>
             刷新
           </Button>
-          <Button theme="solid" icon={<IconPlus />} onClick={() => openEdit()}>
-            新建工作流模板
-          </Button>
+          {canManageWf && (
+            <Button theme="solid" icon={<IconPlus />} onClick={() => openEdit()}>
+              新建工作流模板
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -288,11 +297,13 @@ export const WorkflowsPage: React.FC = () => {
                 width: 210,
                 render: (_, r) => (
                   <Space>
-                    <Button size="small" icon={<IconEdit />} onClick={() => openEdit(r)}>编辑</Button>
+                    {canManageWf && <Button size="small" icon={<IconEdit />} onClick={() => openEdit(r)}>编辑</Button>}
                     <Button size="small" icon={<IconHistory />} onClick={() => openRevs(r.id)}>历史</Button>
-                    <Popconfirm title="删除此工作流？" onConfirm={() => v1Api.deleteWorkflow(r.id).then(load)}>
-                      <Button size="small" type="danger" icon={<IconDelete />} />
-                    </Popconfirm>
+                    {canManageWf && (
+                      <Popconfirm title="删除此工作流？" onConfirm={() => v1Api.deleteWorkflow(r.id).then(load)}>
+                        <Button size="small" type="danger" icon={<IconDelete />} />
+                      </Popconfirm>
+                    )}
                   </Space>
                 ),
               },

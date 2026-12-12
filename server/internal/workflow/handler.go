@@ -485,6 +485,9 @@ func (h *Handler) completeRun(c *gin.Context) {
 			if req.Status == model.ReqStatusTesting && h.svc != nil {
 				_, _ = h.svc.AutoDeployTestEnvIfEnabled(run.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("工作流 Run #%d 完结进入待测试", run.ID))
 			}
+			if model.IsPrereqSatisfiedStatus(req.Status) && h.svc != nil {
+				go h.svc.WakeDownstreamRequirements(run.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID)
+			}
 		} else {
 			_ = h.db.Model(&model.Requirement{}).Where("id = ?", req.ID).Update("ai_locked", false).Error
 		}
@@ -541,8 +544,10 @@ func (h *Handler) startTakeover(c *gin.Context) {
 	if body.Kind == "bypass" {
 		sessName = fmt.Sprintf("bypass-r%d-%d", reqID, now.Unix()%10000)
 		if agentID == "" {
-			if n, _ := h.svc.pickEligibleAgent(p.User.TenantID, ""); n != nil {
-				agentID = n.AgentID
+			var proj model.Project
+			_ = h.db.First(&proj, reqObj.ProjectID).Error
+			if aid, _, err := h.svc.ResolveOnlineAgentForProject(p.User.TenantID, &proj, "", ""); err == nil && aid != "" {
+				agentID = aid
 			}
 		}
 		_, plain, _ := h.svc.IssueTempMCPKey(p.User.TenantID, p.User.ID, reqID, reqObj.ProjectID, "bypass_temp", sessName, 6*time.Hour)

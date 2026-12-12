@@ -31,6 +31,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/dashboard/gantt", h.Gantt)
 	rg.GET("/dashboard/analytics", h.Analytics)
 	rg.GET("/dashboard/recent-logs", h.RecentLogs)
+	rg.GET("/me/todos", h.MyTodos)
 }
 
 func (h *Handler) projectScope(c *gin.Context, p *auth.Principal) ([]uint64, bool, bool) {
@@ -220,6 +221,8 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 	}
 	upCount := map[uint64]int{}
 	downCount := map[uint64]int{}
+	upIDsByReq := map[uint64][]uint64{}
+	allUpIDSet := map[uint64]bool{}
 	type edgeDTO struct {
 		RequirementID uint64 `json:"requirement_id"`
 		PrereqID      uint64 `json:"prereq_id"`
@@ -228,7 +231,26 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 	for _, e := range edges {
 		upCount[e.RequirementID]++
 		downCount[e.PrereqID]++
+		upIDsByReq[e.RequirementID] = append(upIDsByReq[e.RequirementID], e.PrereqID)
+		allUpIDSet[e.PrereqID] = true
 		edgeDTOs = append(edgeDTOs, edgeDTO{RequirementID: e.RequirementID, PrereqID: e.PrereqID})
+	}
+	reqStatusMap := map[uint64]int{}
+	for _, r := range reqs {
+		reqStatusMap[r.ID] = r.Status
+	}
+	missingUpIDs := make([]uint64, 0)
+	for id := range allUpIDSet {
+		if _, ok := reqStatusMap[id]; !ok {
+			missingUpIDs = append(missingUpIDs, id)
+		}
+	}
+	if len(missingUpIDs) > 0 {
+		var extraReqs []model.Requirement
+		_ = h.db.Select("id, status").Where("id IN ?", missingUpIDs).Find(&extraReqs).Error
+		for _, er := range extraReqs {
+			reqStatusMap[er.ID] = er.Status
+		}
 	}
 
 	type cardDTO struct {
@@ -247,6 +269,8 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		DeveloperName   string    `json:"developer_name"`
 		DwellSeconds    int64     `json:"dwell_seconds"`
 		PrereqCount     int       `json:"prereq_count"`
+		UnmetPrereqIDs  []uint64  `json:"unmet_prereq_ids"`
+		PrereqBlocked   bool      `json:"prereq_blocked"`
 		DownstreamCount int       `json:"downstream_count"`
 		StatusChangedAt time.Time `json:"status_changed_at"`
 		TestEnvURL       string    `json:"test_env_url"`
@@ -275,6 +299,12 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		}
 		pr := pMap[r.ProjectID]
 		rep := latestReport[r.ID]
+		unmetIDs := make([]uint64, 0)
+		for _, pid := range upIDsByReq[r.ID] {
+			if st, ok := reqStatusMap[pid]; ok && !model.IsPrereqSatisfiedStatus(st) {
+				unmetIDs = append(unmetIDs, pid)
+			}
+		}
 		byStatus[r.Status] = append(byStatus[r.Status], cardDTO{
 			ID:               r.ID,
 			ProjectID:        r.ProjectID,
@@ -291,6 +321,8 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			DeveloperName:    uMap[r.DeveloperID],
 			DwellSeconds:     dwell,
 			PrereqCount:      upCount[r.ID],
+			UnmetPrereqIDs:   unmetIDs,
+			PrereqBlocked:    len(unmetIDs) > 0 && !model.IsPrereqSatisfiedStatus(r.Status),
 			DownstreamCount:  downCount[r.ID],
 			StatusChangedAt:  ref,
 			TestEnvURL:       pr.TestEnvURL,
@@ -641,5 +673,193 @@ func (h *Handler) Gantt(c *gin.Context) {
 		"items":       rows,
 		"range_start": rangeStart,
 		"range_end":   rangeEnd,
+	})
+}
+
+// MyTodos aggregates 4 actionable work buckets scoped to the current user's accessible projects & permissions:
+// 1) pending_review  2) dev_or_rework  3) pending_test  4) qa_failures
+func (h *Handler) MyTodos(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	ids, all, err := h.authSvc.AccessibleProjectIDs(p)
+	if err != nil {
+		httpx.InternalError(c, "查询待办失败")
+		return
+	}
+
+	type todoItem struct {
+		ID          uint64    `json:"id"`
+		Kind        string    `json:"kind"` // pending_review | dev_or_rework | pending_test | qa_failures
+		ProjectID   uint64    `json:"project_id"`
+		ProjectName string    `json:"project_name"`
+		Title       string    `json:"title"`
+		Subtitle    string    `json:"subtitle"`
+		Status      int       `json:"status,omitempty"`
+		BackCount   int       `json:"back_count,omitempty"`
+		TargetPath  string    `json:"target_path"`
+		UpdatedAt   time.Time `json:"updated_at"`
+	}
+
+	reviewList := make([]todoItem, 0)
+	devList := make([]todoItem, 0)
+	testList := make([]todoItem, 0)
+	qaList := make([]todoItem, 0)
+
+	if !all && len(ids) == 0 {
+		httpx.OK(c, gin.H{
+			"total": 0,
+			"counts": gin.H{
+				"pending_review": 0,
+				"dev_or_rework":  0,
+				"pending_test":   0,
+				"qa_failures":    0,
+			},
+			"items": gin.H{
+				"pending_review": reviewList,
+				"dev_or_rework":  devList,
+				"pending_test":   testList,
+				"qa_failures":    qaList,
+			},
+		})
+		return
+	}
+
+	projQ := h.db.Model(&model.Project{}).Where("tenant_id = ? AND status = ?", p.User.TenantID, model.ProjectStatusActive)
+	if !all {
+		projQ = projQ.Where("id IN ?", ids)
+	}
+	var projects []model.Project
+	_ = projQ.Find(&projects).Error
+	projName := map[uint64]string{}
+	activeProjIDs := make([]uint64, 0, len(projects))
+	for _, pr := range projects {
+		projName[pr.ID] = pr.Name
+		activeProjIDs = append(activeProjIDs, pr.ID)
+	}
+	if len(activeProjIDs) == 0 {
+		httpx.OK(c, gin.H{
+			"total": 0,
+			"counts": gin.H{"pending_review": 0, "dev_or_rework": 0, "pending_test": 0, "qa_failures": 0},
+			"items":  gin.H{"pending_review": reviewList, "dev_or_rework": devList, "pending_test": testList, "qa_failures": qaList},
+		})
+		return
+	}
+
+	// Cache per-project permission checks
+	canReview := map[uint64]bool{}
+	canDev := map[uint64]bool{}
+	canTest := map[uint64]bool{}
+	canQA := map[uint64]bool{}
+	for _, pid := range activeProjIDs {
+		canReview[pid] = h.authSvc.HasProjectPerm(p, pid, auth.PermReqReview)
+		canDev[pid] = h.authSvc.HasAnyProjectPerm(p, pid, auth.PermDevStart, auth.PermDevUpdateProgress)
+		canTest[pid] = h.authSvc.HasAnyProjectPerm(p, pid, auth.PermReqTestConfirm, auth.PermReqRelease)
+		canQA[pid] = h.authSvc.HasAnyProjectPerm(p, pid, auth.PermQAView, auth.PermQAManage)
+	}
+
+	var reqs []model.Requirement
+	_ = h.db.Where("tenant_id = ? AND project_id IN ? AND status IN ?",
+		p.User.TenantID, activeProjIDs,
+		[]int{model.ReqStatusReviewPending, model.ReqStatusDevPending, model.ReqStatusRejected, model.ReqStatusInDev, model.ReqStatusPendingRelease, model.ReqStatusTesting},
+	).Order("updated_at DESC, id DESC").Limit(150).Find(&reqs).Error
+
+	for _, r := range reqs {
+		path := "/requirements?project_id=" + strconv.FormatUint(r.ProjectID, 10) + "&req_id=" + strconv.FormatUint(r.ID, 10)
+		switch r.Status {
+		case model.ReqStatusReviewPending:
+			if canReview[r.ProjectID] && len(reviewList) < 25 {
+				reviewList = append(reviewList, todoItem{
+					ID: r.ID, Kind: "pending_review", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: "待需求审核", Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		case model.ReqStatusDevPending:
+			if canDev[r.ProjectID] && len(devList) < 25 {
+				sub := "待进入开发"
+				if r.BackCount > 0 {
+					sub = "第 " + strconv.Itoa(r.BackCount) + " 次返工待开发"
+				}
+				devList = append(devList, todoItem{
+					ID: r.ID, Kind: "dev_or_rework", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: sub, Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		case model.ReqStatusRejected:
+			if (r.CreatedBy == p.User.ID || canDev[r.ProjectID]) && len(devList) < 25 {
+				devList = append(devList, todoItem{
+					ID: r.ID, Kind: "dev_or_rework", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: "已打回 · 待修改重提", Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		case model.ReqStatusInDev:
+			if r.BackCount > 0 && (r.DeveloperID == p.User.ID || canDev[r.ProjectID]) && len(devList) < 25 {
+				devList = append(devList, todoItem{
+					ID: r.ID, Kind: "dev_or_rework", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: "返工修复中（第 " + strconv.Itoa(r.BackCount) + " 次）", Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		case model.ReqStatusPendingRelease:
+			if canTest[r.ProjectID] && len(testList) < 25 {
+				testList = append(testList, todoItem{
+					ID: r.ID, Kind: "pending_test", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: "开发已完成 · 待发布上线", Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		case model.ReqStatusTesting:
+			if (r.CreatedBy == p.User.ID || canTest[r.ProjectID]) && len(testList) < 25 {
+				testList = append(testList, todoItem{
+					ID: r.ID, Kind: "pending_test", ProjectID: r.ProjectID, ProjectName: projName[r.ProjectID],
+					Title: r.Title, Subtitle: "待测试验收确认", Status: r.Status, BackCount: r.BackCount,
+					TargetPath: path, UpdatedAt: r.UpdatedAt,
+				})
+			}
+		}
+	}
+
+	qaProjIDs := make([]uint64, 0)
+	for _, pid := range activeProjIDs {
+		if canQA[pid] {
+			qaProjIDs = append(qaProjIDs, pid)
+		}
+	}
+	if len(qaProjIDs) > 0 {
+		since := time.Now().AddDate(0, 0, -7)
+		var runs []model.TestRun
+		_ = h.db.Where("tenant_id = ? AND project_id IN ? AND status = ? AND started_at >= ?", p.User.TenantID, qaProjIDs, "failed", since).
+			Order("id DESC").Limit(15).Find(&runs).Error
+		for _, tr := range runs {
+			title := strings.TrimSpace(tr.SuiteName)
+			if title == "" {
+				title = "QA 自动化测试 Run #" + strconv.FormatUint(tr.ID, 10)
+			}
+			qaList = append(qaList, todoItem{
+				ID: tr.ID, Kind: "qa_failures", ProjectID: tr.ProjectID, ProjectName: projName[tr.ProjectID],
+				Title: title,
+				Subtitle: "失败 " + strconv.Itoa(tr.FailedCount) + "/" + strconv.Itoa(tr.TotalCount) + " 条用例",
+				TargetPath: "/qa?project_id=" + strconv.FormatUint(tr.ProjectID, 10) + "&run_id=" + strconv.FormatUint(tr.ID, 10),
+				UpdatedAt:  tr.StartedAt,
+			})
+		}
+	}
+
+	total := len(reviewList) + len(devList) + len(testList) + len(qaList)
+	httpx.OK(c, gin.H{
+		"total": total,
+		"counts": gin.H{
+			"pending_review": len(reviewList),
+			"dev_or_rework":  len(devList),
+			"pending_test":   len(testList),
+			"qa_failures":    len(qaList),
+		},
+		"items": gin.H{
+			"pending_review": reviewList,
+			"dev_or_rework":  devList,
+			"pending_test":   testList,
+			"qa_failures":    qaList,
+		},
 	})
 }

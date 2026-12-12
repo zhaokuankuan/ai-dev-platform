@@ -21,6 +21,7 @@ type Handler struct {
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
 	OnProjectCreated  func(tenantID, projectID uint64, userName string)
+	IsAgentOnline     func(agentID string) bool
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -30,6 +31,7 @@ func NewHandler(db *gorm.DB, authSvc *auth.Service, audit *auth.AuditLogger) *Ha
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/my/projects", h.MyProjects)
 	rg.GET("/projects", h.ListProjects)
+	rg.GET("/projects/candidate-options", h.CandidateOptions)
 	rg.POST("/projects", auth.RequireGlobalPerm(auth.PermProjectCreate), h.CreateProject)
 	rg.GET("/projects/:id", h.GetProject)
 	rg.PUT("/projects/:id", h.UpdateProject)
@@ -110,17 +112,32 @@ func (h *Handler) ListProjects(c *gin.Context) {
 
 	type projectRow struct {
 		model.Project
-		MemberCount        int64  `json:"member_count"`
-		ReqCount           int64  `json:"req_count"`
-		ActiveReqs         int64  `json:"active_reqs"`
-		DocCount           int64  `json:"doc_count"`
-		EpicCount          int64  `json:"epic_count"`
-		ActiveEpicTitle    string `json:"active_epic_title"`
-		ActiveEpicVersion  string `json:"active_epic_version"`
-		ActiveEpicProgress int    `json:"active_epic_progress"`
-		CreatorName        string `json:"creator_name"`
+		MemberCount          int64  `json:"member_count"`
+		ReqCount             int64  `json:"req_count"`
+		ActiveReqs           int64  `json:"active_reqs"`
+		DocCount             int64  `json:"doc_count"`
+		EpicCount            int64  `json:"epic_count"`
+		ActiveEpicTitle      string `json:"active_epic_title"`
+		ActiveEpicVersion    string `json:"active_epic_version"`
+		ActiveEpicProgress   int    `json:"active_epic_progress"`
+		PreferredAgentName   string `json:"preferred_agent_name"`
+		PreferredAgentOnline bool   `json:"preferred_agent_online"`
+		CreatorName          string `json:"creator_name"`
 	}
 	userNames := h.loadUserNames(p.User.TenantID)
+	var agentNodes []model.AgentNode
+	_ = h.db.Select("agent_id, name, hostname").Where("tenant_id = ?", p.User.TenantID).Find(&agentNodes).Error
+	agentNameMap := map[string]string{}
+	for _, an := range agentNodes {
+		lbl := strings.TrimSpace(an.Name)
+		if lbl == "" {
+			lbl = strings.TrimSpace(an.Hostname)
+		}
+		if lbl == "" {
+			lbl = an.AgentID
+		}
+		agentNameMap[an.AgentID] = lbl
+	}
 	items := make([]projectRow, 0, len(projects))
 	for _, proj := range projects {
 		var mc, rc, ac, dc, ec int64
@@ -159,17 +176,23 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			}
 		}
 
+		agentOnline := false
+		if proj.PreferredAgentID != "" && h.IsAgentOnline != nil {
+			agentOnline = h.IsAgentOnline(proj.PreferredAgentID)
+		}
 		items = append(items, projectRow{
-			Project:            proj,
-			MemberCount:        mc,
-			ReqCount:           rc,
-			ActiveReqs:         ac,
-			DocCount:           dc,
-			EpicCount:          ec,
-			ActiveEpicTitle:    epicTitle,
-			ActiveEpicVersion:  epicVer,
-			ActiveEpicProgress: epicProg,
-			CreatorName:        userNames[proj.CreatedBy],
+			Project:              proj,
+			MemberCount:          mc,
+			ReqCount:             rc,
+			ActiveReqs:           ac,
+			DocCount:             dc,
+			EpicCount:            ec,
+			ActiveEpicTitle:      epicTitle,
+			ActiveEpicVersion:    epicVer,
+			ActiveEpicProgress:   epicProg,
+			PreferredAgentName:   agentNameMap[proj.PreferredAgentID],
+			PreferredAgentOnline: agentOnline,
+			CreatorName:          userNames[proj.CreatedBy],
 		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": len(items)})
@@ -184,6 +207,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		GitURL             string `json:"git_url"`
 		DefaultBranch      string `json:"default_branch"`
 		LocalWorkdir       string `json:"local_workdir"`
+		PreferredAgentID   string `json:"preferred_agent_id"`
 		EnableReleaseStage *bool  `json:"enable_release_stage"`
 		SkipReview         bool   `json:"skip_review"`
 		AutoWorkflow       bool   `json:"auto_workflow"`
@@ -202,6 +226,10 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		TechStack          string `json:"tech_stack"`
 		CodingRules        string `json:"coding_rules"`
 		DefaultWorkflowID  uint64 `json:"default_workflow_id"`
+		InitialMembers     []struct {
+			UserID        uint64 `json:"user_id"`
+			ProjectRoleID uint64 `json:"project_role_id"`
+		} `json:"initial_members"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		httpx.BadRequest(c, "项目名称不能为空")
@@ -236,6 +264,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		GitURL:             strings.TrimSpace(req.GitURL),
 		DefaultBranch:      branch,
 		LocalWorkdir:       strings.TrimSpace(req.LocalWorkdir),
+		PreferredAgentID:   strings.TrimSpace(req.PreferredAgentID),
 		EnableReleaseStage: enableRelease,
 		SkipReview:         req.SkipReview,
 		AutoWorkflow:       req.AutoWorkflow,
@@ -274,6 +303,34 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		ProjectRoleID: ownerRoleID,
 		JoinedAt:      time.Now(),
 	}).Error
+	// Optional initial members configured at project creation time
+	if len(req.InitialMembers) > 0 {
+		seen := map[uint64]bool{p.User.ID: true}
+		for _, im := range req.InitialMembers {
+			if im.UserID == 0 || seen[im.UserID] {
+				continue
+			}
+			var u model.User
+			if h.db.Where("tenant_id = ? AND id = ? AND status = ?", p.User.TenantID, im.UserID, model.UserStatusActive).First(&u).Error != nil {
+				continue
+			}
+			roleID := im.ProjectRoleID
+			if roleID > 0 {
+				var r model.Role
+				if h.db.Where("tenant_id = ? AND id = ? AND scope = ?", p.User.TenantID, roleID, model.RoleScopeProject).First(&r).Error != nil {
+					roleID = 0
+				}
+			}
+			seen[im.UserID] = true
+			_ = h.db.Create(&model.ProjectMember{
+				TenantID:      p.User.TenantID,
+				ProjectID:     proj.ID,
+				UserID:        im.UserID,
+				ProjectRoleID: roleID,
+				JoinedAt:      time.Now(),
+			}).Error
+		}
+	}
 	// Default system func area
 	_ = h.db.Create(&model.ProjectFuncArea{
 		TenantID:  p.User.TenantID,
@@ -331,6 +388,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		GitURL             *string `json:"git_url"`
 		DefaultBranch      *string `json:"default_branch"`
 		LocalWorkdir       *string `json:"local_workdir"`
+		PreferredAgentID   *string `json:"preferred_agent_id"`
 		EnableReleaseStage *bool   `json:"enable_release_stage"`
 		SkipReview         *bool   `json:"skip_review"`
 		AutoWorkflow       *bool   `json:"auto_workflow"`
@@ -371,6 +429,9 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.LocalWorkdir != nil {
 		proj.LocalWorkdir = strings.TrimSpace(*req.LocalWorkdir)
+	}
+	if req.PreferredAgentID != nil {
+		proj.PreferredAgentID = strings.TrimSpace(*req.PreferredAgentID)
 	}
 	if req.EnableReleaseStage != nil {
 		proj.EnableReleaseStage = *req.EnableReleaseStage
@@ -953,6 +1014,58 @@ func (h *Handler) DeleteFuncArea(c *gin.Context) {
 	}
 	_ = h.db.Where("tenant_id = ? AND project_id = ? AND id = ?", p.User.TenantID, pid, aid).Delete(&model.ProjectFuncArea{}).Error
 	httpx.OK(c, gin.H{"ok": true})
+}
+
+func (h *Handler) CandidateOptions(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	var users []model.User
+	_ = h.db.Select("id, username, nickname, role_id").
+		Where("tenant_id = ? AND status = ?", p.User.TenantID, model.UserStatusActive).
+		Order("id ASC").Find(&users).Error
+	type userOpt struct {
+		ID       uint64 `json:"id"`
+		Username string `json:"username"`
+		Nickname string `json:"nickname"`
+	}
+	uOpts := make([]userOpt, 0, len(users))
+	for _, u := range users {
+		uOpts = append(uOpts, userOpt{ID: u.ID, Username: u.Username, Nickname: u.Nickname})
+	}
+
+	var projRoles []model.Role
+	_ = h.db.Select("id, name, code").
+		Where("tenant_id = ? AND scope = ?", p.User.TenantID, model.RoleScopeProject).
+		Order("priority ASC, id ASC").Find(&projRoles).Error
+
+	var nodes []model.AgentNode
+	_ = h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true).Order("id ASC").Find(&nodes).Error
+	type agentOpt struct {
+		AgentID  string `json:"agent_id"`
+		Name     string `json:"name"`
+		Hostname string `json:"hostname"`
+		OS       string `json:"os"`
+		Online   bool   `json:"online"`
+	}
+	aOpts := make([]agentOpt, 0, len(nodes))
+	for _, n := range nodes {
+		online := false
+		if h.IsAgentOnline != nil {
+			online = h.IsAgentOnline(n.AgentID)
+		}
+		aOpts = append(aOpts, agentOpt{
+			AgentID:  n.AgentID,
+			Name:     n.Name,
+			Hostname: n.Hostname,
+			OS:       n.OS,
+			Online:   online,
+		})
+	}
+
+	httpx.OK(c, gin.H{
+		"users":         uOpts,
+		"project_roles": projRoles,
+		"agents":        aOpts,
+	})
 }
 
 func (h *Handler) loadUserNames(tenantID uint64) map[uint64]string {

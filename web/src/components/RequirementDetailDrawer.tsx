@@ -194,6 +194,60 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
     }
   };
 
+  const handleStartDev = async (force = false) => {
+    if (!detail) return;
+    setBusy(true);
+    try {
+      await api.startDev(detail.requirement.id, undefined, undefined, force);
+      Toast.success(force ? '已强制跳过前置门禁并进入开发' : '已进入开发');
+      await load();
+      onChanged();
+    } catch (err: any) {
+      if (err?.code === 40901 && err?.data?.prereq_blocked) {
+        const unmet: { id: number; title: string; status: number; progress: number }[] =
+          err.data.unmet_prereqs || [];
+        Modal.confirm({
+          title: '前置依赖尚未就绪',
+          content: (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <Typography.Text type="secondary">
+                以下前置需求尚未进入「待测试 / 待上线 / 已完成」，建议待上游代码就绪后再开始开发（届时系统会自动唤醒本需求）：
+              </Typography.Text>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                {unmet.map((u) => (
+                  <div
+                    key={u.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      background: 'var(--semi-color-fill-0)',
+                    }}
+                  >
+                    <Typography.Text strong>
+                      #{u.id} {u.title}
+                    </Typography.Text>
+                    <Tag size="small" color={REQ_STATUS_META[u.status]?.color || 'grey'}>
+                      {REQ_STATUS_META[u.status]?.name || u.status} · {u.progress}%
+                    </Tag>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ),
+          okText: '仍强制跳过门禁进入开发',
+          okButtonProps: { type: 'warning', theme: 'solid' },
+          cancelText: '取消，继续等待上游',
+          onOk: () => handleStartDev(true),
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAddSupplement = async () => {
     if (!detail || !supText.trim()) return;
     await runDirectAction(() => api.addSupplement(detail.requirement.id, supText.trim()), '已追加补充信息');
@@ -258,6 +312,11 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                 </Tag>
               ) : null}
               {req.back_count > 0 && <Tag color="red" type="solid">返工 {req.back_count} 次</Tag>}
+              {req.prereq_blocked && (
+                <Tag color="amber" type="solid">
+                  前置阻塞（等待 {(req.unmet_prereq_ids || []).map((id) => `#${id}`).join('、')}）
+                </Tag>
+              )}
             </div>
           ) : (
             '需求详情'
@@ -299,7 +358,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                 )}
                 {req.status === REQ_STATUS.DEV_PENDING && (
                   <>
-                    <Button theme="solid" type="primary" loading={busy} onClick={() => runDirectAction(() => api.startDev(req.id), '已进入开发')}>
+                    <Button theme="solid" type="primary" loading={busy} onClick={() => handleStartDev(false)}>
                       进入开发
                     </Button>
                     <Button onClick={() => { setActionNote(''); setActionModal({ type: 'review_back', title: '退回需求待审', requireNote: true }); }}>

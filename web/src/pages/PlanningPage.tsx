@@ -26,13 +26,16 @@ import {
 import {
   IconApps,
   IconBolt,
+  IconCopy,
   IconDelete,
+  IconDownload,
   IconEdit,
   IconHistory,
   IconPlay,
   IconPlus,
   IconRefresh,
   IconSave,
+  IconSend,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
 import {
@@ -40,9 +43,11 @@ import {
   AsyncJob,
   DecomposedReqItem,
   DecomposeResult,
+  DeploymentRecord,
   notifyJobStarted,
   ProjectDoc,
   ProjectDocRevision,
+  ProjectEnvironment,
   ProjectEpic,
   ProjectItem,
 } from '../api/client';
@@ -50,6 +55,8 @@ import { formatDateTime, REQ_STATUS_META } from '../constants/requirement';
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { MarkdownView } from '../components/MarkdownView';
 import { useUIStore } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
+import { copyToClipboard } from '../utils/clipboard';
 
 const DOC_TYPE_LABELS: Record<string, string> = {
   overview: '产品愿景与角色',
@@ -57,6 +64,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   modules: '功能模块蓝图',
   architecture: '数据与接口约定',
   roadmap: '路线图与非功能',
+  release_note: '版本发布说明',
   prd: '自定义 PRD',
 };
 
@@ -79,6 +87,8 @@ export const PlanningPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
+  const { hasPerm } = useAuthStore();
+  const canManage = hasPerm('planning:manage');
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectId, setProjectId] = useState<number>(0);
@@ -118,6 +128,22 @@ export const PlanningPage: React.FC = () => {
   const [epTitle, setEpTitle] = useState('');
   const [epVersion, setEpVersion] = useState('V1.0');
   const [epGoal, setEpGoal] = useState('');
+
+  // M9: Epic Release Note & One-Click Deploy modal
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [releaseLoading, setReleaseLoading] = useState(false);
+  const [releaseEpic, setReleaseEpic] = useState<ProjectEpic | null>(null);
+  const [releaseVer, setReleaseVer] = useState('');
+  const [releaseMD, setReleaseMD] = useState('');
+  const [releasePreview, setReleasePreview] = useState(true);
+  const [releaseStats, setReleaseStats] = useState<any>(null);
+  const [releaseEnvs, setReleaseEnvs] = useState<ProjectEnvironment[]>([]);
+  const [releaseDeploys, setReleaseDeploys] = useState<DeploymentRecord[]>([]);
+  const [releaseEnvId, setReleaseEnvId] = useState<number>(0);
+  const [releaseSaveDoc, setReleaseSaveDoc] = useState(true);
+  const [releaseMarkDone, setReleaseMarkDone] = useState(false);
+  const [polishing, setPolishing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [epStatus, setEpStatus] = useState('planning');
   const [epPriority, setEpPriority] = useState('P1');
   const [epTargetDate, setEpTargetDate] = useState('');
@@ -521,6 +547,93 @@ export const PlanningPage: React.FC = () => {
     }
   };
 
+  const openReleaseModal = async (ep: ProjectEpic) => {
+    setReleaseEpic(ep);
+    setReleaseOpen(true);
+    setReleaseLoading(true);
+    setReleasePreview(true);
+    setReleaseEnvId(0);
+    setReleaseSaveDoc(true);
+    setReleaseMarkDone(normalizeEpicStatus(ep.status) !== 'completed');
+    try {
+      const data = await api.planGetEpicReleaseNote(projectId, ep.id);
+      setReleaseVer(data.version_tag || ep.version_tag || '');
+      setReleaseMD(data.markdown || '');
+      setReleaseStats(data.stats || null);
+      setReleaseEnvs(data.environments || []);
+      setReleaseDeploys(data.recent_deployments || []);
+    } finally {
+      setReleaseLoading(false);
+    }
+  };
+
+  const handleAIPolishReleaseNote = async () => {
+    if (!releaseEpic || !projectId) return;
+    setPolishing(true);
+    try {
+      const ack = await api.planAIPolishReleaseNote(projectId, releaseEpic.id, { draft_md: releaseMD });
+      notifyJobStarted(ack.job);
+      loadProjectJobs();
+      Toast.info('AI 润色任务已在后台启动，完成后将自动回填正文');
+      const jobId = ack.job?.id;
+      if (jobId) {
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const j = await api.getJob<{ markdown?: string }>(jobId, true);
+          if (j.status === 'succeeded') {
+            if (j.result?.markdown) {
+              setReleaseMD(j.result.markdown);
+              Toast.success('AI 已完成 Release Note 润色并回填');
+            }
+            break;
+          }
+          if (j.status === 'failed') {
+            Toast.error('AI 润色失败：' + (j.error_msg || '未知错误'));
+            break;
+          }
+        }
+      }
+    } finally {
+      setPolishing(false);
+    }
+  };
+
+  const handleDownloadReleaseMD = () => {
+    const blob = new Blob([releaseMD], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `release-note-${releaseVer || releaseEpic?.id || 'epic'}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePublishRelease = async () => {
+    if (!releaseEpic || !projectId) return;
+    setPublishing(true);
+    try {
+      const res = await api.planPublishEpicRelease(projectId, releaseEpic.id, {
+        version_tag: releaseVer.trim(),
+        release_note_md: releaseMD,
+        save_to_doc: releaseSaveDoc,
+        mark_epic_completed: releaseMarkDone,
+        env_id: releaseEnvId || 0,
+      });
+      if (res.deploy_error) {
+        Toast.warning(`发布说明已处理，但环境部署返回异常：${res.deploy_error}`);
+      } else if (res.deployment) {
+        Toast.success(`已触发环境「${res.deployment.env_name}」部署并归档发布说明`);
+      } else {
+        Toast.success('版本发布说明已归档');
+      }
+      await loadAll();
+      const refreshed = await api.planGetEpicReleaseNote(projectId, releaseEpic.id);
+      setReleaseDeploys(refreshed.recent_deployments || []);
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   return (
     <div>
       {/* Top Toolbar */}
@@ -549,15 +662,19 @@ export const PlanningPage: React.FC = () => {
           <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap} disabled={!projectId}>
-            AI 反推全景 PRD
-          </Button>
-          <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })} disabled={!projectId}>
-            AI 一键拆解需求
-          </Button>
-          <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
-            新建史诗 Epic
-          </Button>
+          {canManage && (
+            <>
+              <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap} disabled={!projectId}>
+                AI 反推全景 PRD
+              </Button>
+              <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })} disabled={!projectId}>
+                AI 一键拆解需求
+              </Button>
+              <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
+                新建史诗 Epic
+              </Button>
+            </>
+          )}
         </Space>
       </div>
 
@@ -641,14 +758,16 @@ export const PlanningPage: React.FC = () => {
           {docs.length === 0 ? (
             <Card style={{ marginTop: 12, textAlign: 'center', padding: 36 }}>
               <Empty description="该项目尚未建立全景需求文档（PRD），你可以一键生成 5 章节标准模板，或让 AI 基于已有需求自动反推生成" />
-              <Space style={{ marginTop: 16 }}>
-                <Button theme="solid" onClick={handleInitTemplate}>
-                  初始化 5 章节标准 PRD 模板
-                </Button>
-                <Button theme="light" icon={<IconBolt />} loading={bootstrapping} onClick={handleAIBootstrap}>
-                  AI 自动反推生成全景 PRD
-                </Button>
-              </Space>
+              {canManage && (
+                <Space style={{ marginTop: 16 }}>
+                  <Button theme="solid" onClick={handleInitTemplate}>
+                    初始化 5 章节标准 PRD 模板
+                  </Button>
+                  <Button theme="light" icon={<IconBolt />} loading={bootstrapping} onClick={handleAIBootstrap}>
+                    AI 自动反推生成全景 PRD
+                  </Button>
+                </Space>
+              )}
             </Card>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 14, paddingTop: 12 }}>
@@ -656,9 +775,11 @@ export const PlanningPage: React.FC = () => {
               <Card
                 title="全景文档目录"
                 headerExtraContent={
-                  <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setNewDocOpen(true)}>
-                    新建
-                  </Button>
+                  canManage ? (
+                    <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setNewDocOpen(true)}>
+                      新建
+                    </Button>
+                  ) : null
                 }
                 bodyStyle={{ padding: 8 }}
               >
@@ -686,23 +807,25 @@ export const PlanningPage: React.FC = () => {
                             <Tag size="small" type="light">v{d.version}</Tag>
                             {d.pinned_to_ai && <Tag size="small" color="teal">注入AI</Tag>}
                           </Space>
-                          <Button
-                            size="small"
-                            type="danger"
-                            theme="borderless"
-                            icon={<IconDelete />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              Modal.confirm({
-                                title: `删除文档「${d.title}」？`,
-                                onOk: async () => {
-                                  await api.planDeleteDoc(projectId, d.id);
-                                  Toast.success('已删除');
-                                  loadAll();
-                                },
-                              });
-                            }}
-                          />
+                          {canManage && (
+                            <Button
+                              size="small"
+                              type="danger"
+                              theme="borderless"
+                              icon={<IconDelete />}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                Modal.confirm({
+                                  title: `删除文档「${d.title}」？`,
+                                  onOk: async () => {
+                                    await api.planDeleteDoc(projectId, d.id);
+                                    Toast.success('已删除');
+                                    loadAll();
+                                  },
+                                });
+                              }}
+                            />
+                          )}
                         </div>
                       </div>
                     );
@@ -729,37 +852,43 @@ export const PlanningPage: React.FC = () => {
                         </Space>
                       </Space>
                       <Space wrap spacing={6}>
-                        <Button
-                          size="small"
-                          theme={previewMode ? 'light' : 'solid'}
-                          type="primary"
-                          onClick={() => setPreviewMode(!previewMode)}
-                        >
-                          {previewMode ? '编辑正文' : '完成预览'}
-                        </Button>
+                        {canManage && (
+                          <Button
+                            size="small"
+                            theme={previewMode ? 'light' : 'solid'}
+                            type="primary"
+                            onClick={() => setPreviewMode(!previewMode)}
+                          >
+                            {previewMode ? '编辑正文' : '完成预览'}
+                          </Button>
+                        )}
                         <Button size="small" theme="light" icon={<IconHistory />} onClick={openRevisions}>
                           修订历史 (v{activeDoc.version})
                         </Button>
-                        <Button
-                          size="small"
-                          theme="light"
-                          icon={<IconRefresh />}
-                          onClick={() => {
-                            setSyncReqId(0);
-                            setSyncOpen(true);
-                          }}
-                        >
-                          反哺同步需求
-                        </Button>
-                        <Button
-                          size="small"
-                          type="secondary"
-                          theme="light"
-                          icon={<IconBolt />}
-                          onClick={() => openDecomposeModal({ docId: activeDoc.id })}
-                        >
-                          拆解此章
-                        </Button>
+                        {canManage && (
+                          <>
+                            <Button
+                              size="small"
+                              theme="light"
+                              icon={<IconRefresh />}
+                              onClick={() => {
+                                setSyncReqId(0);
+                                setSyncOpen(true);
+                              }}
+                            >
+                              反哺同步需求
+                            </Button>
+                            <Button
+                              size="small"
+                              type="secondary"
+                              theme="light"
+                              icon={<IconBolt />}
+                              onClick={() => openDecomposeModal({ docId: activeDoc.id })}
+                            >
+                              拆解此章
+                            </Button>
+                          </>
+                        )}
                       </Space>
                     </div>
 
@@ -785,19 +914,25 @@ export const PlanningPage: React.FC = () => {
                     )}
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <Input
-                        style={{ flex: 1, minWidth: 220 }}
-                        placeholder="填写本次修订说明（选填，将记入修订历史）"
-                        value={changeNote}
-                        onChange={setChangeNote}
-                      />
+                      {canManage ? (
+                        <Input
+                          style={{ flex: 1, minWidth: 220 }}
+                          placeholder="填写本次修订说明（选填，将记入修订历史）"
+                          value={changeNote}
+                          onChange={setChangeNote}
+                        />
+                      ) : (
+                        <div />
+                      )}
                       <Space>
                         <Typography.Text size="small" type="tertiary">
                           最近更新：{activeDoc.updated_by_name} · {formatDateTime(activeDoc.updated_at)}
                         </Typography.Text>
-                        <Button theme="solid" icon={<IconSave />} loading={savingDoc} onClick={handleSaveDoc}>
-                          保存文档
-                        </Button>
+                        {canManage && (
+                          <Button theme="solid" icon={<IconSave />} loading={savingDoc} onClick={handleSaveDoc}>
+                            保存文档
+                          </Button>
+                        )}
                       </Space>
                     </div>
                   </div>
@@ -845,8 +980,13 @@ export const PlanningPage: React.FC = () => {
                         )}
                       </div>
                       <Space wrap spacing={6}>
-                        <Button size="small" type="secondary" theme="light" icon={<IconBolt />} onClick={() => openDecomposeModal({ epicId: ep.id })}>
-                          AI 拆解子需求
+                        {canManage && (
+                          <Button size="small" type="secondary" theme="light" icon={<IconBolt />} onClick={() => openDecomposeModal({ epicId: ep.id })}>
+                            AI 拆解子需求
+                          </Button>
+                        )}
+                        <Button size="small" theme="light" type="primary" icon={<IconSend />} onClick={() => openReleaseModal(ep)}>
+                          版本发布 & Release Note
                         </Button>
                         <Button size="small" theme="light" icon={<IconApps />} onClick={() => navigate(`/?epic_id=${ep.id}`)}>
                           看看板
@@ -854,10 +994,12 @@ export const PlanningPage: React.FC = () => {
                         <Button size="small" theme="light" icon={<IconPlay />} loading={runningQA} onClick={handleRunEpicQA}>
                           回归测试
                         </Button>
-                        <Button size="small" theme="borderless" icon={<IconEdit />} onClick={() => openEditEpic(ep)} />
-                        <Button
-                          size="small"
-                          type="danger"
+                        {canManage && (
+                          <>
+                            <Button size="small" theme="borderless" icon={<IconEdit />} onClick={() => openEditEpic(ep)} />
+                            <Button
+                              size="small"
+                              type="danger"
                           theme="borderless"
                           icon={<IconDelete />}
                           onClick={() =>
@@ -866,11 +1008,13 @@ export const PlanningPage: React.FC = () => {
                               content: '旗下子需求不会被删除，将转为未归属状态。',
                               onOk: async () => {
                                 await api.planDeleteEpic(projectId, ep.id);
-                                loadAll();
-                              },
-                            })
-                          }
-                        />
+                                    loadAll();
+                                  },
+                                })
+                              }
+                            />
+                          </>
+                        )}
                       </Space>
                     </div>
 
@@ -1335,6 +1479,177 @@ export const PlanningPage: React.FC = () => {
           </div>
         )}
       </Modal>
+
+      <SideSheet
+        title={
+          releaseEpic
+            ? `版本发布 & Release Note · ${releaseVer || releaseEpic.version_tag || ''} ${releaseEpic.title}`
+            : '版本发布 & Release Note'
+        }
+        visible={releaseOpen}
+        onCancel={() => setReleaseOpen(false)}
+        width={820}
+        bodyStyle={{ paddingBottom: 32 }}
+      >
+        {releaseLoading ? (
+          <div style={{ textAlign: 'center', padding: 60 }}>
+            <Spin size="large" tip="正在汇总史诗交付清单、Git 提交与 QA 通过率..." />
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {releaseStats && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+                <Card bodyStyle={{ padding: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>需求交付</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                    {releaseStats.completed_reqs}/{releaseStats.total_reqs}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>
+                    {releaseStats.pending_reqs > 0 ? `${releaseStats.pending_reqs} 条尚未验收` : '已全部验收'}
+                  </div>
+                </Card>
+                <Card bodyStyle={{ padding: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>QA 回归通过率</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2, color: releaseStats.qa_failed > 0 ? '#ef4444' : '#10b981' }}>
+                    {releaseStats.qa_total > 0 ? `${releaseStats.qa_pass_rate}%` : '暂无'}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>
+                    通过 {releaseStats.qa_passed} / 失败 {releaseStats.qa_failed}
+                  </div>
+                </Card>
+                <Card bodyStyle={{ padding: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>工期与点数</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>{releaseStats.total_points} 点</div>
+                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>预估 {releaseStats.total_days} 人天</div>
+                </Card>
+                <Card bodyStyle={{ padding: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>AI 研发成本</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>¥{Number(releaseStats.total_cost_cny || 0).toFixed(2)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>累计 Token 核算</div>
+                </Card>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <Space>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>版本号：</span>
+                <Input size="small" style={{ width: 140 }} value={releaseVer} onChange={setReleaseVer} placeholder="如 V1.2.0" />
+              </Space>
+              <Space wrap spacing={6}>
+                <Button size="small" theme={releasePreview ? 'light' : 'solid'} onClick={() => setReleasePreview(!releasePreview)}>
+                  {releasePreview ? '编辑 Markdown' : '预览效果'}
+                </Button>
+                {canManage && (
+                  <Button size="small" type="secondary" theme="light" icon={<IconBolt />} loading={polishing} onClick={handleAIPolishReleaseNote}>
+                    AI 润色文案
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  theme="light"
+                  icon={<IconCopy />}
+                  onClick={() => copyToClipboard(releaseMD, '已复制 Release Note 到剪贴板')}
+                >
+                  复制
+                </Button>
+                <Button size="small" theme="light" icon={<IconDownload />} onClick={handleDownloadReleaseMD}>
+                  下载 .md
+                </Button>
+              </Space>
+            </div>
+
+            {releasePreview ? (
+              <div
+                style={{
+                  padding: '16px 20px',
+                  borderRadius: 10,
+                  background: 'var(--app-surface-bg)',
+                  border: '1px solid var(--app-border)',
+                  maxHeight: 380,
+                  overflowY: 'auto',
+                }}
+              >
+                <MarkdownView content={releaseMD} />
+              </div>
+            ) : (
+              <TextArea
+                rows={15}
+                value={releaseMD}
+                onChange={setReleaseMD}
+                style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}
+              />
+            )}
+
+            {canManage && (
+              <Card title="归档与一键发布部署" bodyStyle={{ padding: 14 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <Space wrap spacing={18}>
+                    <Checkbox checked={releaseSaveDoc} onChange={(e) => setReleaseSaveDoc(!!e.target.checked)}>
+                      归档到项目全景文档（版本发布说明）
+                    </Checkbox>
+                    <Checkbox checked={releaseMarkDone} onChange={(e) => setReleaseMarkDone(!!e.target.checked)}>
+                      同步标记该史诗为「已完成」
+                    </Checkbox>
+                  </Space>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>联动触发多环境部署（可选）：</span>
+                    <Select
+                      style={{ width: 320 }}
+                      value={releaseEnvId}
+                      onChange={(v) => setReleaseEnvId(Number(v) || 0)}
+                      optionList={[
+                        { value: 0, label: '仅归档 Release Note，暂不触发环境部署' },
+                        ...releaseEnvs.map((env) => ({
+                          value: env.id,
+                          label: `${env.name} (${env.env_type.toUpperCase()} · ${env.deploy_mode})`,
+                        })),
+                      ]}
+                    />
+                    <Button theme="solid" type="primary" icon={<IconSend />} loading={publishing} onClick={handlePublishRelease}>
+                      {releaseEnvId > 0 ? '归档并一键触发部署' : '确认归档发布说明'}
+                    </Button>
+                  </div>
+                  {releaseEnvs.length === 0 && (
+                    <Typography.Text type="tertiary" size="small">
+                      提示：尚未配置多环境目标，可前往「项目管理 → 治理与发布 → 多环境发布」配置 Staging / Prod 环境后即可一键触发部署。
+                    </Typography.Text>
+                  )}
+                </div>
+              </Card>
+            )}
+
+            {releaseDeploys.length > 0 && (
+              <Card title={`本史诗发版部署历史 (${releaseDeploys.length})`} bodyStyle={{ padding: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {releaseDeploys.map((d) => (
+                    <div
+                      key={d.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--semi-color-fill-0)',
+                      }}
+                    >
+                      <Space spacing={6}>
+                        <Tag size="small" color={d.status === 'success' ? 'green' : d.status === 'failed' ? 'red' : 'blue'}>
+                          {d.status}
+                        </Tag>
+                        <b>{d.env_name}</b>
+                        {d.version_tag && <Tag size="small" color="indigo">{d.version_tag}</Tag>}
+                        <Typography.Text type="tertiary" size="small">{d.triggered_by_name}</Typography.Text>
+                      </Space>
+                      <Typography.Text type="tertiary" size="small">{formatDateTime(d.started_at)}</Typography.Text>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+          </div>
+        )}
+      </SideSheet>
 
       <RequirementDetailDrawer
         reqId={detailReqId}

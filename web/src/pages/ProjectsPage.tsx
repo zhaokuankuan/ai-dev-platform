@@ -52,6 +52,7 @@ import {
 import { v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
+import { useAuthStore } from '../stores/authStore';
 
 const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
   healthy: { label: '测试运行中', color: 'green' },
@@ -62,6 +63,9 @@ const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' 
 
 export const ProjectsPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user, hasPerm } = useAuthStore();
+  const canCreateProj = hasPerm('project:create');
+  const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -84,6 +88,14 @@ export const ProjectsPage: React.FC = () => {
   const [gitUrl, setGitUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [workdir, setWorkdir] = useState('');
+  const [preferredAgentId, setPreferredAgentId] = useState('');
+  const [agentOptions, setAgentOptions] = useState<
+    { agent_id: string; name: string; hostname: string; os: string; online: boolean }[]
+  >([]);
+  const [allCandidateUsers, setAllCandidateUsers] = useState<{ id: number; username: string; nickname: string }[]>([]);
+  const [allProjRoles, setAllProjRoles] = useState<{ id: number; name: string; code: string }[]>([]);
+  const [initMemberIds, setInitMemberIds] = useState<number[]>([]);
+  const [initMemberRoleId, setInitMemberRoleId] = useState<number>(0);
   const [enableRelease, setEnableRelease] = useState(true);
   const [skipReview, setSkipReview] = useState(false);
   const [autoWorkflow, setAutoWorkflow] = useState(false);
@@ -140,6 +152,14 @@ export const ProjectsPage: React.FC = () => {
     load();
     api.projectTemplates().then((r) => setTemplates(r.items || [])).catch(() => {});
     v1Api.listWorkflows().then((r) => setWorkflows(r.items || [])).catch(() => {});
+    api
+      .projectCandidateOptions()
+      .then((r) => {
+        setAgentOptions(r.agents || []);
+        setAllCandidateUsers(r.users || []);
+        setAllProjRoles(r.project_roles || []);
+      })
+      .catch(() => {});
   }, [load]);
 
   const applyTemplate = (key: string) => {
@@ -166,6 +186,9 @@ export const ProjectsPage: React.FC = () => {
     setGitUrl('');
     setBranch('main');
     setWorkdir('');
+    setPreferredAgentId('');
+    setInitMemberIds([]);
+    setInitMemberRoleId(0);
     setEnableRelease(true);
     setSkipReview(false);
     setAutoWorkflow(false);
@@ -194,6 +217,9 @@ export const ProjectsPage: React.FC = () => {
     setGitUrl(p.git_url);
     setBranch(p.default_branch || 'main');
     setWorkdir(p.local_workdir || '');
+    setPreferredAgentId(p.preferred_agent_id || '');
+    setInitMemberIds([]);
+    setInitMemberRoleId(0);
     setEnableRelease(p.enable_release_stage);
     setSkipReview(p.skip_review);
     setAutoWorkflow(p.auto_workflow);
@@ -226,6 +252,7 @@ export const ProjectsPage: React.FC = () => {
       git_url: gitUrl.trim(),
       default_branch: branch.trim() || 'main',
       local_workdir: workdir.trim(),
+      preferred_agent_id: preferredAgentId,
       enable_release_stage: enableRelease,
       skip_review: skipReview,
       auto_workflow: autoWorkflow,
@@ -243,6 +270,14 @@ export const ProjectsPage: React.FC = () => {
       tech_stack: techStack,
       coding_rules: codingRules.trim(),
       default_workflow_id: defaultWorkflowId,
+      ...(editing
+        ? {}
+        : {
+            initial_members: initMemberIds.map((uid) => ({
+              user_id: uid,
+              project_role_id: initMemberRoleId,
+            })),
+          }),
     };
     if (editing) {
       await api.updateProject(editing.id, payload);
@@ -440,9 +475,11 @@ export const ProjectsPage: React.FC = () => {
           <Button icon={<IconRefresh />} onClick={load} loading={loading}>
             刷新
           </Button>
-          <Button theme="solid" icon={<IconPlus />} onClick={openCreate}>
-            新建项目
-          </Button>
+          {canCreateProj && (
+            <Button theme="solid" icon={<IconPlus />} onClick={openCreate}>
+              新建项目
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -504,9 +541,18 @@ export const ProjectsPage: React.FC = () => {
                       <span className="proj-meta-label">
                         <IconBranch size="small" /> 默认分支
                       </span>
-                      <Tag size="small" color="cyan" type="light">
-                        {r.default_branch || 'main'}
-                      </Tag>
+                      <Space spacing={6}>
+                        <Tag size="small" color="cyan" type="light">
+                          {r.default_branch || 'main'}
+                        </Tag>
+                        {r.preferred_agent_id && (
+                          <Tooltip content={`绑定节点：${r.preferred_agent_name || r.preferred_agent_id}（${r.preferred_agent_online ? '在线' : '离线 · 严控不漂移'}）`}>
+                            <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light">
+                              节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
+                            </Tag>
+                          </Tooltip>
+                        )}
+                      </Space>
                     </div>
                   </div>
 
@@ -609,13 +655,17 @@ export const ProjectsPage: React.FC = () => {
                       )}
                     </Space>
                     <Space spacing={4}>
-                      <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
-                        治理与发布
-                      </Button>
-                      <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                        编辑
-                      </Button>
-                      {renderMoreMenu(r)}
+                      {canEditProj && (
+                        <>
+                          <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
+                            治理与发布
+                          </Button>
+                          <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                            编辑
+                          </Button>
+                          {renderMoreMenu(r)}
+                        </>
+                      )}
                     </Space>
                   </div>
                 </div>
@@ -683,14 +733,23 @@ export const ProjectsPage: React.FC = () => {
               width: 220,
               render: (_, r) => {
                 const repoText = r.git_url || r.local_workdir || '';
-                return repoText ? (
-                  <Tooltip content={repoText}>
-                    <span className="proj-table-repo">{repoText}</span>
-                  </Tooltip>
-                ) : (
-                  <Typography.Text type="tertiary" size="small">
-                    未配置
-                  </Typography.Text>
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {repoText ? (
+                      <Tooltip content={repoText}>
+                        <span className="proj-table-repo">{repoText}</span>
+                      </Tooltip>
+                    ) : (
+                      <Typography.Text type="tertiary" size="small">
+                        未配置
+                      </Typography.Text>
+                    )}
+                    {r.preferred_agent_id && (
+                      <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light" style={{ alignSelf: 'flex-start' }}>
+                        绑定节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
+                      </Tag>
+                    )}
+                  </div>
                 );
               },
             },
@@ -736,13 +795,17 @@ export const ProjectsPage: React.FC = () => {
                   <Button size="small" icon={<IconFile />} theme="light" type="primary" onClick={() => navigate(`/planning?project_id=${r.id}`)}>
                     全景规划
                   </Button>
-                  <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
-                    治理与发布
-                  </Button>
-                  <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                    编辑
-                  </Button>
-                  {renderMoreMenu(r)}
+                  {canEditProj && (
+                    <>
+                      <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
+                        治理与发布
+                      </Button>
+                      <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                        编辑
+                      </Button>
+                      {renderMoreMenu(r)}
+                    </>
+                  )}
                 </div>
               ),
             },
@@ -797,10 +860,55 @@ export const ProjectsPage: React.FC = () => {
               <Input value={branch} onChange={setBranch} placeholder="main" />
             </div>
           </div>
-          <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>节点默认代码目录（可选）</div>
-            <Input value={workdir} onChange={setWorkdir} placeholder="如：/data/projects/smart-cs 或 D:\repos\smart-cs" />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>节点默认代码目录（可选）</div>
+              <Input value={workdir} onChange={setWorkdir} placeholder="如：/data/projects/smart-cs 或 D:\repos\smart-cs" />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>绑定执行节点（多机防漂移，离线则严格报错）</div>
+              <Select
+                style={{ width: '100%' }}
+                value={preferredAgentId}
+                onChange={(v) => setPreferredAgentId(String(v || ''))}
+                optionList={[
+                  { value: '', label: '自动调度（任选在线节点）' },
+                  ...agentOptions.map((a) => ({
+                    value: a.agent_id,
+                    label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
+                  })),
+                ]}
+              />
+            </div>
           </div>
+          {!editing && allCandidateUsers.length > 0 && (
+            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12, fontWeight: 600 }}>初始项目成员配置（创建人自动为项目负责人，可选同步拉入协作人员）</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+                <Select
+                  multiple
+                  filter
+                  style={{ width: '100%' }}
+                  placeholder="勾选要加入本项目的成员"
+                  value={initMemberIds}
+                  onChange={(v) => setInitMemberIds((v as number[]) || [])}
+                  optionList={allCandidateUsers
+                    .filter((u) => u.id !== user?.id)
+                    .map((u) => ({ value: u.id, label: `${u.nickname} (${u.username})` }))}
+                />
+                <Select
+                  style={{ width: '100%' }}
+                  placeholder="成员项目角色"
+                  value={initMemberRoleId}
+                  onChange={(v) => setInitMemberRoleId(Number(v) || 0)}
+                  optionList={[
+                    { value: 0, label: '继承全局角色' },
+                    ...allProjRoles.map((r) => ({ value: r.id, label: r.name })),
+                  ]}
+                />
+              </div>
+            </div>
+          )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, paddingTop: 6 }}>
             <Space>
               <Switch checked={enableRelease} onChange={setEnableRelease} />

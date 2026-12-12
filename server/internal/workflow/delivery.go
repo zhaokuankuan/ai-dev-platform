@@ -45,8 +45,11 @@ func (s *Service) GetProjectGitDiff(tenantID, projectID uint64, maxBytes int) (m
 	if strings.TrimSpace(proj.LocalWorkdir) == "" {
 		return nil, errors.New("项目未配置「节点默认代码目录」，无法读取 Git 变更")
 	}
-	agentID, _ := s.pickOnlineAgentForProject(tenantID, proj.TestSessionName)
-	if agentID == "" {
+	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, err
+		}
 		return nil, errors.New("当前无在线执行节点，无法读取代码变更")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -75,8 +78,11 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 	if strings.TrimSpace(proj.LocalWorkdir) == "" {
 		return nil, errors.New("项目未配置「节点默认代码目录」")
 	}
-	agentID, _ := s.pickOnlineAgentForProject(tenantID, proj.TestSessionName)
-	if agentID == "" {
+	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, err
+		}
 		return nil, errors.New("当前无在线执行节点，无法提交代码")
 	}
 	if strings.TrimSpace(message) == "" {
@@ -183,8 +189,11 @@ func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[str
 	if healthURL == "" {
 		return nil, errors.New("项目尚未配置测试环境访问地址或健康检查地址")
 	}
-	agentID, _ := s.pickOnlineAgentForProject(tenantID, proj.TestSessionName)
-	if agentID == "" {
+	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, err
+		}
 		return nil, errors.New("当前无在线执行节点，无法探测测试环境状态")
 	}
 
@@ -304,8 +313,11 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 		}
 		sessName = slug + "-test"
 	}
-	agentID, existingSess := s.pickOnlineAgentForProject(tenantID, sessName)
-	if agentID == "" {
+	agentID, existingSess, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	if err != nil || agentID == "" {
+		if err != nil {
+			return nil, err
+		}
 		return nil, errors.New("当前无在线执行节点，无法停止测试环境")
 	}
 	if existingSess == nil || existingSess.Status != "active" {
@@ -433,8 +445,8 @@ func (s *Service) FetchQuickDiffSummary(tenantID, projectID uint64) string {
 	if err := s.db.First(&proj, projectID).Error; err != nil || strings.TrimSpace(proj.LocalWorkdir) == "" {
 		return ""
 	}
-	agentID, _ := s.pickOnlineAgentForProject(tenantID, proj.TestSessionName)
-	if agentID == "" {
+	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	if err != nil || agentID == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -510,11 +522,24 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 		return
 	}
 
-	var queued model.WorkflowRun
+	var queuedList []model.WorkflowRun
 	if err := s.db.Where("tenant_id = ? AND project_id = ? AND status = ?", tenantID, projectID, model.WfRunPending).
-		Order("id ASC").First(&queued).Error; err != nil {
+		Order("id ASC").Find(&queuedList).Error; err != nil || len(queuedList) == 0 {
 		return
 	}
+
+	var chosen *model.WorkflowRun
+	for i := range queuedList {
+		q := &queuedList[i]
+		if len(s.GetUnmetPrereqs(q.RequirementID)) == 0 {
+			chosen = q
+			break
+		}
+	}
+	if chosen == nil {
+		return
+	}
+	queued := *chosen
 
 	// Mark this queued placeholder as superseded and start a fresh active run for that requirement
 	now := time.Now()
@@ -529,7 +554,7 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 		RequirementID: queued.RequirementID,
 		ProjectID:     projectID,
 		Action:        "workflow_dequeued",
-		Note:          fmt.Sprintf("前序需求已释放并发槽位，需求 #%d 自动出队启动工作流", queued.RequirementID),
+		Note:          fmt.Sprintf("前序需求已释放并发槽位且前置依赖已满足，需求 #%d 自动出队启动工作流", queued.RequirementID),
 		CreatedByName: "串行调度器",
 		CreatedAt:     now,
 	}).Error
@@ -540,6 +565,10 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 // ==================== Item 6: Multi-Environment Deploy & Rollback ====================
 
 func (s *Service) ExecuteEnvironmentAction(tenantID, userID uint64, userName string, envID, reqID uint64, action string) (*model.DeploymentRecord, error) {
+	return s.ExecuteEnvironmentActionWithMeta(tenantID, userID, userName, envID, reqID, 0, "", "", action)
+}
+
+func (s *Service) ExecuteEnvironmentActionWithMeta(tenantID, userID uint64, userName string, envID, reqID, epicID uint64, versionTag, releaseNoteMD, action string) (*model.DeploymentRecord, error) {
 	if action == "" {
 		action = "deploy"
 	}
@@ -575,6 +604,9 @@ func (s *Service) ExecuteEnvironmentAction(tenantID, userID uint64, userName str
 		EnvName:         env.Name,
 		EnvType:         env.EnvType,
 		RequirementID:   reqID,
+		EpicID:          epicID,
+		VersionTag:      strings.TrimSpace(versionTag),
+		ReleaseNoteMD:   strings.TrimSpace(releaseNoteMD),
 		Action:          action,
 		Status:          "running",
 		TriggeredByName: userName,
@@ -610,18 +642,13 @@ func (s *Service) ExecuteEnvironmentAction(tenantID, userID uint64, userName str
 			}
 			sessName = fmt.Sprintf("%s-%s", slug, env.EnvType)
 		}
-		agentID := strings.TrimSpace(env.AgentID)
-		var existingSess *model.TermSession
-		if agentID == "" || s.termHub == nil || !s.termHub.IsAgentOnline(agentID) {
-			agentID, existingSess = s.pickOnlineAgentForProject(tenantID, sessName)
-		} else {
-			var es model.TermSession
-			if s.db.Where("tenant_id = ? AND agent_id = ? AND name = ?", tenantID, agentID, sessName).First(&es).Error == nil {
-				existingSess = &es
+		agentID, existingSess, resolveErr := s.ResolveOnlineAgentForProject(tenantID, &proj, env.AgentID, sessName)
+		if resolveErr != nil || agentID == "" {
+			if resolveErr != nil {
+				runErr = resolveErr
+			} else {
+				runErr = errors.New("当前无在线执行节点，无法下发部署命令")
 			}
-		}
-		if agentID == "" || s.termHub == nil || !s.termHub.IsAgentOnline(agentID) {
-			runErr = errors.New("当前无在线执行节点，无法下发部署命令")
 		} else {
 			if existingSess == nil || existingSess.Status != "active" {
 				_, runErr = s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, proj.LocalWorkdir, "", nil)
