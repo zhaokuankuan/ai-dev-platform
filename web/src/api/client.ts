@@ -874,7 +874,7 @@ export const api = {
     http.post<never, { docs: ProjectDoc[]; epics: ProjectEpic[] }>(`/projects/${pid}/docs/init-template`),
   planAIBootstrapPRD: (pid: number) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/docs/ai-bootstrap`),
-  planSmartMergeFromChat: (pid: number, data: { content_md: string; chat_title?: string }) =>
+  planSmartMergeFromChat: (pid: number, data: { chat_id?: number; content_md?: string; chat_title?: string }) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/docs/smart-merge`, data),
   planApplySmartMerge: (
     pid: number,

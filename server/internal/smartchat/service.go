@@ -3,6 +3,7 @@ package smartchat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -251,6 +252,9 @@ func (s *Service) runAPIGeneration(chatID, userID, triggerMsgID uint64) {
 	cost := s.llmSvc.RecordUsage(context.Background(), chat.TenantID, primaryProjID, 0, userID, "api_engine", res.ModelName, res.Usage)
 	totalToks := res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.CacheRead + res.Usage.CacheWrite5m + res.Usage.CacheWrite1h
 
+	// Strip any accidental ```draft_json blocks from the visible AI chat reply
+	cleanReply := stripDraftJSONBlock(res.Content)
+
 	// Save AI message
 	var maxSeq int
 	s.db.Model(&model.SmartChatMessage{}).Where("chat_id = ?", chatID).Select("COALESCE(MAX(seq), 0)").Scan(&maxSeq)
@@ -262,7 +266,7 @@ func (s *Service) runAPIGeneration(chatID, userID, triggerMsgID uint64) {
 		Role:       model.SmartChatMsgAI,
 		Via:        "web",
 		AuthorName: res.ModelName,
-		ContentMD:  res.Content,
+		ContentMD:  cleanReply,
 		StepsJSON:  string(stepsBytes),
 		ToolMode:   chat.ToolMode,
 		TokensUsed: totalToks,
@@ -270,9 +274,6 @@ func (s *Service) runAPIGeneration(chatID, userID, triggerMsgID uint64) {
 		CreatedAt:  time.Now(),
 	}
 	_ = s.db.Create(aiMsg).Error
-
-	// Auto-generate or extract structured Requirement Draft when discussing requirements
-	s.maybeExtractDraft(&chat, primaryProjID, history, res.Content)
 
 	// Update chat stats & context percent estimate (assuming 128k context window)
 	ctxPct := int(math.Min(99, math.Round(float64(chat.TotalTokens+totalToks)/1280.0)))
@@ -285,6 +286,17 @@ func (s *Service) runAPIGeneration(chatID, userID, triggerMsgID uint64) {
 	chat.State = model.SmartChatStateIdle
 	chat.LastMessageAt = time.Now()
 	_ = s.db.Save(&chat).Error
+
+	// Real-time structured requirement distillation:
+	// - Builtin demo/mock runs synchronously so offline tests see the structured draft immediately.
+	// - Real LLM channels run asynchronously in background so chat reply finishes immediately while right panel live-updates via SSE.
+	if ch.Provider == "builtin_demo" || strings.TrimSpace(ch.APIKey) == "" {
+		s.maybeExtractDraftDemo(&chat, primaryProjID, history, res.Content)
+	} else if chat.ToolMode != "progress_report" && chat.ToolMode != "overview" {
+		go func(cid, uid, pid uint64) {
+			_, _ = s.SyncStructuredDrafts(cid, uid, pid)
+		}(chat.ID, userID, primaryProjID)
+	}
 
 	s.hub.PublishChat(chatID, Event{Type: "ai_message", Data: aiMsg})
 	s.hub.PublishChat(chatID, Event{Type: "done", Data: map[string]any{
@@ -370,7 +382,7 @@ func (s *Service) buildSystemPrompt(chat *model.SmartChat, projIDs []uint64) str
 		sb.WriteString("\n【实时进展数据】\n")
 		sb.WriteString(s.BuildProgressReportText(chat.TenantID, projIDs, "week"))
 	}
-	sb.WriteString("\n若对话已明确可落地需求，可在回复末尾附带 ```draft_json\n{\"title\":\"...\",\"category\":1,\"body_md\":\"...\",\"billing_points\":3,\"estimated_days\":1}\n``` 供系统自动生成右侧需求草稿。\n")
+	sb.WriteString("\n请专注进行高质量的需求澄清、方案设计与技术拆解；无需在对话正文中输出 JSON 代码块（系统会自动在右侧实时沉淀规范化的可开发需求）。\n")
 	return sb.String()
 }
 
@@ -413,8 +425,40 @@ func (s *Service) BuildProgressReportText(tenantID uint64, projIDs []uint64, per
 		days, createdNew, completedNew, inDev, testing, rework)
 }
 
-func (s *Service) maybeExtractDraft(chat *model.SmartChat, primaryProjID uint64, history []model.SmartChatMessage, aiContent string) {
-	// 1. Check explicit ```draft_json block from real LLM
+func stripDraftJSONBlock(content string) string {
+	start := strings.Index(content, "```draft_json")
+	if start == -1 {
+		return strings.TrimSpace(content)
+	}
+	rest := content[start+len("```draft_json"):]
+	end := strings.Index(rest, "```")
+	if end == -1 {
+		return strings.TrimSpace(content[:start])
+	}
+	cleaned := strings.TrimSpace(content[:start]) + "\n" + strings.TrimSpace(rest[end+3:])
+	return strings.TrimSpace(cleaned)
+}
+
+func extractJSONFromText(s string, openCh, closeCh byte) string {
+	s = strings.TrimSpace(s)
+	st := strings.IndexByte(s, openCh)
+	ed := strings.LastIndexByte(s, closeCh)
+	if st >= 0 && ed > st {
+		return s[st : ed+1]
+	}
+	return s
+}
+
+func truncateSmartRunes(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > max {
+		return string(r[:max]) + "..."
+	}
+	return string(r)
+}
+
+// maybeExtractDraftDemo produces a cleanly formatted 5-section requirement draft only for offline builtin_demo mode.
+func (s *Service) maybeExtractDraftDemo(chat *model.SmartChat, primaryProjID uint64, history []model.SmartChatMessage, aiContent string) {
 	if start := strings.Index(aiContent, "```draft_json"); start != -1 {
 		rest := aiContent[start+len("```draft_json"):]
 		if end := strings.Index(rest, "```"); end != -1 {
@@ -432,14 +476,13 @@ func (s *Service) maybeExtractDraft(chat *model.SmartChat, primaryProjID uint64,
 			}
 		}
 	}
-	// 2. For builtin demo or structured requirement modes when no pending draft exists yet
 	if chat.ToolMode == "progress_report" || chat.ToolMode == "overview" {
 		return
 	}
 	var pendingCnt int64
 	s.db.Model(&model.SmartChatDraft{}).Where("chat_id = ? AND status = ?", chat.ID, model.DraftStatusPending).Count(&pendingCnt)
 	if pendingCnt == 0 && len(history) > 0 {
-		lastUser := history[len(history)-1].ContentMD
+		lastUser := strings.TrimSpace(history[len(history)-1].ContentMD)
 		if len([]rune(lastUser)) >= 6 {
 			title := strings.TrimSpace(strings.Split(lastUser, "\n")[0])
 			if r := []rune(title); len(r) > 40 {
@@ -449,9 +492,234 @@ func (s *Service) maybeExtractDraft(chat *model.SmartChat, primaryProjID uint64,
 			if strings.Contains(strings.ToLower(lastUser), "bug") || strings.Contains(lastUser, "修复") || chat.ToolMode == "log_analysis" {
 				cat = model.ReqCatBugfix
 			}
-			s.upsertDraft(chat, primaryProjID, title, cat, model.ExecModeAuto, lastUser+"\n\n---\n"+aiContent, 3, 1)
+			spec := fmt.Sprintf("## 1. 需求背景与业务目标\n%s\n\n## 2. 功能范围与交互逻辑\n- 实现核心业务流程与对应页面交互\n\n## 3. 数据模型与接口约定\n- 补充对应数据表字段及前后端接口定义\n\n## 4. 边界条件与异常处理\n- 校验入参合法性、权限边界及异常提示\n\n## 5. 验收标准（DoD）\n- [ ] 核心功能链路可正常跑通并通过自测\n", lastUser)
+			s.upsertDraft(chat, primaryProjID, title, cat, model.ExecModeAuto, spec, 3, 1)
 		}
 	}
+}
+
+// SyncStructuredDrafts analyzes the FULL conversation history with the LLM and distills ONLY
+// concrete, dev-ready requirements formatted as standard 5-section development specifications.
+// It updates existing pending drafts in-place when refined, creates new ones for distinct requirements,
+// and never dumps raw Q&A prose into the right panel.
+func (s *Service) SyncStructuredDrafts(chatID, userID, fallbackProjID uint64) ([]model.SmartChatDraft, error) {
+	var chat model.SmartChat
+	if err := s.db.First(&chat, chatID).Error; err != nil {
+		return nil, errors.New("会话不存在")
+	}
+
+	s.hub.PublishChat(chatID, Event{Type: "drafts_syncing", Data: map[string]any{"syncing": true}})
+	defer func() {
+		s.hub.PublishChat(chatID, Event{Type: "drafts_syncing", Data: map[string]any{"syncing": false}})
+	}()
+
+	var projLinks []model.SmartChatProject
+	_ = s.db.Where("chat_id = ?", chatID).Find(&projLinks).Error
+	projID := fallbackProjID
+	if projID == 0 && len(projLinks) > 0 {
+		projID = projLinks[0].ProjectID
+	}
+
+	var msgs []model.SmartChatMessage
+	_ = s.db.Where("chat_id = ? AND role IN ?", chatID, []int{model.SmartChatMsgUser, model.SmartChatMsgAI}).
+		Order("seq ASC, id ASC").Find(&msgs).Error
+	if len(msgs) == 0 {
+		return []model.SmartChatDraft{}, nil
+	}
+
+	ch, err := s.llmSvc.ResolveChannel(chat.TenantID, chat.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if ch.Provider == "builtin_demo" || strings.TrimSpace(ch.APIKey) == "" {
+		s.maybeExtractDraftDemo(&chat, projID, msgs, msgs[len(msgs)-1].ContentMD)
+		var out []model.SmartChatDraft
+		_ = s.db.Where("chat_id = ?", chatID).Order("draft_no ASC").Find(&out).Error
+		s.hub.PublishChat(chatID, Event{Type: "drafts_synced", Data: map[string]any{"count": len(out)}})
+		return out, nil
+	}
+
+	var existing []model.SmartChatDraft
+	_ = s.db.Where("chat_id = ?", chatID).Order("draft_no ASC").Find(&existing).Error
+	pendingByNo := map[int]model.SmartChatDraft{}
+	var existSb strings.Builder
+	for _, d := range existing {
+		stLabel := "待录入"
+		if d.Status == model.DraftStatusEntered {
+			stLabel = fmt.Sprintf("已正式入库(需求#%d，请勿重复生成)", d.EnteredReqID)
+		} else if d.Status == model.DraftStatusAbandoned {
+			stLabel = "已放弃(请勿重新生成)"
+		} else {
+			pendingByNo[d.DraftNo] = d
+		}
+		existSb.WriteString(fmt.Sprintf("- draft_no=%d [%s] 标题：%s\n", d.DraftNo, stLabel, d.Title))
+	}
+
+	var convSb strings.Builder
+	turn := 0
+	for _, m := range msgs {
+		txt := strings.TrimSpace(m.ContentMD)
+		if txt == "" {
+			continue
+		}
+		if m.Role == model.SmartChatMsgUser {
+			turn++
+			convSb.WriteString(fmt.Sprintf("[第%d轮·用户] %s\n\n", turn, truncateSmartRunes(txt, 1400)))
+		} else {
+			convSb.WriteString(fmt.Sprintf("[第%d轮·AI] %s\n\n", turn, truncateSmartRunes(txt, 2000)))
+		}
+	}
+	transcript := convSb.String()
+	if r := []rune(transcript); len(r) > 14000 {
+		transcript = string(r[:3500]) + "\n...(中间对话略)...\n" + string(r[len(r)-10000:])
+	}
+
+	prompt := fmt.Sprintf(`你是资深研发产品经理，负责从左侧的完整多轮技术/业务对话中，**实时提炼出已经明确、可以直接进入开发阶段的结构化开发需求**。
+
+【严格原则】
+1. **宁缺毋滥，绝不把对话或回答原文直接当需求**：
+   - 如果目前只是寒暄、宽泛概念探讨、或需求边界尚不明确，**必须返回空的 {"drafts": []}**，不要强行凑草稿！
+   - 仅当对话中已经形成**具体可落地、边界清晰、可直接交给研发/AI 编码实现**的功能点或 Bug 修复时，才提炼为结构化需求（可同时提炼 1 条或多条相互独立的原子需求）。
+2. **原地演进更新，避免重复**：
+   - 对比下面「右侧已有草稿清单」：若某条「待录入」草稿（draft_no=X）在最新对话中补充了更详细的规则/字段/验收标准，请填 "draft_no": X 对其**原地更新完善**；
+   - 若是新浮现的独立可开发需求，请填 "draft_no": 0 新建；
+   - 已正式入库或已放弃的需求不要重复输出。
+3. **严格的规范需求文档格式（严禁对话口吻）**：
+   - 严禁出现「你提到」「好的」「根据以上对话」「我建议」等聊天措辞！
+   - 每条需求的 body_md 必须严格包含以下 5 个标准章节：
+     ## 1. 需求背景与业务目标
+     ## 2. 功能范围与交互逻辑
+     ## 3. 数据模型与接口约定
+     ## 4. 边界条件与异常处理
+     ## 5. 验收标准（DoD）
+     （第 5 节使用 Markdown 勾选清单 - [ ] ... 列出可验证的验收条目）
+4. category 取值：1=功能开发, 2=Bug修复, 4=自动化测试。
+5. 严格只输出合法 JSON 对象，不要任何多余解释：
+{
+  "drafts": [
+    {
+      "draft_no": 0,
+      "title": "简明准确的需求标题（10~30字）",
+      "category": 1,
+      "billing_points": 3,
+      "estimated_days": 1,
+      "body_md": "## 1. 需求背景与业务目标\n...\n\n## 2. 功能范围与交互逻辑\n...\n\n## 3. 数据模型与接口约定\n...\n\n## 4. 边界条件与异常处理\n...\n\n## 5. 验收标准（DoD）\n- [ ] ..."
+    }
+  ]
+}
+
+【右侧已有草稿清单】
+%s
+
+【左侧完整会话记录】
+%s`, func() string {
+		if existSb.Len() == 0 {
+			return "（暂无）"
+		}
+		return existSb.String()
+	}(), transcript)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	modelName := chat.ModelName
+	if modelName == "" && len(ch.Models) > 0 {
+		modelName = ch.Models[0]
+	}
+	res, err := s.llmSvc.StreamChat(ctx, ch, modelName, []llm.ChatMessage{
+		{Role: "system", Content: "你是严谨的研发需求分析师，只从对话中沉淀可直接进入开发阶段的规范需求规格。严格只输出合法 JSON 对象。"},
+		{Role: "user", Content: prompt},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.llmSvc.RecordUsage(context.Background(), chat.TenantID, projID, 0, userID, "smartchat_draft_extract", res.ModelName, res.Usage)
+
+	rawObj := extractJSONFromText(res.Content, '{', '}')
+	var parsed struct {
+		Drafts []struct {
+			DraftNo       int     `json:"draft_no"`
+			Title         string  `json:"title"`
+			Category      int     `json:"category"`
+			BillingPoints float64 `json:"billing_points"`
+			EstimatedDays float64 `json:"estimated_days"`
+			BodyMD        string  `json:"body_md"`
+		} `json:"drafts"`
+	}
+	if err := json.Unmarshal([]byte(rawObj), &parsed); err != nil {
+		return nil, fmt.Errorf("结构化需求提炼 JSON 解析失败")
+	}
+
+	for _, item := range parsed.Drafts {
+		title := strings.TrimSpace(item.Title)
+		body := strings.TrimSpace(item.BodyMD)
+		if title == "" || body == "" {
+			continue
+		}
+		cat := item.Category
+		if cat == 0 {
+			cat = model.ReqCatFeature
+		}
+		pts := item.BillingPoints
+		if pts <= 0 {
+			pts = 2
+		}
+		days := item.EstimatedDays
+		if days <= 0 {
+			days = 1
+		}
+		if item.DraftNo > 0 {
+			if prev, ok := pendingByNo[item.DraftNo]; ok {
+				locked := map[string]bool{}
+				var lk []string
+				_ = json.Unmarshal([]byte(prev.LockedFieldsJSON), &lk)
+				for _, f := range lk {
+					locked[f] = true
+				}
+				if !locked["title"] {
+					prev.Title = title
+				}
+				if !locked["body_md"] {
+					prev.BodyMD = body
+				}
+				if !locked["category"] {
+					prev.Category = cat
+				}
+				if !locked["billing_points"] {
+					prev.BillingPoints = pts
+				}
+				if !locked["estimated_days"] {
+					prev.EstimatedDays = days
+				}
+				prev.Rev++
+				_ = s.db.Save(&prev).Error
+				s.hub.PublishChat(chatID, Event{Type: "draft_updated", Data: &prev})
+				continue
+			}
+		}
+		// Avoid creating duplicate pending draft with the exact same title
+		dup := false
+		for _, pd := range pendingByNo {
+			if strings.EqualFold(strings.TrimSpace(pd.Title), title) {
+				pd.BodyMD = body
+				pd.BillingPoints = pts
+				pd.EstimatedDays = days
+				pd.Rev++
+				_ = s.db.Save(&pd).Error
+				s.hub.PublishChat(chatID, Event{Type: "draft_updated", Data: &pd})
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			d := s.upsertDraft(&chat, projID, title, cat, model.ExecModeAuto, body, pts, days)
+			pendingByNo[d.DraftNo] = *d
+		}
+	}
+
+	var out []model.SmartChatDraft
+	_ = s.db.Where("chat_id = ?", chatID).Order("draft_no ASC").Find(&out).Error
+	s.hub.PublishChat(chatID, Event{Type: "drafts_synced", Data: map[string]any{"count": len(out)}})
+	return out, nil
 }
 
 func (s *Service) upsertDraft(chat *model.SmartChat, projID uint64, title string, cat, execMode int, bodyMD string, pts, days float64) *model.SmartChatDraft {

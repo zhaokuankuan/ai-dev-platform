@@ -1094,13 +1094,69 @@ type SmartMergeProposal struct {
 	SkippedDocs    []SmartMergeSkippedDoc    `json:"skipped_docs"`
 }
 
-func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID uint64, contentMD, chatTitle string) (*SmartMergeProposal, error) {
+func (s *Service) BuildFullChatTranscript(tenantID, chatID uint64) (string, string, int, error) {
+	var chat model.SmartChat
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, chatID).First(&chat).Error; err != nil {
+		return "", "", 0, errors.New("智能会话不存在")
+	}
+	var msgs []model.SmartChatMessage
+	_ = s.db.Where("tenant_id = ? AND chat_id = ? AND role IN ?", tenantID, chatID, []int{model.SmartChatMsgUser, model.SmartChatMsgAI}).
+		Order("seq ASC, id ASC").Find(&msgs).Error
+	if len(msgs) == 0 {
+		return "", chat.Title, 0, errors.New("该会话尚无有效对话内容，无法沉淀到全景 PRD")
+	}
+
+	var sb strings.Builder
+	turn := 0
+	for _, m := range msgs {
+		txt := strings.TrimSpace(m.ContentMD)
+		if txt == "" {
+			continue
+		}
+		if m.Role == model.SmartChatMsgUser {
+			turn++
+			sb.WriteString(fmt.Sprintf("### [第 %d 轮 · 用户提问]\n%s\n\n", turn, truncateRunes(txt, 1800)))
+		} else {
+			sb.WriteString(fmt.Sprintf("### [第 %d 轮 · AI 方案探讨]\n%s\n\n", turn, truncateRunes(txt, 2500)))
+		}
+	}
+
+	// Include already distilled structured drafts from this conversation as high-signal conclusions
+	var drafts []model.SmartChatDraft
+	_ = s.db.Where("tenant_id = ? AND chat_id = ? AND status IN ?", tenantID, chatID, []int{model.DraftStatusPending, model.DraftStatusEntered}).
+		Order("draft_no ASC").Find(&drafts).Error
+	if len(drafts) > 0 {
+		sb.WriteString("\n### [本场会话已提炼出的结构化需求清单（供全景对齐参考）]\n")
+		for _, d := range drafts {
+			sb.WriteString(fmt.Sprintf("- **#%d %s**\n%s\n\n", d.DraftNo, d.Title, truncateRunes(d.BodyMD, 1200)))
+		}
+	}
+
+	transcript := strings.TrimSpace(sb.String())
+	if r := []rune(transcript); len(r) > 16000 {
+		// Preserve beginning context (4000 runes) + latest converged conclusions (11500 runes)
+		transcript = string(r[:4000]) + "\n\n...(中间探索性对话略)...\n\n" + string(r[len(r)-11500:])
+	}
+	return transcript, chat.Title, len(msgs), nil
+}
+
+func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID, chatID uint64, contentMD, chatTitle string) (*SmartMergeProposal, error) {
 	if s.llmSvc == nil {
 		return nil, errors.New("LLM 服务未初始化")
 	}
+	if chatID > 0 {
+		fullTranscript, resolvedTitle, _, err := s.BuildFullChatTranscript(tenantID, chatID)
+		if err != nil {
+			return nil, err
+		}
+		contentMD = fullTranscript
+		if strings.TrimSpace(chatTitle) == "" {
+			chatTitle = resolvedTitle
+		}
+	}
 	contentMD = strings.TrimSpace(contentMD)
 	if contentMD == "" {
-		return nil, errors.New("沉淀内容不能为空")
+		return nil, errors.New("待沉淀的会话内容不能为空")
 	}
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
@@ -1127,24 +1183,29 @@ func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID uint64, con
 	}
 
 	prompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，负责维护项目全景 PRD 活文档。
-下面提供了该项目**已有的全部全景 PRD 章节**，以及一段来自「智能会话（%s）」的新讨论沉淀内容。
+下面提供了该项目**已有的全部全景 PRD 章节**，以及一场「智能会话（%s）」从头到尾的**完整全量对话记录**。
 
-请你自动判断这段讨论内容应该归属、优化并融合改写到哪一个或哪几个**已有章节**中：
+请你先对**整场对话的所有轮次进行全量综合提炼**，再自动判断最终收敛出的正式产品结论应归属、优化并融合改写到哪一个或哪几个**已有章节**中：
 
 【严格规则】
-1. 只能从下面给定的已有章节 doc_id 中选择匹配章节，严禁臆造、新增任何不存在的 doc_id 或新章节！
-2. 仅输出真正受本次讨论影响需要更新的章节；与本次讨论无关的章节不要放进 updates 数组。
-3. 对每个命中章节，不要把对话原文生硬粘贴在文末，而是将其**深度融合、优化改写**进原有章节的合理小节中：保留原有仍有效的核心内容，修正冲突点，补充新达成的业务规则/模块设计/接口约束，使整篇文档结构严谨、条理清晰、Markdown 排版美观（善用标题层级、加粗、表格与清单）。
+1. **全量提炼与去对话化（极重要）**：
+   - 必须通读整场多轮对话，以**最终达成一致的方案为准**，剔除中间探索过程、被推翻的旧想法、寒暄客套与问答口吻（严禁出现「你提到」「好的」「根据上面的讨论」「我们可以」等对话体措辞！）；
+   - 写入文档的内容必须是**标准、严谨、结构化的产品需求规格（PRD）格式**（清晰的小节标题、业务规则清单、角色权限表、核心流程步骤、数据实体与约束、边界条件），而不是一次问答的摘抄。
+2. **严格只匹配已有章节**：
+   - 只能从下面给定的已有章节 doc_id 中选择匹配章节，严禁臆造、新增任何不存在的 doc_id 或新章节！
+   - 仅输出真正受本场对话最终结论影响需要更新的章节；与本场讨论无关的章节不要放进 updates 数组。
+3. **深度融合改写**：
+   - 保留原有章节中仍然有效的历史规格内容，将本场对话的新增/修正规格自然融入对应小节并优化排版（Markdown 标题、加粗、表格与列表），不要生硬拼在文末。
 4. 为每个命中章节提炼 2~5 条简洁具体的 changes（本次变更要点），方便用户一眼审阅改动。
 5. 严格只输出如下合法 JSON 对象（不要任何多余说明）：
 {
-  "overall_summary": "一句话总结本次讨论共优化了哪几个章节及核心增益",
+  "overall_summary": "一句话总结本场完整对话提炼出的核心产品结论，以及共优化了哪几个全景 PRD 章节",
   "updates": [
     {
       "doc_id": 12,
       "reason": "为何匹配到该章节（简短一句话）",
-      "changes": ["新增/优化要点1", "新增/优化要点2"],
-      "updated_content_md": "优化改写后的该章节完整 Markdown 正文"
+      "changes": ["新增/优化规格要点1", "新增/优化规格要点2"],
+      "updated_content_md": "优化改写后的该章节完整正式 PRD Markdown 正文"
     }
   ]
 }
@@ -1152,8 +1213,8 @@ func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID uint64, con
 【项目现有全景 PRD 章节清单】
 %s
 
-【待沉淀的智能会话讨论内容】
-%s`, proj.Name, fallback(chatTitle, "方案讨论"), chaptersSb.String(), truncateRunes(contentMD, 6000))
+【本场智能会话完整全量对话记录】
+%s`, proj.Name, fallback(chatTitle, "方案讨论"), chaptersSb.String(), contentMD)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

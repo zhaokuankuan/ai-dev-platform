@@ -91,15 +91,15 @@ export const SmartChatPage: React.FC = () => {
 
   // Draft edit modal
   const [editDraft, setEditDraft] = useState<SmartChatDraft | null>(null);
+  const [editDraftPreview, setEditDraftPreview] = useState(true);
+  const [draftsSyncing, setDraftsSyncing] = useState(false);
   const [dupResult, setDupResult] = useState<{ no: number; list: { id: number; title: string; similarity: number }[] } | null>(null);
 
-  // Smart-merge AI reply into existing Panorama PRD chapters (visual 2-stage drawer)
+  // Smart-merge FULL conversation into existing Panorama PRD chapters (visual 2-stage drawer)
   const [saveDocOpen, setSaveDocOpen] = useState(false);
   const [saveDocProjId, setSaveDocProjId] = useState<number | undefined>(undefined);
   const [saveDocList, setSaveDocList] = useState<ProjectDoc[]>([]);
   const [saveDocLoadingList, setSaveDocLoadingList] = useState(false);
-  const [saveDocContent, setSaveDocContent] = useState('');
-  const [saveDocEditRaw, setSaveDocEditRaw] = useState(false);
   const [mergingPRD, setMergingPRD] = useState(false);
   const [mergeProgressMsg, setMergeProgressMsg] = useState('');
   const [mergeProposal, setMergeProposal] = useState<SmartMergeProposal | null>(null);
@@ -208,6 +208,13 @@ export const SmartChatPage: React.FC = () => {
         case 'draft_updated':
           loadDetail(activeId);
           break;
+        case 'drafts_syncing':
+          setDraftsSyncing(!!payload?.syncing);
+          break;
+        case 'drafts_synced':
+          setDraftsSyncing(false);
+          loadDetail(activeId);
+          break;
         case 'done':
           setSending(false);
           loadDetail(activeId);
@@ -242,7 +249,7 @@ export const SmartChatPage: React.FC = () => {
       });
     };
 
-    ['user_message', 'step', 'delta', 'ai_message', 'draft_updated', 'done', 'stopped', 'error'].forEach(bind);
+    ['user_message', 'step', 'delta', 'ai_message', 'draft_updated', 'drafts_syncing', 'drafts_synced', 'done', 'stopped', 'error'].forEach(bind);
     // Fallback for envelope-wrapped `event: message` payloads
     es.addEventListener('message', (e) => {
       const raw = (e as MessageEvent).data;
@@ -342,11 +349,14 @@ export const SmartChatPage: React.FC = () => {
     }
   }, []);
 
-  const openSaveToDoc = async (content: string) => {
+  const openSaveToDoc = async () => {
+    if (!chat) return;
+    if (messages.filter((m) => m.role === 1 || m.role === 2).length === 0) {
+      Toast.warning('当前会话尚无对话内容，请先完成讨论后再沉淀到全景 PRD');
+      return;
+    }
     const pid = chatProjIds[0] || projects[0]?.id;
     setSaveDocProjId(pid);
-    setSaveDocContent(content);
-    setSaveDocEditRaw(false);
     setMergeProposal(null);
     setMergeSelectedIds([]);
     setMergeEditedMap({});
@@ -357,12 +367,9 @@ export const SmartChatPage: React.FC = () => {
   };
 
   const handleStartSmartMerge = async () => {
+    if (!chat) return;
     if (!saveDocProjId) {
       Toast.warning('请先选择目标项目');
-      return;
-    }
-    if (!saveDocContent.trim()) {
-      Toast.warning('沉淀内容不能为空');
       return;
     }
     if (saveDocList.length === 0) {
@@ -371,11 +378,11 @@ export const SmartChatPage: React.FC = () => {
     }
     setMergingPRD(true);
     setMergeProposal(null);
-    setMergeProgressMsg('正在提交 AI 自动匹配章节任务...');
+    setMergeProgressMsg('正在全量读取整场对话记录，并提交 AI 自动匹配改写任务...');
     try {
       const ack = await api.planSmartMergeFromChat(saveDocProjId, {
-        content_md: saveDocContent.trim(),
-        chat_title: chat?.title || '',
+        chat_id: chat.id,
+        chat_title: chat.title || '',
       });
       notifyJobStarted(ack.job);
       const jobId = ack.job?.id;
@@ -401,17 +408,32 @@ export const SmartChatPage: React.FC = () => {
           }
           setMergeEditedMap(editMap);
           setMergeViewModeMap(viewMap);
-          Toast.success(`AI 已自动匹配并优化 ${prop.updates?.length || 0} 个全景 PRD 章节，请审阅后确认写入`);
+          Toast.success(`AI 已基于整场对话全量总结并优化 ${prop.updates?.length || 0} 个全景 PRD 章节`);
           return;
         }
         if (j.status === 'failed') {
-          Toast.error('AI 自动匹配融合失败：' + (j.error_msg || '请重试'));
+          Toast.error('AI 全量沉淀失败：' + (j.error_msg || '请重试'));
           return;
         }
       }
       Toast.warning('任务耗时较长，仍在后台运行，可在右上角「后台任务」查看进度');
     } finally {
       setMergingPRD(false);
+    }
+  };
+
+  const handleTriggerExtractDrafts = async () => {
+    if (!chat) return;
+    if (messages.filter((m) => m.role === 1 || m.role === 2).length === 0) {
+      Toast.warning('请先进行需求对话，再提炼可开发需求');
+      return;
+    }
+    setDraftsSyncing(true);
+    try {
+      await v1Api.extractDrafts(chat.id);
+      Toast.info('AI 正在全量分析左侧对话，实时提炼可直接进入开发阶段的规范需求...');
+    } catch {
+      setDraftsSyncing(false);
     }
   };
 
@@ -607,11 +629,23 @@ export const SmartChatPage: React.FC = () => {
                 />
               </Space>
 
-              <Space>
-                <div style={{ width: 100 }}>
+              <Space wrap>
+                <div style={{ width: 92 }}>
                   <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>上下文 {chat.context_percent}%</div>
                   <Progress percent={chat.context_percent} size="small" />
                 </div>
+                {projects.length > 0 && (
+                  <Button
+                    size="small"
+                    theme="solid"
+                    type="primary"
+                    icon={<IconFile />}
+                    disabled={messages.filter((m) => m.role === 1 || m.role === 2).length === 0}
+                    onClick={openSaveToDoc}
+                  >
+                    沉淀到全景 PRD
+                  </Button>
+                )}
                 <Button size="small" icon={<IconLink />} onClick={openShareModal}>共聊 / 分享</Button>
                 <Button
                   size="small"
@@ -666,18 +700,6 @@ export const SmartChatPage: React.FC = () => {
                   >
                     {m.role === 1 ? m.content_md : <MarkdownView content={m.content_md} compact />}
                   </div>
-                  {m.role !== 1 && m.content_md && projects.length > 0 && (
-                    <Space spacing={4} style={{ marginTop: 4 }}>
-                      <Button
-                        size="small"
-                        theme="borderless"
-                        icon={<IconFile />}
-                        onClick={() => openSaveToDoc(m.content_md)}
-                      >
-                        沉淀到全景 PRD
-                      </Button>
-                    </Space>
-                  )}
                 </div>
               ))}
 
@@ -761,30 +783,65 @@ export const SmartChatPage: React.FC = () => {
           overflow: 'hidden',
         }}
       >
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--semi-color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong>结构化需求草稿 ({drafts.length})</strong>
+        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--semi-color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <div style={{ minWidth: 0 }}>
+            <strong style={{ fontSize: 13.5 }}>结构化可开发需求 ({drafts.length})</strong>
+            <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>按规范需求格式实时提炼 · 可直接进开发</div>
+          </div>
           {chat && (
-            <Button
-              size="small"
-              icon={<IconPlus />}
-              onClick={() =>
-                v1Api
-                  .createDraft(chat.id, {
-                    project_id: chatProjIds[0] || projects[0]?.id || 0,
-                    title: '新需求草稿',
-                    body_md: '',
-                    billing_points: 2,
-                    estimated_days: 1,
-                  })
-                  .then(() => loadDetail(chat.id))
-              }
-            >
-              手动新建
-            </Button>
+            <Space spacing={4}>
+              <Button
+                size="small"
+                theme="light"
+                type="primary"
+                icon={<IconBolt />}
+                loading={draftsSyncing}
+                disabled={messages.filter((m) => m.role === 1 || m.role === 2).length === 0}
+                onClick={handleTriggerExtractDrafts}
+              >
+                提炼
+              </Button>
+              <Button
+                size="small"
+                icon={<IconPlus />}
+                onClick={() =>
+                  v1Api
+                    .createDraft(chat.id, {
+                      project_id: chatProjIds[0] || projects[0]?.id || 0,
+                      title: '新开发需求',
+                      body_md:
+                        '## 1. 需求背景与业务目标\n\n## 2. 功能范围与交互逻辑\n-\n\n## 3. 数据模型与接口约定\n-\n\n## 4. 边界条件与异常处理\n-\n\n## 5. 验收标准（DoD）\n- [ ] ',
+                      billing_points: 2,
+                      estimated_days: 1,
+                    })
+                    .then(() => loadDetail(chat.id))
+                }
+              >
+                新建
+              </Button>
+            </Space>
           )}
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
+          {draftsSyncing && (
+            <div
+              style={{
+                marginBottom: 10,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'var(--semi-color-primary-light-default)',
+                border: '1px solid var(--semi-color-primary-light-active)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <Spin size="small" />
+              <span>AI 正在实时分析左侧对话，提炼规范的可开发需求...</span>
+            </div>
+          )}
           {dupResult && dupResult.list.length > 0 && (
             <Banner
               type="warning"
@@ -805,30 +862,43 @@ export const SmartChatPage: React.FC = () => {
           )}
 
           {drafts.length === 0 ? (
-            <Empty description="在中间对话后，AI 将自动沉淀结构化需求草稿到此处" style={{ marginTop: 28 }} />
+            <Empty description="随左侧对话收敛出明确方案后，AI 将实时提炼出规范格式的可开发需求（也可点击右上角「提炼」）" style={{ marginTop: 28 }} />
           ) : (
             drafts.map((d) => (
               <Card key={d.id} shadows="hover" style={{ marginBottom: 10 }} bodyStyle={{ padding: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <Tag size="small" color={d.status === 2 ? 'green' : d.status === 3 ? 'grey' : 'blue'}>
-                    #{d.no} {d.status === 2 ? `已入库 #${d.entered_req_id}` : d.status === 3 ? '已放弃' : '待录入'}
-                  </Tag>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Space spacing={4}>
+                    <Tag size="small" color={d.status === 2 ? 'green' : d.status === 3 ? 'grey' : 'blue'}>
+                      #{d.no} {d.status === 2 ? `已入库 #${d.entered_req_id}` : d.status === 3 ? '已放弃' : '可进入开发'}
+                    </Tag>
+                    <Tag size="small" color={d.category === 2 ? 'red' : d.category === 4 ? 'teal' : 'indigo'} type="light">
+                      {d.category === 2 ? 'Bug修复' : d.category === 4 ? '自动化测试' : '功能开发'}
+                    </Tag>
+                  </Space>
                   <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
                     {d.billing_points}点 / {d.estimated_days}天
                   </span>
                 </div>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{d.title}</div>
-                <div style={{ maxHeight: 110, overflow: 'auto', marginTop: 4 }}>
-                  <MarkdownView content={d.body_md} compact emptyText="（暂无正文）" />
+                <div style={{ maxHeight: 130, overflow: 'auto', marginTop: 4, padding: '6px 8px', borderRadius: 6, background: 'var(--app-subtle-bg)', border: '1px solid var(--app-border)' }}>
+                  <MarkdownView content={d.body_md} compact emptyText="（暂无规格正文）" />
                 </div>
                 {d.status === 1 && (
                   <Space style={{ marginTop: 10 }} wrap>
-                    <Button size="small" onClick={() => setEditDraft(d)}>编辑</Button>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setEditDraftPreview(true);
+                        setEditDraft(d);
+                      }}
+                    >
+                      查看规格 / 编辑
+                    </Button>
                     <Button size="small" onClick={() => handleCheckDup(d)}>查重</Button>
                     <Button size="small" theme="solid" icon={<IconTickCircle />} onClick={() => handleEnterDraft(d)}>
-                      一键正式录入
+                      正式入库
                     </Button>
-                    <Button size="small" type="danger" onClick={() => chat && v1Api.abandonDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
+                    <Button size="small" type="danger" theme="borderless" onClick={() => chat && v1Api.abandonDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
                       放弃
                     </Button>
                   </Space>
@@ -930,29 +1000,31 @@ export const SmartChatPage: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* Edit Draft Modal */}
+      {/* Edit / View Structured Requirement Draft Modal */}
       <Modal
-        title={editDraft ? `编辑需求草稿 #${editDraft.no}` : ''}
+        title={editDraft ? `结构化开发需求规格 #${editDraft.no}` : ''}
         visible={!!editDraft}
         onCancel={() => setEditDraft(null)}
         onOk={async () => {
           if (!editDraft || !chat) return;
           await v1Api.updateDraft(chat.id, editDraft.no, editDraft);
-          Toast.success('草稿已保存');
+          Toast.success('需求规格已保存');
           setEditDraft(null);
           loadDetail(chat.id);
         }}
-        width={600}
+        okText="保存规格"
+        width={760}
+        bodyStyle={{ maxHeight: '72vh', overflowY: 'auto' }}
       >
         {editDraft && (
           <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
             <div style={{ width: '100%' }}>
-              <div>标题</div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>需求标题</div>
               <Input value={editDraft.title} onChange={(v) => setEditDraft({ ...editDraft, title: v })} />
             </div>
-            <Space>
+            <Space wrap>
               <div>
-                <div>目标项目</div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>目标项目</div>
                 <Select
                   style={{ width: 200 }}
                   value={editDraft.project_id || undefined}
@@ -961,29 +1033,67 @@ export const SmartChatPage: React.FC = () => {
                 />
               </div>
               <div>
-                <div>计费点数</div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>需求类型</div>
+                <Select
+                  style={{ width: 130 }}
+                  value={editDraft.category || 1}
+                  onChange={(v) => setEditDraft({ ...editDraft, category: Number(v) })}
+                  optionList={[
+                    { value: 1, label: '功能开发' },
+                    { value: 2, label: 'Bug修复' },
+                    { value: 4, label: '自动化测试' },
+                  ]}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>计费点数</div>
                 <InputNumber value={editDraft.billing_points} onChange={(v) => setEditDraft({ ...editDraft, billing_points: Number(v) })} />
               </div>
               <div>
-                <div>预计天数</div>
+                <div style={{ fontSize: 12, marginBottom: 4 }}>预计天数</div>
                 <InputNumber value={editDraft.estimated_days} onChange={(v) => setEditDraft({ ...editDraft, estimated_days: Number(v) })} />
               </div>
             </Space>
             <div style={{ width: '100%' }}>
-              <div>需求正文 (Markdown)</div>
-              <TextArea rows={8} value={editDraft.body_md} onChange={(v) => setEditDraft({ ...editDraft, body_md: v })} />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>标准开发需求规格 (PRD / 验收标准)</span>
+                <Button size="small" theme={editDraftPreview ? 'light' : 'solid'} onClick={() => setEditDraftPreview(!editDraftPreview)}>
+                  {editDraftPreview ? '编辑 Markdown 源码' : '查看渲染预览'}
+                </Button>
+              </div>
+              {editDraftPreview ? (
+                <div
+                  style={{
+                    padding: '14px 18px',
+                    borderRadius: 10,
+                    background: 'var(--app-surface-bg)',
+                    border: '1px solid var(--app-border)',
+                    maxHeight: 360,
+                    overflowY: 'auto',
+                  }}
+                >
+                  <MarkdownView content={editDraft.body_md} compact emptyText="（暂无规格正文）" />
+                </div>
+              ) : (
+                <TextArea
+                  rows={14}
+                  value={editDraft.body_md}
+                  onChange={(v) => setEditDraft({ ...editDraft, body_md: v })}
+                  style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}
+                />
+              )}
             </div>
           </Space>
         )}
       </Modal>
 
-      {/* Visual AI Auto-Match & Rewrite Panorama PRD SideSheet */}
+      {/* Visual AI Full-Conversation Auto-Match & Rewrite Panorama PRD SideSheet */}
       <SideSheet
         title={
           <Space spacing={10}>
-            <span>沉淀到项目全景 PRD</span>
+            <span>整场会话全量沉淀到全景 PRD</span>
             <Tag size="small" color="indigo" type="light">
-              AI 自动匹配已有章节 · 优化改写
+              全量总结 · 规范 PRD 格式 · 自动匹配已有章节
             </Tag>
           </Space>
         }
@@ -1013,13 +1123,13 @@ export const SmartChatPage: React.FC = () => {
                   />
                 </Space>
                 <Typography.Text type="tertiary" size="small">
-                  仅基于项目已有章节智能融合与改写，不会在会话中新建章节
+                  仅基于项目已有章节自动融合改写，不会在会话中新建章节
                 </Typography.Text>
               </div>
 
               <div>
                 <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginBottom: 6 }}>
-                  当前项目已有全景 PRD 章节（{saveDocList.length} 章，将由 AI 自动识别归属与优化）：
+                  当前项目已有全景 PRD 章节（{saveDocList.length} 章，将由 AI 自动识别归属并按正式 PRD 格式改写）：
                 </div>
                 {saveDocLoadingList ? (
                   <Spin size="small" />
@@ -1051,84 +1161,93 @@ export const SmartChatPage: React.FC = () => {
             </div>
           </Card>
 
-          {/* Stage 1: Visual Preview of Distilled Conversation Content */}
-          {!mergeProposal && (
-            <Card
-              title="待沉淀的会话内容预览"
-              headerExtraContent={
-                <Space spacing={6}>
-                  <Button
-                    size="small"
-                    theme={saveDocEditRaw ? 'solid' : 'light'}
-                    onClick={() => setSaveDocEditRaw(!saveDocEditRaw)}
-                    disabled={mergingPRD}
-                  >
-                    {saveDocEditRaw ? '完成微调 · 返回可视化预览' : '微调原文'}
-                  </Button>
-                </Space>
-              }
-              bodyStyle={{ padding: 14 }}
-            >
-              {saveDocEditRaw ? (
-                <TextArea
-                  rows={14}
-                  value={saveDocContent}
-                  onChange={setSaveDocContent}
-                  style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}
+          {/* Stage 1: Whole-Conversation Scope Summary */}
+          {!mergeProposal && (() => {
+            const validMsgs = messages.filter((m) => (m.role === 1 || m.role === 2) && m.content_md?.trim());
+            const userTurns = validMsgs.filter((m) => m.role === 1).length;
+            return (
+              <Card
+                title={`本场完整会话全量沉淀范围（共 ${userTurns} 轮对话 · ${validMsgs.length} 条消息）`}
+                bodyStyle={{ padding: 14 }}
+              >
+                <Banner
+                  type="info"
+                  fullMode={false}
+                  style={{ marginBottom: 12 }}
+                  description="AI 将通读本场会话的全部多轮对话与已提炼需求，剔除中间寒暄与废弃方案，以最终达成一致的产品结论按标准 PRD 规范自动匹配、优化并融合改写到上方已有章节中。"
                 />
-              ) : (
                 <div
                   style={{
-                    padding: '16px 20px',
+                    maxHeight: 340,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    padding: 10,
                     borderRadius: 10,
                     background: 'var(--app-surface-bg)',
                     border: '1px solid var(--app-border)',
-                    maxHeight: 420,
-                    overflowY: 'auto',
                   }}
                 >
-                  <MarkdownView content={saveDocContent} />
+                  {validMsgs.map((m, idx) => (
+                    <div
+                      key={m.id || idx}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: m.role === 1 ? 'var(--semi-color-primary-light-default)' : 'var(--semi-color-fill-0)',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, fontSize: 11.5, marginBottom: 3, color: m.role === 1 ? 'var(--semi-color-primary)' : 'var(--semi-color-text-2)' }}>
+                        {m.role === 1 ? `用户提问` : `AI 探讨回答`}
+                      </div>
+                      <div style={{ maxHeight: 90, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <MarkdownView content={m.content_md.slice(0, 320) + (m.content_md.length > 320 ? '...' : '')} compact />
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              )}
 
-              {mergingPRD && (
-                <div
-                  style={{
-                    marginTop: 14,
-                    padding: '12px 16px',
-                    borderRadius: 10,
-                    background: 'var(--semi-color-primary-light-default)',
-                    border: '1px solid var(--semi-color-primary-light-active)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                  }}
-                >
-                  <Spin size="small" />
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>AI 正在分析项目已有章节并生成融合改写方案...</div>
-                    <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
-                      {mergeProgressMsg}
+                {mergingPRD && (
+                  <div
+                    style={{
+                      marginTop: 14,
+                      padding: '12px 16px',
+                      borderRadius: 10,
+                      background: 'var(--semi-color-primary-light-default)',
+                      border: '1px solid var(--semi-color-primary-light-active)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                    }}
+                  >
+                    <Spin size="small" />
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>AI 正在全量总结整场对话并生成标准 PRD 融合改写方案...</div>
+                      <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
+                        {mergeProgressMsg}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <Button onClick={() => setSaveDocOpen(false)}>取消</Button>
-                <Button
-                  theme="solid"
-                  type="primary"
-                  icon={<IconBolt />}
-                  loading={mergingPRD}
-                  disabled={!saveDocProjId || saveDocList.length === 0 || !saveDocContent.trim()}
-                  onClick={handleStartSmartMerge}
-                >
-                  AI 自动匹配章节并优化改写
-                </Button>
-              </div>
-            </Card>
-          )}
+                <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                  <Button onClick={() => setSaveDocOpen(false)}>取消</Button>
+                  <Button
+                    theme="solid"
+                    type="primary"
+                    icon={<IconBolt />}
+                    loading={mergingPRD}
+                    disabled={!saveDocProjId || saveDocList.length === 0 || validMsgs.length === 0}
+                    onClick={handleStartSmartMerge}
+                  >
+                    AI 全量总结并匹配优化全景 PRD
+                  </Button>
+                </div>
+              </Card>
+            );
+          })()}
 
           {/* Stage 2: Visual Review of AI-Matched & Rewritten Chapters */}
           {mergeProposal && (
@@ -1290,7 +1409,7 @@ export const SmartChatPage: React.FC = () => {
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                 <Button onClick={() => setMergeProposal(null)} disabled={applyingMerge}>
-                  返回修改沉淀原文
+                  返回查看全量对话范围
                 </Button>
                 <Space>
                   <Button onClick={() => setSaveDocOpen(false)} disabled={applyingMerge}>

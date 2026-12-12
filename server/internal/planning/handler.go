@@ -630,11 +630,12 @@ func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	var body struct {
+		ChatID    uint64 `json:"chat_id"`
 		ContentMD string `json:"content_md"`
 		ChatTitle string `json:"chat_title"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.ContentMD) == "" {
-		httpx.BadRequest(c, "待沉淀内容不能为空")
+	if err := c.ShouldBindJSON(&body); err != nil || (body.ChatID == 0 && strings.TrimSpace(body.ContentMD) == "") {
+		httpx.BadRequest(c, "请提供会话 ID 或待沉淀内容")
 		return
 	}
 	// Fast pre-check so we immediately tell the user if the project has no PRD chapters yet
@@ -646,8 +647,19 @@ func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
 		httpx.BadRequest(c, "该项目尚未创建全景 PRD 章节，请先在项目全景文档中创建章节后再进行沉淀")
 		return
 	}
+	if body.ChatID > 0 {
+		if _, resolvedTitle, msgCnt, err := h.svc.BuildFullChatTranscript(p.User.TenantID, body.ChatID); err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		} else {
+			if strings.TrimSpace(body.ChatTitle) == "" {
+				body.ChatTitle = resolvedTitle
+			}
+			_ = msgCnt
+		}
+	}
 	if h.jobs == nil {
-		res, err := h.svc.PlanSmartMergeFromChat(p.User.TenantID, p.User.ID, pid, body.ContentMD, body.ChatTitle)
+		res, err := h.svc.PlanSmartMergeFromChat(p.User.TenantID, p.User.ID, pid, body.ChatID, body.ContentMD, body.ChatTitle)
 		if err != nil {
 			httpx.BadRequest(c, err.Error())
 			return
@@ -656,19 +668,23 @@ func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
 		return
 	}
 	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
-	contentMD, chatTitle := body.ContentMD, body.ChatTitle
+	chatID, contentMD, chatTitle := body.ChatID, body.ContentMD, body.ChatTitle
+	title := fmt.Sprintf("AI 全量总结融合全景 PRD（项目 #%d）", pid)
+	if strings.TrimSpace(chatTitle) != "" {
+		title = fmt.Sprintf("全量沉淀「%s」至全景 PRD", chatTitle)
+	}
 	job, err := h.jobs.Start(asyncjob.StartSpec{
 		TenantID:      tenantID,
 		ProjectID:     pid,
 		Kind:          asyncjob.KindPRDSmartMerge,
-		Title:         fmt.Sprintf("AI 智能匹配融合全景 PRD（项目 #%d）", pid),
-		InitialMsg:    fmt.Sprintf("正在读取项目现有 %d 个全景 PRD 章节并由 AI 自动匹配归属与优化改写...", docCount),
+		Title:         title,
+		InitialMsg:    fmt.Sprintf("正在全量读取本场会话完整记录，并比对项目现有 %d 个全景 PRD 章节...", docCount),
 		TargetPath:    "/smart-chat",
 		CreatedBy:     userID,
 		CreatedByName: userName,
 	}, func(report func(string)) (any, error) {
-		report(fmt.Sprintf("大模型正在比对项目现有的 %d 个全景 PRD 章节，生成精准改写与变更要点（通常需 20～60 秒）...", docCount))
-		return h.svc.PlanSmartMergeFromChat(tenantID, userID, pid, contentMD, chatTitle)
+		report(fmt.Sprintf("大模型正在对整场对话做全量提炼与去对话化改写，自动匹配项目现有的 %d 个 PRD 章节（通常需 20～60 秒）...", docCount))
+		return h.svc.PlanSmartMergeFromChat(tenantID, userID, pid, chatID, contentMD, chatTitle)
 	})
 	if err != nil {
 		httpx.InternalError(c, "创建智能融合后台任务失败")

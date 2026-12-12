@@ -51,6 +51,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 
 	// Drafts
 	rg.POST("/smart-chats/:id/drafts", h.CreateManualDraft)
+	rg.POST("/smart-chats/:id/extract-drafts", h.ExtractDrafts)
 	rg.PUT("/smart-chats/:id/drafts/:no", h.UpdateDraft)
 	rg.POST("/smart-chats/:id/drafts/:no/abandon", h.AbandonDraft)
 	rg.POST("/smart-chats/:id/drafts/:no/restore", h.RestoreDraft)
@@ -620,6 +621,24 @@ func (h *Handler) CreateManualDraft(c *gin.Context) {
 	}
 	d := h.svc.upsertDraft(chat, req.ProjectID, strings.TrimSpace(req.Title), req.Category, req.ExecMode, req.BodyMD, req.BillingPoints, req.EstimatedDays)
 	httpx.OK(c, d)
+}
+
+func (h *Handler) ExtractDrafts(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	chat, ok := h.mustLoadChat(c, p)
+	if !ok {
+		return
+	}
+	var projLink model.SmartChatProject
+	var pid uint64
+	if h.db.Where("chat_id = ?", chat.ID).First(&projLink).Error == nil {
+		pid = projLink.ProjectID
+	}
+	// Run asynchronously so HTTP returns instantly and right-hand panel updates live via SSE
+	go func(cid, uid, projID uint64) {
+		_, _ = h.svc.SyncStructuredDrafts(cid, uid, projID)
+	}(chat.ID, p.User.ID, pid)
+	httpx.OK(c, gin.H{"triggered": true})
 }
 
 func (h *Handler) UpdateDraft(c *gin.Context) {

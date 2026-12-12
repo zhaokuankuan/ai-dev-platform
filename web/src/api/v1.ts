@@ -461,6 +461,7 @@ export const v1Api = {
   copySmartChat: (id: number) => http.post<never, SmartChatItem>(`/smart-chats/${id}/copy`),
   endSmartChatToolMode: (id: number) => http.post(`/smart-chats/${id}/tool-mode/end`),
   createDraft: (chatId: number, data: Partial<SmartChatDraft>) => http.post<never, SmartChatDraft>(`/smart-chats/${chatId}/drafts`, data),
+  extractDrafts: (chatId: number) => http.post<never, { triggered: boolean }>(`/smart-chats/${chatId}/extract-drafts`),
   updateDraft: (chatId: number, no: number, data: Partial<SmartChatDraft>) =>
     http.put<never, SmartChatDraft>(`/smart-chats/${chatId}/drafts/${no}`, data),
   abandonDraft: (chatId: number, no: number) => http.post(`/smart-chats/${chatId}/drafts/${no}/abandon`),
