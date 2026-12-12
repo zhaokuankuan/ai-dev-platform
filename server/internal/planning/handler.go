@@ -48,6 +48,8 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/docs/:docId/revisions/:revId/restore", h.requireProjPerm(auth.PermPlanningManage), h.restoreRevision)
 	api.POST("/projects/:id/docs/init-template", h.requireProjPerm(auth.PermPlanningManage), h.initTemplate)
 	api.POST("/projects/:id/docs/ai-bootstrap", h.requireProjPerm(auth.PermPlanningManage), h.aiBootstrapPRD)
+	api.POST("/projects/:id/docs/smart-merge", h.requireProjPerm(auth.PermPlanningManage), h.smartMergeChatToPRD)
+	api.POST("/projects/:id/docs/apply-smart-merge", h.requireProjPerm(auth.PermPlanningManage), h.applySmartMergePRD)
 	api.POST("/projects/:id/docs/:docId/sync-from-req", h.requireProjPerm(auth.PermPlanningManage), h.syncFromReq)
 
 	// Project Epics / Milestones & AI Decompose
@@ -622,4 +624,79 @@ func (h *Handler) publishEpicRelease(c *gin.Context) {
 	}
 	h.audit.Record(c, "全景规划", "史诗版本发布", fmt.Sprintf("项目 #%d 史诗 #%d 发布版本 %s（环境 #%d）", pid, epicID, body.VersionTag, body.EnvID), "")
 	httpx.OK(c, res)
+}
+
+func (h *Handler) smartMergeChatToPRD(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var body struct {
+		ContentMD string `json:"content_md"`
+		ChatTitle string `json:"chat_title"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.ContentMD) == "" {
+		httpx.BadRequest(c, "待沉淀内容不能为空")
+		return
+	}
+	// Fast pre-check so we immediately tell the user if the project has no PRD chapters yet
+	var docCount int64
+	h.db.Model(&model.ProjectDoc{}).
+		Where("tenant_id = ? AND project_id = ? AND doc_type != ?", p.User.TenantID, pid, "release_note").
+		Count(&docCount)
+	if docCount == 0 {
+		httpx.BadRequest(c, "该项目尚未创建全景 PRD 章节，请先在项目全景文档中创建章节后再进行沉淀")
+		return
+	}
+	if h.jobs == nil {
+		res, err := h.svc.PlanSmartMergeFromChat(p.User.TenantID, p.User.ID, pid, body.ContentMD, body.ChatTitle)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		httpx.OK(c, res)
+		return
+	}
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	contentMD, chatTitle := body.ContentMD, body.ChatTitle
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindPRDSmartMerge,
+		Title:         fmt.Sprintf("AI 智能匹配融合全景 PRD（项目 #%d）", pid),
+		InitialMsg:    fmt.Sprintf("正在读取项目现有 %d 个全景 PRD 章节并由 AI 自动匹配归属与优化改写...", docCount),
+		TargetPath:    "/smart-chat",
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		report(fmt.Sprintf("大模型正在比对项目现有的 %d 个全景 PRD 章节，生成精准改写与变更要点（通常需 20～60 秒）...", docCount))
+		return h.svc.PlanSmartMergeFromChat(tenantID, userID, pid, contentMD, chatTitle)
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建智能融合后台任务失败")
+		return
+	}
+	httpx.OK(c, gin.H{"job": job, "async": true})
+}
+
+func (h *Handler) applySmartMergePRD(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var body struct {
+		ChatTitle string                `json:"chat_title"`
+		Items     []ApplySmartMergeItem `json:"items"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || len(body.Items) == 0 {
+		httpx.BadRequest(c, "请至少选择一个要写入的章节")
+		return
+	}
+	updated, err := h.svc.ApplySmartMergeUpdates(p.User.TenantID, p.User.Nickname, pid, body.ChatTitle, body.Items)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	titles := make([]string, 0, len(updated))
+	for _, d := range updated {
+		titles = append(titles, fmt.Sprintf("%s(v%d)", d.Title, d.Version))
+	}
+	h.audit.Record(c, "全景规划", "智能会话融合更新PRD", fmt.Sprintf("项目 #%d 自动融合更新 %d 个章节：%s", pid, len(updated), strings.Join(titles, "、")), "")
+	httpx.OK(c, gin.H{"updated_count": len(updated), "docs": updated})
 }

@@ -607,6 +607,24 @@ export interface DecomposeResult {
   requirements: DecomposedReqItem[];
 }
 
+export interface SmartMergeChapterUpdate {
+  doc_id: number;
+  title: string;
+  doc_type: string;
+  current_version: number;
+  reason: string;
+  changes: string[];
+  original_content_md: string;
+  updated_content_md: string;
+}
+
+export interface SmartMergeProposal {
+  project_id: number;
+  overall_summary: string;
+  updates: SmartMergeChapterUpdate[];
+  skipped_docs: { doc_id: number; title: string; doc_type: string }[];
+}
+
 export interface AsyncJob<T = any> {
   id: number;
   tenant_id: number;
@@ -856,6 +874,13 @@ export const api = {
     http.post<never, { docs: ProjectDoc[]; epics: ProjectEpic[] }>(`/projects/${pid}/docs/init-template`),
   planAIBootstrapPRD: (pid: number) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/docs/ai-bootstrap`),
+  planSmartMergeFromChat: (pid: number, data: { content_md: string; chat_title?: string }) =>
+    http.post<never, AsyncJobAck>(`/projects/${pid}/docs/smart-merge`, data),
+  planApplySmartMerge: (
+    pid: number,
+    data: { chat_title?: string; items: { doc_id: number; updated_content_md: string; change_note?: string }[] }
+  ) =>
+    http.post<never, { updated_count: number; docs: ProjectDoc[] }>(`/projects/${pid}/docs/apply-smart-merge`, data),
   planSyncFromReq: (pid: number, docId: number, requirement_id: number) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/docs/${docId}/sync-from-req`, { requirement_id }),
 

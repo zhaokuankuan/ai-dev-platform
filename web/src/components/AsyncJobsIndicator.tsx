@@ -13,6 +13,7 @@ const KIND_LABELS: Record<string, string> = {
   qa_run: '自动化测试',
   qa_calibrate: 'AI 校准用例',
   release_note_polish: 'AI 润色发版说明',
+  prd_smart_merge: 'AI 融合全景 PRD',
 };
 
 export const AsyncJobsIndicator: React.FC = () => {

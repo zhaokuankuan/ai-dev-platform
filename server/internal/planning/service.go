@@ -1068,6 +1068,226 @@ func (s *Service) PublishEpicRelease(tenantID, userID uint64, userName string, p
 	}, nil
 }
 
+// ==================== SmartChat Auto-Match & Rewrite Existing PRD Chapters ====================
+
+type SmartMergeChapterUpdate struct {
+	DocID             uint64   `json:"doc_id"`
+	Title             string   `json:"title"`
+	DocType           string   `json:"doc_type"`
+	CurrentVersion    int      `json:"current_version"`
+	Reason            string   `json:"reason"`
+	Changes           []string `json:"changes"`
+	OriginalContentMD string   `json:"original_content_md"`
+	UpdatedContentMD  string   `json:"updated_content_md"`
+}
+
+type SmartMergeSkippedDoc struct {
+	DocID   uint64 `json:"doc_id"`
+	Title   string `json:"title"`
+	DocType string `json:"doc_type"`
+}
+
+type SmartMergeProposal struct {
+	ProjectID      uint64                    `json:"project_id"`
+	OverallSummary string                    `json:"overall_summary"`
+	Updates        []SmartMergeChapterUpdate `json:"updates"`
+	SkippedDocs    []SmartMergeSkippedDoc    `json:"skipped_docs"`
+}
+
+func (s *Service) PlanSmartMergeFromChat(tenantID, userID, projectID uint64, contentMD, chatTitle string) (*SmartMergeProposal, error) {
+	if s.llmSvc == nil {
+		return nil, errors.New("LLM 服务未初始化")
+	}
+	contentMD = strings.TrimSpace(contentMD)
+	if contentMD == "" {
+		return nil, errors.New("沉淀内容不能为空")
+	}
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, errors.New("项目不存在")
+	}
+	var docs []model.ProjectDoc
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND doc_type != ?", tenantID, projectID, "release_note").
+		Order("sort ASC, id ASC").Find(&docs).Error
+	if len(docs) == 0 {
+		return nil, errors.New("该项目尚未创建全景 PRD 章节，请先在项目全景文档中初始化或创建章节后再进行沉淀")
+	}
+
+	ch, err := s.llmSvc.ResolveChannel(tenantID, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	docByID := map[uint64]model.ProjectDoc{}
+	var chaptersSb strings.Builder
+	for _, d := range docs {
+		docByID[d.ID] = d
+		chaptersSb.WriteString(fmt.Sprintf("【章节 doc_id=%d | 类型=%s | 标题=%s | 当前版本=v%d】\n%s\n\n---\n\n",
+			d.ID, d.DocType, d.Title, d.Version, truncateRunes(d.ContentMD, 3000)))
+	}
+
+	prompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，负责维护项目全景 PRD 活文档。
+下面提供了该项目**已有的全部全景 PRD 章节**，以及一段来自「智能会话（%s）」的新讨论沉淀内容。
+
+请你自动判断这段讨论内容应该归属、优化并融合改写到哪一个或哪几个**已有章节**中：
+
+【严格规则】
+1. 只能从下面给定的已有章节 doc_id 中选择匹配章节，严禁臆造、新增任何不存在的 doc_id 或新章节！
+2. 仅输出真正受本次讨论影响需要更新的章节；与本次讨论无关的章节不要放进 updates 数组。
+3. 对每个命中章节，不要把对话原文生硬粘贴在文末，而是将其**深度融合、优化改写**进原有章节的合理小节中：保留原有仍有效的核心内容，修正冲突点，补充新达成的业务规则/模块设计/接口约束，使整篇文档结构严谨、条理清晰、Markdown 排版美观（善用标题层级、加粗、表格与清单）。
+4. 为每个命中章节提炼 2~5 条简洁具体的 changes（本次变更要点），方便用户一眼审阅改动。
+5. 严格只输出如下合法 JSON 对象（不要任何多余说明）：
+{
+  "overall_summary": "一句话总结本次讨论共优化了哪几个章节及核心增益",
+  "updates": [
+    {
+      "doc_id": 12,
+      "reason": "为何匹配到该章节（简短一句话）",
+      "changes": ["新增/优化要点1", "新增/优化要点2"],
+      "updated_content_md": "优化改写后的该章节完整 Markdown 正文"
+    }
+  ]
+}
+
+【项目现有全景 PRD 章节清单】
+%s
+
+【待沉淀的智能会话讨论内容】
+%s`, proj.Name, fallback(chatTitle, "方案讨论"), chaptersSb.String(), truncateRunes(contentMD, 6000))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	res, err := s.llmSvc.StreamChat(ctx, ch, "", []llm.ChatMessage{
+		{Role: "system", Content: "你是资深产品架构师与技术文档专家，擅长将讨论结论自动匹配并无缝融合改写进既有 PRD 章节。严格只输出合法 JSON 对象。"},
+		{Role: "user", Content: prompt},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.llmSvc.RecordUsage(ctx, tenantID, projectID, 0, userID, "prd_smart_merge", res.ModelName, res.Usage)
+
+	rawObj := extractJSONBlock(res.Content, '{', '}')
+	var parsed struct {
+		OverallSummary string `json:"overall_summary"`
+		Updates        []struct {
+			DocID            uint64   `json:"doc_id"`
+			Reason           string   `json:"reason"`
+			Changes          []string `json:"changes"`
+			UpdatedContentMD string   `json:"updated_content_md"`
+		} `json:"updates"`
+	}
+	if err := json.Unmarshal([]byte(rawObj), &parsed); err != nil {
+		return nil, fmt.Errorf("AI 自动匹配结果解析失败，请重试（片段：%s）", truncateRunes(res.Content, 180))
+	}
+
+	matchedSet := map[uint64]bool{}
+	updates := make([]SmartMergeChapterUpdate, 0, len(parsed.Updates))
+	for _, u := range parsed.Updates {
+		orig, ok := docByID[u.DocID]
+		if !ok || matchedSet[u.DocID] {
+			continue
+		}
+		updatedMD := strings.TrimSpace(u.UpdatedContentMD)
+		if updatedMD == "" {
+			continue
+		}
+		matchedSet[u.DocID] = true
+		changes := u.Changes
+		if changes == nil {
+			changes = []string{}
+		}
+		updates = append(updates, SmartMergeChapterUpdate{
+			DocID:             orig.ID,
+			Title:             orig.Title,
+			DocType:           orig.DocType,
+			CurrentVersion:    orig.Version,
+			Reason:            strings.TrimSpace(u.Reason),
+			Changes:           changes,
+			OriginalContentMD: orig.ContentMD,
+			UpdatedContentMD:  updatedMD,
+		})
+	}
+	if len(updates) == 0 {
+		return nil, errors.New("AI 未匹配到需要改写的已有章节，请检查讨论内容或项目已有章节后再试")
+	}
+
+	skipped := make([]SmartMergeSkippedDoc, 0)
+	for _, d := range docs {
+		if !matchedSet[d.ID] {
+			skipped = append(skipped, SmartMergeSkippedDoc{DocID: d.ID, Title: d.Title, DocType: d.DocType})
+		}
+	}
+	summary := strings.TrimSpace(parsed.OverallSummary)
+	if summary == "" {
+		summary = fmt.Sprintf("已自动匹配并优化改写 %d 个已有全景 PRD 章节（其余 %d 章无需改动）", len(updates), len(skipped))
+	}
+
+	return &SmartMergeProposal{
+		ProjectID:      projectID,
+		OverallSummary: summary,
+		Updates:        updates,
+		SkippedDocs:    skipped,
+	}, nil
+}
+
+type ApplySmartMergeItem struct {
+	DocID            uint64 `json:"doc_id"`
+	UpdatedContentMD string `json:"updated_content_md"`
+	ChangeNote       string `json:"change_note"`
+}
+
+func (s *Service) ApplySmartMergeUpdates(tenantID uint64, userName string, projectID uint64, chatTitle string, items []ApplySmartMergeItem) ([]model.ProjectDoc, error) {
+	if len(items) == 0 {
+		return nil, errors.New("请至少勾选一个要更新的章节")
+	}
+	updatedDocs := make([]model.ProjectDoc, 0, len(items))
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		for _, it := range items {
+			if it.DocID == 0 || strings.TrimSpace(it.UpdatedContentMD) == "" {
+				continue
+			}
+			var doc model.ProjectDoc
+			if err := tx.Where("tenant_id = ? AND project_id = ? AND id = ?", tenantID, projectID, it.DocID).First(&doc).Error; err != nil {
+				return fmt.Errorf("章节 #%d 不存在或不属于当前项目（智能会话不允许新建章节）", it.DocID)
+			}
+			doc.ContentMD = strings.TrimSpace(it.UpdatedContentMD)
+			doc.Version++
+			doc.UpdatedByName = userName
+			if err := tx.Save(&doc).Error; err != nil {
+				return err
+			}
+			note := strings.TrimSpace(it.ChangeNote)
+			if note == "" {
+				if strings.TrimSpace(chatTitle) != "" {
+					note = fmt.Sprintf("从智能会话「%s」AI 智能匹配融合改写", strings.TrimSpace(chatTitle))
+				} else {
+					note = "从智能会话 AI 智能匹配融合改写"
+				}
+			}
+			if err := tx.Create(&model.ProjectDocRevision{
+				TenantID:      tenantID,
+				DocID:         doc.ID,
+				Version:       doc.Version,
+				Title:         doc.Title,
+				ContentMD:     doc.ContentMD,
+				ChangeNote:    note,
+				ChangedByName: userName,
+			}).Error; err != nil {
+				return err
+			}
+			updatedDocs = append(updatedDocs, doc)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(updatedDocs) == 0 {
+		return nil, errors.New("未更新任何有效章节")
+	}
+	return updatedDocs, nil
+}
+
 func extractJSONBlock(s string, openCh, closeCh byte) string {
 	s = strings.TrimSpace(s)
 	start := strings.IndexByte(s, openCh)

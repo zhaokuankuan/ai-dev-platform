@@ -23,6 +23,7 @@ const (
 	KindQARun             = "qa_run"
 	KindQACalibrate       = "qa_calibrate"
 	KindReleaseNotePolish = "release_note_polish"
+	KindPRDSmartMerge     = "prd_smart_merge"
 )
 
 type StartSpec struct {

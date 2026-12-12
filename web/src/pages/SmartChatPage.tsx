@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Banner,
   Button,
   Card,
+  Checkbox,
   Collapsible,
   Empty,
   Input,
@@ -12,7 +12,9 @@ import {
   Popconfirm,
   Progress,
   Select,
+  SideSheet,
   Space,
+  Spin,
   TabPane,
   Tabs,
   Tag,
@@ -21,10 +23,10 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import {
+  IconBolt,
   IconCopy,
   IconDelete,
   IconFile,
-  IconFlag,
   IconLink,
   IconPlus,
   IconRefresh,
@@ -32,7 +34,14 @@ import {
   IconStop,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
-import { api, getStoredToken, ProjectDoc, ProjectItem } from '../api/client';
+import {
+  api,
+  getStoredToken,
+  notifyJobStarted,
+  ProjectDoc,
+  ProjectItem,
+  SmartMergeProposal,
+} from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
 import { copyToClipboard } from '../utils/clipboard';
 import {
@@ -48,7 +57,6 @@ import {
 } from '../api/v1';
 
 export const SmartChatPage: React.FC = () => {
-  const navigate = useNavigate();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [channels, setChannels] = useState<ModelChannel[]>([]);
   const [agents, setAgents] = useState<AgentNode[]>([]);
@@ -85,22 +93,20 @@ export const SmartChatPage: React.FC = () => {
   const [editDraft, setEditDraft] = useState<SmartChatDraft | null>(null);
   const [dupResult, setDupResult] = useState<{ no: number; list: { id: number; title: string; similarity: number }[] } | null>(null);
 
-  // Save AI reply to Panorama PRD / Epic modals
+  // Smart-merge AI reply into existing Panorama PRD chapters (visual 2-stage drawer)
   const [saveDocOpen, setSaveDocOpen] = useState(false);
   const [saveDocProjId, setSaveDocProjId] = useState<number | undefined>(undefined);
   const [saveDocList, setSaveDocList] = useState<ProjectDoc[]>([]);
-  const [saveDocTargetId, setSaveDocTargetId] = useState<number>(0); // 0 = create new chapter
-  const [saveDocTitle, setSaveDocTitle] = useState('');
-  const [saveDocType, setSaveDocType] = useState('prd');
+  const [saveDocLoadingList, setSaveDocLoadingList] = useState(false);
   const [saveDocContent, setSaveDocContent] = useState('');
-  const [savingDoc, setSavingDoc] = useState(false);
-
-  const [saveEpicOpen, setSaveEpicOpen] = useState(false);
-  const [saveEpicProjId, setSaveEpicProjId] = useState<number | undefined>(undefined);
-  const [saveEpicTitle, setSaveEpicTitle] = useState('');
-  const [saveEpicVersion, setSaveEpicVersion] = useState('');
-  const [saveEpicGoal, setSaveEpicGoal] = useState('');
-  const [savingEpic, setSavingEpic] = useState(false);
+  const [saveDocEditRaw, setSaveDocEditRaw] = useState(false);
+  const [mergingPRD, setMergingPRD] = useState(false);
+  const [mergeProgressMsg, setMergeProgressMsg] = useState('');
+  const [mergeProposal, setMergeProposal] = useState<SmartMergeProposal | null>(null);
+  const [mergeSelectedIds, setMergeSelectedIds] = useState<number[]>([]);
+  const [mergeEditedMap, setMergeEditedMap] = useState<Record<number, string>>({});
+  const [mergeViewModeMap, setMergeViewModeMap] = useState<Record<number, 'preview' | 'compare' | 'edit'>>({});
+  const [applyingMerge, setApplyingMerge] = useState(false);
 
   const msgEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -320,86 +326,119 @@ export const SmartChatPage: React.FC = () => {
     loadDetail(chat.id);
   };
 
+  const loadProjectDocsForMerge = useCallback(async (pid?: number) => {
+    if (!pid) {
+      setSaveDocList([]);
+      return;
+    }
+    setSaveDocLoadingList(true);
+    try {
+      const r = await api.planListDocs(pid);
+      setSaveDocList((r.items || []).filter((d) => d.doc_type !== 'release_note'));
+    } catch {
+      setSaveDocList([]);
+    } finally {
+      setSaveDocLoadingList(false);
+    }
+  }, []);
+
   const openSaveToDoc = async (content: string) => {
     const pid = chatProjIds[0] || projects[0]?.id;
     setSaveDocProjId(pid);
-    setSaveDocTargetId(0);
-    setSaveDocTitle(chat?.title ? `${chat.title} - 方案沉淀` : 'AI 讨论沉淀文档');
-    setSaveDocType('prd');
     setSaveDocContent(content);
+    setSaveDocEditRaw(false);
+    setMergeProposal(null);
+    setMergeSelectedIds([]);
+    setMergeEditedMap({});
+    setMergeViewModeMap({});
+    setMergeProgressMsg('');
     setSaveDocOpen(true);
-    if (pid) {
-      api.planListDocs(pid).then((r) => setSaveDocList(r.items || [])).catch(() => setSaveDocList([]));
-    }
+    loadProjectDocsForMerge(pid);
   };
 
-  const handleSaveToDoc = async () => {
+  const handleStartSmartMerge = async () => {
     if (!saveDocProjId) {
-      Toast.warning('请选择目标项目');
+      Toast.warning('请先选择目标项目');
       return;
     }
     if (!saveDocContent.trim()) {
-      Toast.warning('文档内容不能为空');
+      Toast.warning('沉淀内容不能为空');
       return;
     }
-    setSavingDoc(true);
+    if (saveDocList.length === 0) {
+      Toast.warning('该项目尚未创建全景 PRD 章节，请先在项目全景文档中创建章节');
+      return;
+    }
+    setMergingPRD(true);
+    setMergeProposal(null);
+    setMergeProgressMsg('正在提交 AI 自动匹配章节任务...');
     try {
-      if (saveDocTargetId > 0) {
-        const existing = saveDocList.find((d) => d.id === saveDocTargetId);
-        const merged = existing
-          ? `${existing.content_md.trim()}\n\n---\n\n${saveDocContent.trim()}`
-          : saveDocContent.trim();
-        await api.planUpdateDoc(saveDocProjId, saveDocTargetId, {
-          content_md: merged,
-          change_note: `从智能会话「${chat?.title || ''}」追加沉淀`,
-        });
-        Toast.success('已追加到选定全景 PRD 章节');
-      } else {
-        await api.planCreateDoc(saveDocProjId, {
-          title: saveDocTitle.trim() || '智能会话沉淀文档',
-          doc_type: saveDocType,
-          content_md: saveDocContent.trim(),
-          pinned_to_ai: true,
-        });
-        Toast.success('已沉淀为新的全景 PRD 章节');
+      const ack = await api.planSmartMergeFromChat(saveDocProjId, {
+        content_md: saveDocContent.trim(),
+        chat_title: chat?.title || '',
+      });
+      notifyJobStarted(ack.job);
+      const jobId = ack.job?.id;
+      if (!jobId) {
+        Toast.error('任务创建失败，请重试');
+        return;
       }
+      for (let i = 0; i < 80; i++) {
+        await new Promise((r) => setTimeout(r, 2200));
+        const j = await api.getJob<SmartMergeProposal>(jobId, true);
+        if (j.progress_msg) {
+          setMergeProgressMsg(j.progress_msg);
+        }
+        if (j.status === 'succeeded' && j.result) {
+          const prop = j.result;
+          setMergeProposal(prop);
+          setMergeSelectedIds((prop.updates || []).map((u) => u.doc_id));
+          const editMap: Record<number, string> = {};
+          const viewMap: Record<number, 'preview' | 'compare' | 'edit'> = {};
+          for (const u of prop.updates || []) {
+            editMap[u.doc_id] = u.updated_content_md;
+            viewMap[u.doc_id] = 'preview';
+          }
+          setMergeEditedMap(editMap);
+          setMergeViewModeMap(viewMap);
+          Toast.success(`AI 已自动匹配并优化 ${prop.updates?.length || 0} 个全景 PRD 章节，请审阅后确认写入`);
+          return;
+        }
+        if (j.status === 'failed') {
+          Toast.error('AI 自动匹配融合失败：' + (j.error_msg || '请重试'));
+          return;
+        }
+      }
+      Toast.warning('任务耗时较长，仍在后台运行，可在右上角「后台任务」查看进度');
+    } finally {
+      setMergingPRD(false);
+    }
+  };
+
+  const handleApplySmartMerge = async () => {
+    if (!saveDocProjId || !mergeProposal) return;
+    const chosen = mergeProposal.updates.filter((u) => mergeSelectedIds.includes(u.doc_id));
+    if (chosen.length === 0) {
+      Toast.warning('请至少勾选一个要更新的章节');
+      return;
+    }
+    setApplyingMerge(true);
+    try {
+      const res = await api.planApplySmartMerge(saveDocProjId, {
+        chat_title: chat?.title || '',
+        items: chosen.map((u) => ({
+          doc_id: u.doc_id,
+          updated_content_md: mergeEditedMap[u.doc_id] ?? u.updated_content_md,
+          change_note:
+            u.changes && u.changes.length > 0
+              ? `智能会话「${chat?.title || ''}」自动融合：${u.changes.slice(0, 3).join('；')}`
+              : `智能会话「${chat?.title || ''}」AI 自动融合改写`,
+        })),
+      });
+      Toast.success(`已成功优化写入 ${res.updated_count} 个全景 PRD 章节（历史版本已留存）`);
       setSaveDocOpen(false);
     } finally {
-      setSavingDoc(false);
-    }
-  };
-
-  const openSaveToEpic = (content: string) => {
-    const pid = chatProjIds[0] || projects[0]?.id;
-    setSaveEpicProjId(pid);
-    const firstLine = content.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').slice(0, 40) || '新史诗规划';
-    setSaveEpicTitle(firstLine);
-    setSaveEpicVersion('');
-    setSaveEpicGoal(content);
-    setSaveEpicOpen(true);
-  };
-
-  const handleSaveToEpic = async () => {
-    if (!saveEpicProjId) {
-      Toast.warning('请选择目标项目');
-      return;
-    }
-    if (!saveEpicTitle.trim()) {
-      Toast.warning('请填写史诗名称');
-      return;
-    }
-    setSavingEpic(true);
-    try {
-      await api.planCreateEpic(saveEpicProjId, {
-        title: saveEpicTitle.trim(),
-        version_tag: saveEpicVersion.trim(),
-        goal_md: saveEpicGoal.trim(),
-        status: 'planning',
-      });
-      Toast.success('已转为项目史诗 Epic，可前往「全景需求规划」一键拆解需求');
-      setSaveEpicOpen(false);
-    } finally {
-      setSavingEpic(false);
+      setApplyingMerge(false);
     }
   };
 
@@ -636,14 +675,6 @@ export const SmartChatPage: React.FC = () => {
                         onClick={() => openSaveToDoc(m.content_md)}
                       >
                         沉淀到全景 PRD
-                      </Button>
-                      <Button
-                        size="small"
-                        theme="borderless"
-                        icon={<IconFlag />}
-                        onClick={() => openSaveToEpic(m.content_md)}
-                      >
-                        转为史诗 Epic
                       </Button>
                     </Space>
                   )}
@@ -946,115 +977,341 @@ export const SmartChatPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Save AI Reply to Panorama PRD Modal */}
-      <Modal
-        title="沉淀到项目全景 PRD"
+      {/* Visual AI Auto-Match & Rewrite Panorama PRD SideSheet */}
+      <SideSheet
+        title={
+          <Space spacing={10}>
+            <span>沉淀到项目全景 PRD</span>
+            <Tag size="small" color="indigo" type="light">
+              AI 自动匹配已有章节 · 优化改写
+            </Tag>
+          </Space>
+        }
         visible={saveDocOpen}
         onCancel={() => setSaveDocOpen(false)}
-        onOk={handleSaveToDoc}
-        confirmLoading={savingDoc}
-        width={620}
+        width={880}
+        bodyStyle={{ paddingBottom: 36 }}
       >
-        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>目标项目 *</div>
-              <Select
-                style={{ width: '100%' }}
-                value={saveDocProjId}
-                onChange={(v) => {
-                  const pid = Number(v);
-                  setSaveDocProjId(pid);
-                  setSaveDocTargetId(0);
-                  api.planListDocs(pid).then((r) => setSaveDocList(r.items || [])).catch(() => setSaveDocList([]));
-                }}
-                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>写入方式</div>
-              <Select
-                style={{ width: '100%' }}
-                value={saveDocTargetId}
-                onChange={(v) => setSaveDocTargetId(Number(v) || 0)}
-                optionList={[
-                  { value: 0, label: '新建独立全景 PRD 章节' },
-                  ...saveDocList.map((d) => ({ value: d.id, label: `追加到：${d.title}` })),
-                ]}
-              />
-            </div>
-          </div>
-          {saveDocTargetId === 0 && (
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, width: '100%' }}>
-              <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>新章节标题</div>
-                <Input value={saveDocTitle} onChange={setSaveDocTitle} placeholder="如：订单结算模块设计" />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* Target Project & Existing Chapters Scope */}
+          <Card bodyStyle={{ padding: 14 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <Space spacing={8}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>目标项目：</span>
+                  <Select
+                    style={{ width: 260 }}
+                    value={saveDocProjId}
+                    disabled={mergingPRD || applyingMerge}
+                    onChange={(v) => {
+                      const pid = Number(v);
+                      setSaveDocProjId(pid);
+                      setMergeProposal(null);
+                      loadProjectDocsForMerge(pid);
+                    }}
+                    optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+                  />
+                </Space>
+                <Typography.Text type="tertiary" size="small">
+                  仅基于项目已有章节智能融合与改写，不会在会话中新建章节
+                </Typography.Text>
               </div>
-              <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>章节类型</div>
-                <Select
-                  style={{ width: '100%' }}
-                  value={saveDocType}
-                  onChange={(v) => setSaveDocType(String(v))}
-                  optionList={[
-                    { value: 'overview', label: '产品愿景与角色' },
-                    { value: 'business_flow', label: '核心业务流程' },
-                    { value: 'modules', label: '功能模块蓝图' },
-                    { value: 'architecture', label: '数据与接口约定' },
-                    { value: 'roadmap', label: '路线图与非功能' },
-                    { value: 'prd', label: '自定义 PRD' },
-                  ]}
-                />
-              </div>
-            </div>
-          )}
-          <div style={{ width: '100%' }}>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>沉淀内容 (Markdown)</div>
-            <TextArea rows={10} value={saveDocContent} onChange={setSaveDocContent} />
-          </div>
-          {saveDocProjId && (
-            <Button size="small" theme="borderless" onClick={() => navigate(`/planning?project_id=${saveDocProjId}`)}>
-              打开该项目「全景需求规划」页面 →
-            </Button>
-          )}
-        </Space>
-      </Modal>
 
-      {/* Create Epic from AI Reply Modal */}
-      <Modal
-        title="将方案转为史诗 / 里程碑 (Epic)"
-        visible={saveEpicOpen}
-        onCancel={() => setSaveEpicOpen(false)}
-        onOk={handleSaveToEpic}
-        confirmLoading={savingEpic}
-        width={600}
-      >
-        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>目标项目 *</div>
-              <Select
-                style={{ width: '100%' }}
-                value={saveEpicProjId}
-                onChange={(v) => setSaveEpicProjId(Number(v))}
-                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              <div>
+                <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginBottom: 6 }}>
+                  当前项目已有全景 PRD 章节（{saveDocList.length} 章，将由 AI 自动识别归属与优化）：
+                </div>
+                {saveDocLoadingList ? (
+                  <Spin size="small" />
+                ) : saveDocList.length === 0 ? (
+                  <Banner
+                    type="warning"
+                    fullMode={false}
+                    description="该项目尚未创建全景 PRD 章节，请先在项目下初始化或创建章节后再进行沉淀。"
+                  />
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {saveDocList.map((d) => {
+                      const isMatched = mergeProposal?.updates?.some((u) => u.doc_id === d.id);
+                      return (
+                        <Tag
+                          key={d.id}
+                          size="large"
+                          color={isMatched ? 'green' : 'blue'}
+                          type={isMatched ? 'solid' : 'light'}
+                        >
+                          {d.title} · v{d.version}
+                          {isMatched ? '（已命中优化）' : ''}
+                        </Tag>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {/* Stage 1: Visual Preview of Distilled Conversation Content */}
+          {!mergeProposal && (
+            <Card
+              title="待沉淀的会话内容预览"
+              headerExtraContent={
+                <Space spacing={6}>
+                  <Button
+                    size="small"
+                    theme={saveDocEditRaw ? 'solid' : 'light'}
+                    onClick={() => setSaveDocEditRaw(!saveDocEditRaw)}
+                    disabled={mergingPRD}
+                  >
+                    {saveDocEditRaw ? '完成微调 · 返回可视化预览' : '微调原文'}
+                  </Button>
+                </Space>
+              }
+              bodyStyle={{ padding: 14 }}
+            >
+              {saveDocEditRaw ? (
+                <TextArea
+                  rows={14}
+                  value={saveDocContent}
+                  onChange={setSaveDocContent}
+                  style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}
+                />
+              ) : (
+                <div
+                  style={{
+                    padding: '16px 20px',
+                    borderRadius: 10,
+                    background: 'var(--app-surface-bg)',
+                    border: '1px solid var(--app-border)',
+                    maxHeight: 420,
+                    overflowY: 'auto',
+                  }}
+                >
+                  <MarkdownView content={saveDocContent} />
+                </div>
+              )}
+
+              {mergingPRD && (
+                <div
+                  style={{
+                    marginTop: 14,
+                    padding: '12px 16px',
+                    borderRadius: 10,
+                    background: 'var(--semi-color-primary-light-default)',
+                    border: '1px solid var(--semi-color-primary-light-active)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <Spin size="small" />
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>AI 正在分析项目已有章节并生成融合改写方案...</div>
+                    <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
+                      {mergeProgressMsg}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <Button onClick={() => setSaveDocOpen(false)}>取消</Button>
+                <Button
+                  theme="solid"
+                  type="primary"
+                  icon={<IconBolt />}
+                  loading={mergingPRD}
+                  disabled={!saveDocProjId || saveDocList.length === 0 || !saveDocContent.trim()}
+                  onClick={handleStartSmartMerge}
+                >
+                  AI 自动匹配章节并优化改写
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {/* Stage 2: Visual Review of AI-Matched & Rewritten Chapters */}
+          {mergeProposal && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <Banner
+                type="success"
+                fullMode={false}
+                title={`AI 智能融合方案已生成（命中 ${mergeProposal.updates.length} 章 · 保留原样 ${mergeProposal.skipped_docs.length} 章）`}
+                description={mergeProposal.overall_summary}
               />
+
+              {mergeProposal.updates.map((u) => {
+                const checked = mergeSelectedIds.includes(u.doc_id);
+                const viewMode = mergeViewModeMap[u.doc_id] || 'preview';
+                const currentText = mergeEditedMap[u.doc_id] ?? u.updated_content_md;
+                return (
+                  <Card
+                    key={u.doc_id}
+                    bodyStyle={{ padding: 14 }}
+                    style={{
+                      border: checked ? '1.5px solid var(--semi-color-primary)' : '1px solid var(--semi-color-border)',
+                      opacity: checked ? 1 : 0.65,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <Space spacing={8} wrap>
+                        <Checkbox
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setMergeSelectedIds((prev) => Array.from(new Set([...prev, u.doc_id])));
+                            } else {
+                              setMergeSelectedIds((prev) => prev.filter((id) => id !== u.doc_id));
+                            }
+                          }}
+                        />
+                        <strong style={{ fontSize: 14.5 }}>{u.title}</strong>
+                        <Tag size="small" color="indigo" type="light">
+                          v{u.current_version} → v{u.current_version + 1}
+                        </Tag>
+                      </Space>
+                      <Space spacing={4}>
+                        <Button
+                          size="small"
+                          theme={viewMode === 'preview' ? 'solid' : 'light'}
+                          onClick={() => setMergeViewModeMap((m) => ({ ...m, [u.doc_id]: 'preview' }))}
+                        >
+                          优化后预览
+                        </Button>
+                        <Button
+                          size="small"
+                          theme={viewMode === 'compare' ? 'solid' : 'light'}
+                          onClick={() => setMergeViewModeMap((m) => ({ ...m, [u.doc_id]: 'compare' }))}
+                        >
+                          原版对照
+                        </Button>
+                        <Button
+                          size="small"
+                          theme={viewMode === 'edit' ? 'solid' : 'light'}
+                          onClick={() => setMergeViewModeMap((m) => ({ ...m, [u.doc_id]: 'edit' }))}
+                        >
+                          微调源码
+                        </Button>
+                      </Space>
+                    </div>
+
+                    {u.reason && (
+                      <div style={{ fontSize: 12.5, color: 'var(--semi-color-text-1)', marginBottom: 8 }}>
+                        <b>匹配依据：</b>{u.reason}
+                      </div>
+                    )}
+
+                    {u.changes && u.changes.length > 0 && (
+                      <div
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          background: 'rgba(16, 185, 129, 0.08)',
+                          border: '1px solid rgba(16, 185, 129, 0.25)',
+                          marginBottom: 12,
+                        }}
+                      >
+                        <div style={{ fontSize: 12, fontWeight: 600, color: '#059669', marginBottom: 4 }}>
+                          本次融合变更要点：
+                        </div>
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.65 }}>
+                          {u.changes.map((c, idx) => (
+                            <li key={idx}>{c}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {viewMode === 'preview' && (
+                      <div
+                        style={{
+                          padding: '14px 18px',
+                          borderRadius: 10,
+                          background: 'var(--app-surface-bg)',
+                          border: '1px solid var(--app-border)',
+                          maxHeight: 340,
+                          overflowY: 'auto',
+                        }}
+                      >
+                        <MarkdownView content={currentText} compact />
+                      </div>
+                    )}
+
+                    {viewMode === 'compare' && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>
+                            原章节内容 (v{u.current_version})
+                          </div>
+                          <div
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 8,
+                              background: 'var(--semi-color-fill-0)',
+                              border: '1px solid var(--semi-color-border)',
+                              maxHeight: 320,
+                              overflowY: 'auto',
+                            }}
+                          >
+                            <MarkdownView content={u.original_content_md} compact emptyText="（原章节为空）" />
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4, color: '#059669' }}>
+                            AI 优化改写后 (v{u.current_version + 1})
+                          </div>
+                          <div
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 8,
+                              background: 'var(--app-surface-bg)',
+                              border: '1px solid rgba(16, 185, 129, 0.4)',
+                              maxHeight: 320,
+                              overflowY: 'auto',
+                            }}
+                          >
+                            <MarkdownView content={currentText} compact />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {viewMode === 'edit' && (
+                      <TextArea
+                        rows={12}
+                        value={currentText}
+                        onChange={(v) => setMergeEditedMap((m) => ({ ...m, [u.doc_id]: v }))}
+                        style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.6 }}
+                      />
+                    )}
+                  </Card>
+                );
+              })}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <Button onClick={() => setMergeProposal(null)} disabled={applyingMerge}>
+                  返回修改沉淀原文
+                </Button>
+                <Space>
+                  <Button onClick={() => setSaveDocOpen(false)} disabled={applyingMerge}>
+                    取消
+                  </Button>
+                  <Button
+                    theme="solid"
+                    type="primary"
+                    icon={<IconTickCircle />}
+                    loading={applyingMerge}
+                    disabled={mergeSelectedIds.length === 0}
+                    onClick={handleApplySmartMerge}
+                  >
+                    确认写入选中的 {mergeSelectedIds.length} 个章节
+                  </Button>
+                </Space>
+              </div>
             </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>版本 / 里程碑标签</div>
-              <Input value={saveEpicVersion} onChange={setSaveEpicVersion} placeholder="如：V1.2" />
-            </div>
-          </div>
-          <div style={{ width: '100%' }}>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>史诗标题 *</div>
-            <Input value={saveEpicTitle} onChange={setSaveEpicTitle} placeholder="如：工单流转与 SLA 预警体系" />
-          </div>
-          <div style={{ width: '100%' }}>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>目标说明与范围 (Markdown)</div>
-            <TextArea rows={9} value={saveEpicGoal} onChange={setSaveEpicGoal} />
-          </div>
-        </Space>
-      </Modal>
+          )}
+        </div>
+      </SideSheet>
 
       {/* Share & Co-Chat Modal */}
       <Modal title="共聊邀请与副本分享" visible={shareOpen} onCancel={() => setShareOpen(false)} footer={null} width={560}>
