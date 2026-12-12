@@ -258,22 +258,45 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 	}
 	}
 
-	// 5. Seed default Model Prices, Built-in Demo Channel, Workflows, Global Rules & Starter Skill
-	var priceCnt int64
-	db.Model(&model.ModelPrice{}).Where("tenant_id = ?", model.DefaultTenantID).Count(&priceCnt)
-	if priceCnt == 0 {
-		prices := []model.ModelPrice{
-			{TenantID: model.DefaultTenantID, ModelName: "claude-opus-4", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
-			{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-4", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
-			{TenantID: model.DefaultTenantID, ModelName: "claude-haiku-3-5", InputPerM: 0.8, OutputPerM: 4, CacheReadPerM: 0.08, CacheWrite5mPerM: 1, CacheWrite1hPerM: 1.6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
-			{TenantID: model.DefaultTenantID, ModelName: "gpt-4o", InputPerM: 2.5, OutputPerM: 10, CacheReadPerM: 1.25, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
-			{TenantID: model.DefaultTenantID, ModelName: "deepseek-chat", InputPerM: 2, OutputPerM: 8, CacheReadPerM: 0.5, CacheWrite5mPerM: 2, CacheWrite1hPerM: 4, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},
-			{TenantID: model.DefaultTenantID, ModelName: "deepseek-reasoner", InputPerM: 4, OutputPerM: 16, CacheReadPerM: 1, CacheWrite5mPerM: 4, CacheWrite1hPerM: 8, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},
-		}
-		if cfg.Server.SeedDemo {
-			prices = append(prices, model.ModelPrice{TenantID: model.DefaultTenantID, ModelName: "builtin-assistant", InputPerM: 0, OutputPerM: 0, CacheReadPerM: 0, CacheWrite5mPerM: 0, CacheWrite1hPerM: 0, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"})
-		}
-		for _, pr := range prices {
+	// 5. Seed default Model Prices (idempotent by model_name), Built-in Demo Channel, Workflows (Gemini + Codex), Global Rules & Starter Skill
+	builtinPrices := []model.ModelPrice{
+		// Claude 系列
+		{TenantID: model.DefaultTenantID, ModelName: "claude-opus-5-5", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-5-5", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-opus-4", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-4", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-haiku-3-5", InputPerM: 0.8, OutputPerM: 4, CacheReadPerM: 0.08, CacheWrite5mPerM: 1, CacheWrite1hPerM: 1.6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		// Gemini 系列（含 Antigravity 4/3/2.5 全系）
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-4-neon", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-4-hydrogen", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWrite5mPerM: 1.5, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-4-carbon", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWrite5mPerM: 1.5, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-3.8-flash", InputPerM: 0.15, OutputPerM: 0.6, CacheReadPerM: 0.0375, CacheWrite5mPerM: 0.2, CacheWrite1hPerM: 0.3, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-3.5-flash-lite", InputPerM: 0.075, OutputPerM: 0.3, CacheReadPerM: 0.018, CacheWrite5mPerM: 0.1, CacheWrite1hPerM: 0.15, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-3-flash", InputPerM: 0.15, OutputPerM: 0.6, CacheReadPerM: 0.0375, CacheWrite5mPerM: 0.2, CacheWrite1hPerM: 0.3, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-2.5-pro", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.31, CacheWrite5mPerM: 1.6, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gemini-2.5-flash", InputPerM: 0.15, OutputPerM: 0.6, CacheReadPerM: 0.0375, CacheWrite5mPerM: 0.2, CacheWrite1hPerM: 0.3, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		// Codex / GPT 系列
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.2-sol", InputPerM: 2.5, OutputPerM: 15.0, CacheReadPerM: 0.25, CacheWrite5mPerM: 3.0, CacheWrite1hPerM: 5.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.2-astra", InputPerM: 1.75, OutputPerM: 14.0, CacheReadPerM: 0.175, CacheWrite5mPerM: 2.2, CacheWrite1hPerM: 3.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.1-sol", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.1-terra", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWrite5mPerM: 1.5, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-sol", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-astra", InputPerM: 1.5, OutputPerM: 10.0, CacheReadPerM: 0.15, CacheWrite5mPerM: 1.9, CacheWrite1hPerM: 3.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-luna", InputPerM: 1.0, OutputPerM: 6.0, CacheReadPerM: 0.1, CacheWrite5mPerM: 1.25, CacheWrite1hPerM: 2.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-5.6", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWrite5mPerM: 1.5, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "codex", InputPerM: 1.5, OutputPerM: 10.0, CacheReadPerM: 0.15, CacheWrite5mPerM: 1.9, CacheWrite1hPerM: 3.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-4o", InputPerM: 2.5, OutputPerM: 10, CacheReadPerM: 1.25, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		// DeepSeek 系列
+		{TenantID: model.DefaultTenantID, ModelName: "deepseek-chat", InputPerM: 2, OutputPerM: 8, CacheReadPerM: 0.5, CacheWrite5mPerM: 2, CacheWrite1hPerM: 4, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "deepseek-reasoner", InputPerM: 4, OutputPerM: 16, CacheReadPerM: 1, CacheWrite5mPerM: 4, CacheWrite1hPerM: 8, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},
+	}
+	if cfg.Server.SeedDemo {
+		builtinPrices = append(builtinPrices, model.ModelPrice{TenantID: model.DefaultTenantID, ModelName: "builtin-assistant", InputPerM: 0, OutputPerM: 0, CacheReadPerM: 0, CacheWrite5mPerM: 0, CacheWrite1hPerM: 0, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"})
+	}
+	for _, pr := range builtinPrices {
+		var exist int64
+		db.Model(&model.ModelPrice{}).Where("tenant_id = ? AND model_name = ?", model.DefaultTenantID, pr.ModelName).Count(&exist)
+		if exist == 0 {
 			_ = db.Create(&pr).Error
 		}
 	}
@@ -300,37 +323,64 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 	var wfCnt int64
 	db.Model(&model.Workflow{}).Where("tenant_id = ?", model.DefaultTenantID).Count(&wfCnt)
 	if wfCnt == 0 {
+		generalPrompt := "你是 AI自动化开发平台 派发的研发 Agent。\n\n【项目】{{project_name}}\n【需求编号】#{{req_id}}\n【需求标题】{{req_title}}\n【项目全景需求文档 PRD】\n{{project_prd}}\n【所属史诗/里程碑上下文】\n{{epic_context}}\n【项目开发规范】\n{{project_rules}}\n【返工与报错历史（如有请优先修复）】\n{{rework_history}}\n【当前仓库改动摘要】\n{{recent_diff}}\n【补充说明】\n{{supplements}}\n【需求全文】\n{{req_body}}\n\n请先阅读项目代码，完成代码实现与自测。\n自测完成后请依次通过 HTTP POST 调用平台 MCP 接口（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，Content-Type: application/json）：\n1. 提交结构化测试报告（工具名 submit_test_report）：{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"submit_test_report\",\"arguments\":{\"requirement_id\":{{req_id}},\"status\":\"passed\",\"summary\":\"自测总结\",\"command\":\"执行的测试命令\",\"passed_count\":1,\"failed_count\":0,\"output_log\":\"关键测试输出\"}}}\n2. 回写进度至 100（工具名 update_requirement_progress）：{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"update_requirement_progress\",\"arguments\":{\"requirement_id\":{{req_id}},\"progress\":100,\"note\":\"简要交付与自测总结\"}}}"
+		complexPrompt := "【复杂功能并行任务】\n项目：{{project_name}}\n需求 #{{req_id}}：{{req_title}}\n当前线号：{{lane_no}}，段号：{{segment_no}}\n工作目录（worktree）：{{workdir}}\n【项目全景 PRD】\n{{project_prd}}\n【所属史诗上下文】\n{{epic_context}}\n【需求全文】\n{{req_body}}\n\n请按模块 DAG 推进开发；前置契约完成后调 complex_module_available 提前解锁下游；收到收尾指令后调 complex_handoff_submit 交接。"
+		queryPrompt := "【只读问题查询】项目：{{project_name}}，需求 #{{req_id}}：{{req_title}}\n【项目全景 PRD】\n{{project_prd}}\n\n{{req_body}}\n\n只读分析代码并给出结论，严禁修改代码。完成后必须通过 HTTP POST 调用平台 MCP 接口回写进度 100（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，工具名 update_requirement_progress，参数 requirement_id={{req_id}}、progress=100、note=完整答复）。"
+
+		agyCmd := `chcp 65001 >nul && powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q=[string][char]34; $bq='\'+$q; $txt=$u.GetString([Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); Write-Host ('[AGY] Start req #'+$env:AIDEV_REQ_ID+' model='+$env:AIDEV_MODEL+' effort='+$env:AIDEV_EFFORT); $a=@('--dangerously-skip-permissions','--disable-slash-commands','--output-format','stream-json'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('--effort',$env:AIDEV_EFFORT)}; $tmp=''; if($txt.Length -gt 12000){$tmp=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllText($tmp,$txt,$u); $a+=@('--add-dir',$env:TEMP,'-p',('Read and strictly execute the task instructions in file: '+$tmp))} else {$a+=@('-p',$txt.Replace($q,$bq))}; & agy.exe @a | ForEach-Object { $l=$_; try { $o=$l|ConvertFrom-Json; if($o.event -eq 'init'){ Write-Host ('[AGY] Connected model='+$o.init.model+' cwd='+$o.init.cwd) } elseif($o.event -eq 'step_update'){ $s=$o.step_update; if($s.step_type -eq 'tool' -and $s.state -eq 'ACTIVE'){ $arg=''; if($s.tool_info -and $s.tool_info.parameters){ $p=$s.tool_info.parameters; $arg=($p.CommandLine,$p.TargetFile,$p.Path,$p.AbsolutePath,$p.Query | Where-Object {$_} | Select-Object -First 1); if($arg -and $arg.Length -gt 100){$arg=$arg.Substring(0,100)+'...'} }; Write-Host ('[TOOL #'+$s.step_index+'] '+$s.tool_name+' '+$arg) } elseif($s.step_type -eq 'tool' -and $s.state -eq 'DONE'){ Write-Host ('[TOOL #'+$s.step_index+'] done ('+[math]::Round([double]$s.duration_seconds,1)+'s)') } elseif($s.step_type -eq 'agent_response' -and $s.text_delta){ Write-Host -NoNewline $s.text_delta } } elseif($o.event -eq 'result'){ $r=$o.result; Write-Host ''; Write-Host ('[AGY] Done status='+$r.status+' duration='+[math]::Round([double]$r.duration_seconds,1)+'s turns='+$r.num_turns+' tokens='+$r.usage.total_tokens) } } catch { if($l){Write-Host $l} } }; if($tmp){Remove-Item $tmp -ErrorAction SilentlyContinue}"`
+		codexCmd := `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $a=@('exec','-s','workspace-write','-c','approval_policy=never','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){$a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q))}; $a+='-'; Get-Content -Raw -Encoding UTF8 $f | & codex.cmd @a; Remove-Item $f -ErrorAction SilentlyContinue"`
+
 		wfs := []model.Workflow{
+			// Suite 1: Gemini (Antigravity agy)
 			{
-				TenantID: model.DefaultTenantID, Name: "通用研发交付工作流", Kind: "general",
-				Description: "接手功能开发、Bug 修复与其他单会话需求，支持按模型分组凑批执行",
-				TriggerStatus: model.ReqStatusInDev, BatchSize: 1,
-				LaunchCmd: "IS_SANDBOX=1 claude --no-chrome --dangerously-skip-permissions",
-				ReadyPattern: ">", ModelName: "claude-sonnet-4", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
-				PromptTemplate: "你是 AI自动化开发平台 派发的研发 Agent。\n\n【项目】{{project_name}}\n【需求编号】#{{req_id}}\n【需求标题】{{req_title}}\n【项目开发规范】\n{{project_rules}}\n【返工与报错历史（如有请优先修复）】\n{{rework_history}}\n【当前仓库改动摘要】\n{{recent_diff}}\n【补充说明】\n{{supplements}}\n【需求全文】\n{{req_body}}\n\n请先阅读项目代码，完成代码实现与自测。\n自测完成后请依次通过 HTTP POST 调用平台 MCP 接口（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，Content-Type: application/json）：\n1. 提交结构化测试报告（工具名 submit_test_report）：{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"submit_test_report\",\"arguments\":{\"requirement_id\":{{req_id}},\"status\":\"passed\",\"summary\":\"自测总结\",\"command\":\"执行的测试命令\",\"passed_count\":1,\"failed_count\":0,\"output_log\":\"关键测试输出\"}}}\n2. 回写进度至 100（工具名 update_requirement_progress）：{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"update_requirement_progress\",\"arguments\":{\"requirement_id\":{{req_id}},\"progress\":100,\"note\":\"简要交付与自测总结\"}}}",
+				TenantID: model.DefaultTenantID, Name: "[Gemini] 通用研发交付工作流", Kind: "general", CLITool: "agy",
+				Description: "基于 Antigravity CLI (Gemini 4 Neon) 接手功能开发、Bug 修复与单会话全自动交付",
+				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: agyCmd, ReadyPattern: ">",
+				ModelName: "gemini-4-neon", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
+				PromptTemplate: generalPrompt,
 			},
 			{
-				TenantID: model.DefaultTenantID, Name: "复杂功能分模块并行工作流", Kind: "complex",
-				Description: "通过主控拆模块 + DAG 依赖 + git worktree 多线并行开发，达到上下文阈值自动交接",
-				TriggerStatus: model.ReqStatusInDev, BatchSize: 1,
-				LaunchCmd: "IS_SANDBOX=1 claude --no-chrome --dangerously-skip-permissions",
-				ReadyPattern: ">", ModelName: "claude-opus-4", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
-				PromptTemplate: "【复杂功能并行任务】\n项目：{{project_name}}\n需求 #{{req_id}}：{{req_title}}\n当前线号：{{lane_no}}，段号：{{segment_no}}\n工作目录（worktree）：{{workdir}}\n\n【需求全文】\n{{req_body}}\n\n请按模块 DAG 推进开发；前置契约完成后调 complex_module_available 提前解锁下游；收到收尾指令后调 complex_handoff_submit 交接。",
+				TenantID: model.DefaultTenantID, Name: "[Gemini] 复杂功能分模块并行工作流", Kind: "complex", CLITool: "agy",
+				Description: "基于 Antigravity CLI (Gemini 4 Neon) 通过 DAG 依赖 + git worktree 多线并行开发",
+				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: agyCmd, ReadyPattern: ">",
+				ModelName: "gemini-4-neon", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
+				PromptTemplate: complexPrompt,
 			},
 			{
-				TenantID: model.DefaultTenantID, Name: "只读问题查询工作流", Kind: "query",
-				Description: "只读检索代码与日志回答疑问，严禁修改代码，完成后自动回流 SmartChat",
-				TriggerStatus: model.ReqStatusDevPending, BatchSize: 1,
-				LaunchCmd: "IS_SANDBOX=1 claude --no-chrome --permission-mode plan",
-				ReadyPattern: ">", ModelName: "claude-sonnet-4", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
-				PromptTemplate: "【只读问题查询】项目：{{project_name}}，需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}\n\n只读分析代码并给出结论，完成后必须通过 HTTP POST 调用平台 MCP 接口回写进度 100（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，工具名 update_requirement_progress，参数 requirement_id={{req_id}}、progress=100、note=完整答复）。",
+				TenantID: model.DefaultTenantID, Name: "[Gemini] 只读问题查询工作流", Kind: "query", CLITool: "agy",
+				Description: "基于 Antigravity CLI (Gemini 4 Neon) 只读检索代码与日志回答疑问，严禁修改代码",
+				TriggerStatus: model.ReqStatusDevPending, BatchSize: 1, LaunchCmd: agyCmd, ReadyPattern: ">",
+				ModelName: "gemini-4-neon", Effort: "low", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
+				PromptTemplate: queryPrompt,
+			},
+			// Suite 2: Codex CLI
+			{
+				TenantID: model.DefaultTenantID, Name: "[Codex] 通用研发交付工作流", Kind: "general", CLITool: "codex",
+				Description: "基于 Codex CLI (GPT-6.2-Sol) 接手功能开发、Bug 修复与单会话全自动交付，支持一键切换或项目绑定",
+				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: codexCmd, ReadyPattern: ">",
+				ModelName: "gpt-6.2-sol", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
+				PromptTemplate: generalPrompt,
+			},
+			{
+				TenantID: model.DefaultTenantID, Name: "[Codex] 复杂功能分模块并行工作流", Kind: "complex", CLITool: "codex",
+				Description: "基于 Codex CLI (GPT-6.2-Sol) 通过 DAG 依赖 + git worktree 多线并行开发",
+				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: codexCmd, ReadyPattern: ">",
+				ModelName: "gpt-6.2-sol", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
+				PromptTemplate: complexPrompt,
+			},
+			{
+				TenantID: model.DefaultTenantID, Name: "[Codex] 只读问题查询工作流", Kind: "query", CLITool: "codex",
+				Description: "基于 Codex CLI (GPT-6.1-Terra) 只读检索代码与日志回答疑问，严禁修改代码",
+				TriggerStatus: model.ReqStatusDevPending, BatchSize: 1, LaunchCmd: codexCmd, ReadyPattern: ">",
+				ModelName: "gpt-6.1-terra", Effort: "low", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
+				PromptTemplate: queryPrompt,
 			},
 		}
 		for _, w := range wfs {
 			_ = db.Create(&w).Error
 			_ = db.Create(&model.WorkflowRevision{
 				TenantID: model.DefaultTenantID, WorkflowID: w.ID, Version: 1,
-				PromptTemplate: w.PromptTemplate, ChangedByName: adminUser.Nickname, Note: "系统初始化默认模板",
+				PromptTemplate: w.PromptTemplate, ChangedByName: adminUser.Nickname, Note: "系统初始化内置工作流模板",
 			}).Error
 		}
 	}
