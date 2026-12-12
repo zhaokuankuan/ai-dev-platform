@@ -79,18 +79,62 @@ func (h *Handler) Version(c *gin.Context) {
 	})
 }
 
-func (h *Handler) loadPlatformName() string {
+type BrandConfig struct {
+	PlatformName    string `json:"platform_name"`
+	Subtitle        string `json:"subtitle"`
+	SiderTagline    string `json:"sider_tagline"`
+	Logo            string `json:"logo"`
+	VersionLabel    string `json:"version_label"`
+	FooterText      string `json:"footer_text"`
+	RegisterEnabled *bool  `json:"register_enabled,omitempty"`
+}
+
+func (h *Handler) loadBrandConfig() BrandConfig {
+	defName := h.cfg.Server.PlatformName
+	if defName == "" {
+		defName = config.DefaultPlatformName
+	}
+	regEnabled := h.cfg.Auth.RegisterEnabled
+	out := BrandConfig{
+		PlatformName:    defName,
+		Subtitle:        "智能项目研发与自动化交付平台",
+		SiderTagline:    "研发自动化中枢",
+		Logo:            "preset:orbit",
+		VersionLabel:    "v1.0",
+		FooterText:      "",
+		RegisterEnabled: &regEnabled,
+	}
 	var s model.SystemSetting
 	if err := h.db.Where("key = ? AND tenant_id = ?", "brand", model.DefaultTenantID).First(&s).Error; err == nil {
-		var m map[string]string
-		if json.Unmarshal([]byte(s.ValueJSON), &m) == nil && m["platform_name"] != "" {
-			return m["platform_name"]
+		var saved BrandConfig
+		if json.Unmarshal([]byte(s.ValueJSON), &saved) == nil {
+			if strings.TrimSpace(saved.PlatformName) != "" {
+				out.PlatformName = strings.TrimSpace(saved.PlatformName)
+			}
+			if strings.TrimSpace(saved.Subtitle) != "" {
+				out.Subtitle = strings.TrimSpace(saved.Subtitle)
+			}
+			if strings.TrimSpace(saved.SiderTagline) != "" {
+				out.SiderTagline = strings.TrimSpace(saved.SiderTagline)
+			}
+			if strings.TrimSpace(saved.Logo) != "" {
+				out.Logo = strings.TrimSpace(saved.Logo)
+			}
+			if strings.TrimSpace(saved.VersionLabel) != "" {
+				out.VersionLabel = strings.TrimSpace(saved.VersionLabel)
+			}
+			out.FooterText = strings.TrimSpace(saved.FooterText)
+			if saved.RegisterEnabled != nil {
+				v := *saved.RegisterEnabled
+				out.RegisterEnabled = &v
+			}
 		}
 	}
-	if h.cfg.Server.PlatformName != "" {
-		return h.cfg.Server.PlatformName
-	}
-	return config.DefaultPlatformName
+	return out
+}
+
+func (h *Handler) loadPlatformName() string {
+	return h.loadBrandConfig().PlatformName
 }
 
 func (h *Handler) loadOAuthSettings() config.OAuthConfig {
@@ -104,19 +148,20 @@ func (h *Handler) loadOAuthSettings() config.OAuthConfig {
 
 func (h *Handler) LoginConfig(c *gin.Context) {
 	oauth := h.loadOAuthSettings()
-	var brandSubtitle = "智能项目研发与自动化交付平台"
-	var s model.SystemSetting
-	if err := h.db.Where("key = ? AND tenant_id = ?", "brand", model.DefaultTenantID).First(&s).Error; err == nil {
-		var m map[string]string
-		if json.Unmarshal([]byte(s.ValueJSON), &m) == nil && m["subtitle"] != "" {
-			brandSubtitle = m["subtitle"]
-		}
+	brand := h.loadBrandConfig()
+	regEnabled := h.cfg.Auth.RegisterEnabled
+	if brand.RegisterEnabled != nil {
+		regEnabled = *brand.RegisterEnabled
 	}
 	httpx.OK(c, gin.H{
-		"platform_name":          h.loadPlatformName(),
-		"subtitle":               brandSubtitle,
+		"platform_name":          brand.PlatformName,
+		"subtitle":               brand.Subtitle,
+		"sider_tagline":          brand.SiderTagline,
+		"logo":                   brand.Logo,
+		"version_label":          brand.VersionLabel,
+		"footer_text":            brand.FooterText,
 		"password_login_enabled": true,
-		"register_enabled":       h.cfg.Auth.RegisterEnabled,
+		"register_enabled":       regEnabled,
 		"feishu_oauth_enabled":   oauth.Feishu.Enabled && oauth.Feishu.AppID != "",
 		"dingtalk_oauth_enabled": oauth.DingTalk.Enabled && oauth.DingTalk.AppID != "",
 		"version":                config.BuildVersion,
@@ -252,7 +297,12 @@ func (h *Handler) Login(c *gin.Context) {
 }
 
 func (h *Handler) Register(c *gin.Context) {
-	if !h.cfg.Auth.RegisterEnabled {
+	brand := h.loadBrandConfig()
+	regEnabled := h.cfg.Auth.RegisterEnabled
+	if brand.RegisterEnabled != nil {
+		regEnabled = *brand.RegisterEnabled
+	}
+	if !regEnabled {
 		httpx.Forbidden(c, "当前未开启自助注册，请联系管理员创建账号")
 		return
 	}
@@ -336,6 +386,7 @@ func (h *Handler) buildUserView(p *Principal) gin.H {
 	if p.IsSystemAdmin {
 		perms = AllPermissionKeys()
 	}
+	brand := h.loadBrandConfig()
 	return gin.H{
 		"id":              p.User.ID,
 		"tenant_id":       p.User.TenantID,
@@ -350,7 +401,8 @@ func (h *Handler) buildUserView(p *Principal) gin.H {
 		"is_system_admin": p.IsSystemAdmin,
 		"permissions":     perms,
 		"project_count":   projCount,
-		"platform_name":   h.loadPlatformName(),
+		"platform_name":   brand.PlatformName,
+		"brand":           brand,
 		"last_login_at":   p.User.LastLoginAt,
 	}
 }
@@ -966,29 +1018,48 @@ func (h *Handler) OpLogFilters(c *gin.Context) {
 // ==================== System Settings (Brand & OAuth) ====================
 
 func (h *Handler) GetBrandSettings(c *gin.Context) {
-	out := map[string]any{
-		"platform_name": h.loadPlatformName(),
-		"subtitle":      "智能项目研发与自动化交付平台",
-	}
-	var s model.SystemSetting
-	if err := h.db.Where("key = ? AND tenant_id = ?", "brand", model.DefaultTenantID).First(&s).Error; err == nil {
-		_ = json.Unmarshal([]byte(s.ValueJSON), &out)
-	}
-	httpx.OK(c, out)
+	httpx.OK(c, h.loadBrandConfig())
 }
 
 func (h *Handler) SaveBrandSettings(c *gin.Context) {
 	p := MustPrincipal(c)
-	var req struct {
-		PlatformName string `json:"platform_name"`
-		Subtitle     string `json:"subtitle"`
-	}
+	var req BrandConfig
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.PlatformName) == "" {
 		httpx.BadRequest(c, "平台名称不能为空")
 		return
 	}
 	req.PlatformName = strings.TrimSpace(req.PlatformName)
 	req.Subtitle = strings.TrimSpace(req.Subtitle)
+	req.SiderTagline = strings.TrimSpace(req.SiderTagline)
+	req.Logo = strings.TrimSpace(req.Logo)
+	req.VersionLabel = strings.TrimSpace(req.VersionLabel)
+	req.FooterText = strings.TrimSpace(req.FooterText)
+
+	if len([]rune(req.PlatformName)) > 48 {
+		httpx.BadRequest(c, "平台名称最长 48 个字符")
+		return
+	}
+	if len(req.Logo) > 380*1024 {
+		httpx.BadRequest(c, "自定义图标体积过大，请上传小于 256KB 的 PNG/SVG/WEBP 图片")
+		return
+	}
+	if req.Logo == "" {
+		req.Logo = "preset:orbit"
+	}
+	if req.Subtitle == "" {
+		req.Subtitle = "智能项目研发与自动化交付平台"
+	}
+	if req.SiderTagline == "" {
+		req.SiderTagline = "研发自动化中枢"
+	}
+	if req.VersionLabel == "" {
+		req.VersionLabel = "v1.0"
+	}
+	if req.RegisterEnabled == nil {
+		cur := h.loadBrandConfig()
+		req.RegisterEnabled = cur.RegisterEnabled
+	}
+
 	b, _ := json.Marshal(req)
 	setting := model.SystemSetting{
 		Key:       "brand",
@@ -998,8 +1069,18 @@ func (h *Handler) SaveBrandSettings(c *gin.Context) {
 		UpdatedAt: time.Now(),
 	}
 	_ = h.db.Save(&setting).Error
-	h.audit.Record(c, "系统设置", "修改品牌设置", fmt.Sprintf("平台名称修改为：%s", req.PlatformName), SensitiveConfig)
+	h.audit.Record(c, "系统设置", "修改平台信息与品牌", fmt.Sprintf("平台名称：%s · 标语：%s · 图标：%s", req.PlatformName, req.SiderTagline, truncateLogoLabel(req.Logo)), SensitiveConfig)
 	httpx.OK(c, req)
+}
+
+func truncateLogoLabel(logo string) string {
+	if strings.HasPrefix(logo, "data:image/") {
+		return "自定义上传图片"
+	}
+	if len(logo) > 48 {
+		return logo[:48] + "..."
+	}
+	return logo
 }
 
 func (h *Handler) GetOAuthSettings(c *gin.Context) {

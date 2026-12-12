@@ -4,10 +4,11 @@ import { Button, Divider, Input, TabPane, Tabs, Toast, Typography } from '@douyi
 import { IconKey, IconUser } from '@douyinfe/semi-icons';
 import { api, LoginConfig, setStoredToken } from '../api/client';
 import { useAuthStore } from '../stores/authStore';
+import { PlatformLogo } from '../components/PlatformLogo';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setUser, setPlatformName } = useAuthStore();
+  const { setUser, setBrand } = useAuthStore();
   const [cfg, setCfg] = useState<LoginConfig | null>(null);
   const [tab, setTab] = useState('login');
   const [username, setUsername] = useState('');
@@ -22,10 +23,17 @@ export const LoginPage: React.FC = () => {
       .loginConfig()
       .then((c) => {
         setCfg(c);
-        setPlatformName(c.platform_name);
+        setBrand({
+          platform_name: c.platform_name,
+          subtitle: c.subtitle,
+          sider_tagline: c.sider_tagline || '研发自动化中枢',
+          logo: c.logo || 'preset:orbit',
+          version_label: c.version_label || 'v1.0',
+          footer_text: c.footer_text || '',
+        });
       })
       .catch(() => {});
-  }, [setPlatformName]);
+  }, [setBrand]);
 
   const handleLogin = async () => {
     if (!username.trim() || !password) {
@@ -82,10 +90,8 @@ export const LoginPage: React.FC = () => {
   return (
     <div className="login-shell">
       <div className="login-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
-          <div className="app-brand-logo" style={{ width: 38, height: 38, fontSize: 16 }}>
-            AI
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 8 }}>
+          <PlatformLogo logo={cfg?.logo} size={44} radius={12} />
           <div>
             <Typography.Title heading={4} style={{ margin: 0 }}>
               {title}
@@ -161,9 +167,14 @@ export const LoginPage: React.FC = () => {
           </>
         )}
 
-        <div style={{ marginTop: 22, textAlign: 'center' }}>
+        <div style={{ marginTop: 22, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {cfg?.footer_text && (
+            <Typography.Text type="secondary" size="small">
+              {cfg.footer_text}
+            </Typography.Text>
+          )}
           <Typography.Text type="tertiary" size="small">
-            版本 {cfg?.version || '1.0.0-v1'}
+            版本 {cfg?.version_label || cfg?.version || 'v1.0'}
           </Typography.Text>
         </div>
       </div>

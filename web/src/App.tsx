@@ -105,7 +105,7 @@ export const App: React.FC = () => {
           <Route path="users" element={<RequirePerm perm="user:view"><UsersPage /></RequirePerm>} />
           <Route path="roles" element={<RequirePerm perm="role:view"><RolesPage /></RequirePerm>} />
           <Route path="logs" element={<RequirePerm perm="log:view"><OpLogsPage /></RequirePerm>} />
-          <Route path="settings" element={<RequirePerm perm="system:settings"><SettingsPage /></RequirePerm>} />
+          <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

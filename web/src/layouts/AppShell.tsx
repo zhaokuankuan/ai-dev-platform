@@ -32,6 +32,7 @@ import { UIStyle, useUIStore } from '../stores/uiStore';
 import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
 import { AsyncJobsIndicator } from '../components/AsyncJobsIndicator';
 import { MyTodosIndicator } from '../components/MyTodosIndicator';
+import { PlatformLogo } from '../components/PlatformLogo';
 
 interface NavEntry {
   key: string;
@@ -110,7 +111,7 @@ const UI_STYLES: { key: UIStyle; label: string }[] = [
 ];
 
 export const AppShell: React.FC = () => {
-  const { user, platformName, hasPerm, fetchUser, logout } = useAuthStore();
+  const { user, platformName, brand, hasPerm, fetchUser, logout } = useAuthStore();
   const { theme, uiStyle, siderCollapsed, setTheme, setUIStyle, toggleSider, applyDOM } = useUIStore();
   const location = useLocation();
   const navigate = useNavigate();
@@ -202,13 +203,13 @@ export const AppShell: React.FC = () => {
     <div className="app-shell">
       <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
         <div className="app-brand" onClick={() => navigate('/')} style={{ cursor: 'pointer' }}>
-          <div className="app-brand-logo">AI</div>
+          <PlatformLogo logo={brand.logo} size={34} radius={9} />
           {!siderCollapsed && (
             <div className="app-brand-meta">
               <Tooltip content={platformName}>
                 <span className="app-brand-title">{platformName}</span>
               </Tooltip>
-              <span className="app-brand-sub">研发自动化中枢</span>
+              <span className="app-brand-sub">{brand.sider_tagline || '研发自动化中枢'}</span>
             </div>
           )}
         </div>
@@ -238,7 +239,7 @@ export const AppShell: React.FC = () => {
               <span className="app-status-dot" />
               <span>控制面运行正常</span>
             </div>
-            <span className="app-sider-ver">v1.0</span>
+            <span className="app-sider-ver">{brand.version_label || 'v1.0'}</span>
           </div>
         )}
       </aside>

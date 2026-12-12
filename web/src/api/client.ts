@@ -76,6 +76,16 @@ http.interceptors.response.use(
 
 // ==================== Types ====================
 
+export interface BrandConfig {
+  platform_name: string;
+  subtitle: string;
+  sider_tagline: string;
+  logo: string;
+  version_label: string;
+  footer_text: string;
+  register_enabled?: boolean;
+}
+
 export interface CurrentUser {
   id: number;
   tenant_id: number;
@@ -91,12 +101,17 @@ export interface CurrentUser {
   permissions: string[];
   project_count: number;
   platform_name: string;
+  brand?: BrandConfig;
   last_login_at?: string;
 }
 
 export interface LoginConfig {
   platform_name: string;
   subtitle: string;
+  sider_tagline?: string;
+  logo?: string;
+  version_label?: string;
+  footer_text?: string;
   password_login_enabled: boolean;
   register_enabled: boolean;
   feishu_oauth_enabled: boolean;
@@ -1055,9 +1070,9 @@ export const api = {
     http.get<never, { items: OpLogItem[]; total: number }>('/oplogs', { params }),
   opLogFilters: () =>
     http.get<never, { modules: string[]; sensitive_categories: { key: string; label: string }[] }>('/oplogs/filters'),
-  getBrandSettings: () => http.get<never, { platform_name: string; subtitle: string }>('/system-settings/brand'),
-  saveBrandSettings: (data: { platform_name: string; subtitle: string }) =>
-    http.put('/admin/system-settings/brand', data),
+  getBrandSettings: () => http.get<never, BrandConfig>('/system-settings/brand'),
+  saveBrandSettings: (data: Partial<BrandConfig>) =>
+    http.put<never, BrandConfig>('/admin/system-settings/brand', data),
   getOAuthSettings: () =>
     http.get<never, {
       feishu: { enabled: boolean; app_id: string; secret_set: boolean; secret_mask: string; redirect_uri: string };

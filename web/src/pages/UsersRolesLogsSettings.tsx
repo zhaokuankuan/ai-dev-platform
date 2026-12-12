@@ -17,10 +17,11 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
+import { IconDelete, IconEdit, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
 import { api, OpLogItem, PermissionNode, RoleItem, UserItem } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
 import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
+import { PLATFORM_LOGO_PRESETS, PlatformLogo } from '../components/PlatformLogo';
 import { useAuthStore } from '../stores/authStore';
 
 // ==================== UsersPage ====================
@@ -451,9 +452,17 @@ export const OpLogsPage: React.FC = () => {
 // ==================== SettingsPage ====================
 
 export const SettingsPage: React.FC = () => {
-  const { user, setPlatformName, fetchUser, hasPerm } = useAuthStore();
+  const { user, setBrand, fetchUser, hasPerm } = useAuthStore();
+  const canSysSettings = hasPerm('system:settings');
   const [brandName, setBrandName] = useState('AI自动化开发平台');
-  const [brandSub, setBrandSub] = useState('');
+  const [brandSub, setBrandSub] = useState('智能项目研发与自动化交付平台');
+  const [brandTagline, setBrandTagline] = useState('研发自动化中枢');
+  const [brandLogo, setBrandLogo] = useState('preset:orbit');
+  const [brandVer, setBrandVer] = useState('v1.0');
+  const [brandFooter, setBrandFooter] = useState('');
+  const [registerEnabled, setRegisterEnabled] = useState(true);
+  const [savingBrand, setSavingBrand] = useState(false);
+
   const [feishuEnabled, setFeishuEnabled] = useState(false);
   const [feishuAppId, setFeishuAppId] = useState('');
   const [feishuSecret, setFeishuSecret] = useState('');
@@ -470,10 +479,17 @@ export const SettingsPage: React.FC = () => {
 
   useEffect(() => {
     api.getBrandSettings().then((b) => {
-      setBrandName(b.platform_name);
-      setBrandSub(b.subtitle);
+      setBrandName(b.platform_name || 'AI自动化开发平台');
+      setBrandSub(b.subtitle || '智能项目研发与自动化交付平台');
+      setBrandTagline(b.sider_tagline || '研发自动化中枢');
+      setBrandLogo(b.logo || 'preset:orbit');
+      setBrandVer(b.version_label || 'v1.0');
+      setBrandFooter(b.footer_text || '');
+      if (typeof b.register_enabled === 'boolean') {
+        setRegisterEnabled(b.register_enabled);
+      }
     }).catch(() => {});
-    if (hasPerm('system:settings')) {
+    if (canSysSettings) {
       api.getOAuthSettings().then((o) => {
         setFeishuEnabled(o.feishu.enabled);
         setFeishuAppId(o.feishu.app_id);
@@ -483,14 +499,252 @@ export const SettingsPage: React.FC = () => {
         setDtRedirect(o.dingtalk.redirect_uri);
       }).catch(() => {});
     }
-  }, [hasPerm]);
+  }, [canSysSettings]);
+
+  const handleUploadCustomLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      Toast.warning('请选择 PNG / SVG / WEBP / JPG 图片文件');
+      return;
+    }
+    if (file.size > 256 * 1024) {
+      Toast.warning('图标文件请控制在 256KB 以内');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setBrandLogo(reader.result);
+        Toast.success('已加载自定义图标，点击「保存平台信息」即可全站生效');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   return (
-    <div style={{ maxWidth: 820 }}>
+    <div style={{ maxWidth: 920 }}>
       <Typography.Title heading={4} style={{ marginTop: 0 }}>
         账号与系统设置
       </Typography.Title>
-      <Tabs type="line">
+      <Tabs type="line" defaultActiveKey={canSysSettings ? 'brand' : 'me'}>
+        {canSysSettings && (
+          <TabPane tab="平台信息与品牌图标" itemKey="brand">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 14 }}>
+              {/* Live Preview Card */}
+              <Card
+                title="实时品牌预览（侧边栏 · 登录页 · 浏览器标签图标）"
+                bodyStyle={{ padding: 16 }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 12,
+                      background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+                      color: '#f8fafc',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                      <PlatformLogo logo={brandLogo} size={38} radius={10} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {brandName || 'AI自动化开发平台'}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 2 }}>
+                          {brandTagline || '研发自动化中枢'}
+                        </div>
+                      </div>
+                    </div>
+                    <Tag size="small" color="indigo" type="solid">
+                      {brandVer || 'v1.0'}
+                    </Tag>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 12,
+                      background: 'var(--app-surface-bg)',
+                      border: '1px solid var(--semi-color-border)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 14,
+                    }}
+                  >
+                    <PlatformLogo logo={brandLogo} size={46} radius={12} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--semi-color-text-0)' }}>
+                        {brandName || 'AI自动化开发平台'}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
+                        {brandSub || '智能项目研发与自动化交付平台'}
+                      </div>
+                      {brandFooter && (
+                        <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)', marginTop: 4 }}>
+                          {brandFooter}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </Card>
+
+              {/* Icon Picker Card */}
+              <Card
+                title="平台品牌图标（同步更新侧边栏、登录页与浏览器 Favicon）"
+                headerExtraContent={
+                  <Space spacing={8}>
+                    <label style={{ cursor: 'pointer', display: 'inline-block' }}>
+                      <input
+                        type="file"
+                        accept="image/png,image/svg+xml,image/webp,image/jpeg"
+                        style={{ display: 'none' }}
+                        onChange={handleUploadCustomLogo}
+                      />
+                      <span
+                        className="semi-button semi-button-primary semi-button-light semi-button-size-small"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0 10px', height: 28, borderRadius: 6 }}
+                      >
+                        <IconUpload size="small" /> 上传自定义 Logo
+                      </span>
+                    </label>
+                    <Button size="small" theme="borderless" onClick={() => setBrandLogo('preset:orbit')}>
+                      恢复默认图标
+                    </Button>
+                  </Space>
+                }
+                bodyStyle={{ padding: 16 }}
+              >
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                    gap: 10,
+                  }}
+                >
+                  {PLATFORM_LOGO_PRESETS.map((preset) => {
+                    const active = brandLogo === preset.key;
+                    return (
+                      <div
+                        key={preset.key}
+                        onClick={() => setBrandLogo(preset.key)}
+                        style={{
+                          cursor: 'pointer',
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          border: active ? '2px solid var(--semi-color-primary)' : '1px solid var(--semi-color-border)',
+                          background: active ? 'var(--semi-color-primary-light-default)' : 'var(--app-surface-bg)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <PlatformLogo logo={preset.key} size={38} radius={10} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>{preset.name}</div>
+                          <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>{preset.tagline}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {brandLogo.startsWith('data:image/') && (
+                  <div style={{ marginTop: 10 }}>
+                    <Tag color="green" type="light">
+                      当前已选中自定义上传图片 Logo
+                    </Tag>
+                  </div>
+                )}
+              </Card>
+
+              {/* Platform Info Form Card */}
+              <Card title="平台基本信息与注册策略" bodyStyle={{ padding: 16 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>平台名称 *</div>
+                      <Input value={brandName} onChange={setBrandName} placeholder="如：AI自动化开发平台" />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>侧边栏副标语</div>
+                      <Input value={brandTagline} onChange={setBrandTagline} placeholder="如：研发自动化中枢" />
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>登录页副标题</div>
+                      <Input value={brandSub} onChange={setBrandSub} placeholder="如：智能项目研发与自动化交付平台" />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>版本号展示</div>
+                      <Input value={brandVer} onChange={setBrandVer} placeholder="如：v1.0" />
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>底部版权 / 团队组织说明（选填）</div>
+                    <Input value={brandFooter} onChange={setBrandFooter} placeholder="如：© 2026 智能工程效能平台团队" />
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: 'var(--semi-color-fill-0)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>允许登录页自助注册新账号</div>
+                      <Typography.Text type="tertiary" size="small">
+                        关闭后仅管理员可在「用户管理」中手动开通账号，适合内网私密团队使用
+                      </Typography.Text>
+                    </div>
+                    <Switch checked={registerEnabled} onChange={setRegisterEnabled} />
+                  </div>
+                  <div>
+                    <Button
+                      theme="solid"
+                      loading={savingBrand}
+                      onClick={async () => {
+                        if (!brandName.trim()) {
+                          Toast.warning('平台名称不能为空');
+                          return;
+                        }
+                        setSavingBrand(true);
+                        try {
+                          const saved = await api.saveBrandSettings({
+                            platform_name: brandName.trim(),
+                            subtitle: brandSub.trim(),
+                            sider_tagline: brandTagline.trim(),
+                            logo: brandLogo,
+                            version_label: brandVer.trim(),
+                            footer_text: brandFooter.trim(),
+                            register_enabled: registerEnabled,
+                          });
+                          setBrand(saved);
+                          Toast.success('平台信息与品牌图标已保存并全站即时生效');
+                        } finally {
+                          setSavingBrand(false);
+                        }
+                      }}
+                    >
+                      保存平台信息与图标
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            </div>
+          </TabPane>
+        )}
+
         <TabPane tab="个人账号" itemKey="me">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 14 }}>
             <Card title="基本资料与头像">
@@ -545,35 +799,7 @@ export const SettingsPage: React.FC = () => {
           </div>
         </TabPane>
 
-        {hasPerm('system:settings') && (
-          <TabPane tab="品牌与平台名称" itemKey="brand">
-            <Card style={{ marginTop: 14 }} title="平台展示名称设置">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 460 }}>
-                <div>
-                  <div style={{ fontSize: 12, marginBottom: 4 }}>平台名称</div>
-                  <Input value={brandName} onChange={setBrandName} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, marginBottom: 4 }}>登录页副标题</div>
-                  <Input value={brandSub} onChange={setBrandSub} />
-                </div>
-                <Button
-                  theme="solid"
-                  style={{ width: 120 }}
-                  onClick={async () => {
-                    await api.saveBrandSettings({ platform_name: brandName, subtitle: brandSub });
-                    setPlatformName(brandName);
-                    Toast.success('平台名称已生效');
-                  }}
-                >
-                  保存配置
-                </Button>
-              </div>
-            </Card>
-          </TabPane>
-        )}
-
-        {hasPerm('system:settings') && (
+        {canSysSettings && (
           <TabPane tab="飞书 / 钉钉 OAuth 登录" itemKey="oauth">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 14 }}>
               <Card title="飞书企业 OAuth">
