@@ -115,10 +115,18 @@ func (h *Handler) createWorkflow(c *gin.Context) {
 	if req.BatchSize <= 0 {
 		req.BatchSize = 1
 	}
+	if req.IsDefault {
+		req.Enabled = true
+	}
 	req.Version = 1
 	if err := h.db.Create(&req).Error; err != nil {
 		httpx.InternalError(c, err.Error())
 		return
+	}
+	if req.IsDefault {
+		_ = h.db.Model(&model.Workflow{}).
+			Where("tenant_id = ? AND kind = ? AND id != ?", p.User.TenantID, req.Kind, req.ID).
+			Update("is_default", false).Error
 	}
 	_ = h.db.Create(&model.WorkflowRevision{
 		TenantID:       p.User.TenantID,
@@ -216,11 +224,22 @@ func (h *Handler) updateWorkflow(c *gin.Context) {
 	}
 	if req.IsDefault != nil {
 		wf.IsDefault = *req.IsDefault
+		if wf.IsDefault {
+			wf.Enabled = true
+		}
 	}
 	if promptChanged {
 		wf.Version++
 	}
 	_ = h.db.Save(&wf).Error
+	if wf.IsDefault {
+		_ = h.db.Model(&model.Workflow{}).
+			Where("tenant_id = ? AND kind = ? AND id != ?", wf.TenantID, wf.Kind, wf.ID).
+			Update("is_default", false).Error
+	}
+	if req.IsDefault != nil && *req.IsDefault {
+		h.audit.Record(c, "workflow", "set_default", fmt.Sprintf("设置 %s 类别默认工作流：%s (#%d)", wf.Kind, wf.Name, wf.ID), "")
+	}
 	if promptChanged {
 		_ = h.db.Create(&model.WorkflowRevision{
 			TenantID:       p.User.TenantID,

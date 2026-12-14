@@ -19,7 +19,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield, IconTerminal } from '@douyinfe/semi-icons';
+import { IconDelete, IconEdit, IconHistory, IconPlus, IconRefresh, IconShield, IconStar, IconTerminal } from '@douyinfe/semi-icons';
 import { BypassAuthReq, ModelChannel, v1Api, WorkflowItem, WorkflowRevision, WorkflowRunItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
 import { useAuthStore } from '../stores/authStore';
@@ -95,6 +95,7 @@ export const WorkflowsPage: React.FC = () => {
     effort: 'high',
     prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
     enabled: true,
+    is_default: false,
     note: '',
   });
 
@@ -156,6 +157,7 @@ export const WorkflowsPage: React.FC = () => {
         effort: wf.effort || 'high',
         prompt_template: wf.prompt_template,
         enabled: wf.enabled,
+        is_default: !!wf.is_default,
         note: '',
       });
     } else {
@@ -171,6 +173,7 @@ export const WorkflowsPage: React.FC = () => {
         effort: 'high',
         prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
         enabled: true,
+        is_default: false,
         note: '',
       });
     }
@@ -190,6 +193,12 @@ export const WorkflowsPage: React.FC = () => {
       Toast.success('工作流已创建');
     }
     setEditOpen(false);
+    load();
+  };
+
+  const setDefaultWorkflow = async (wf: WorkflowItem) => {
+    await v1Api.updateWorkflow(wf.id, { is_default: true, enabled: true });
+    Toast.success(`已将「${wf.name}」设为 ${wf.kind} 类别默认工作流`);
     load();
   };
 
@@ -295,9 +304,20 @@ export const WorkflowsPage: React.FC = () => {
               { title: '状态', dataIndex: 'enabled', render: (v) => <Tag color={v ? 'green' : 'grey'}>{v ? '启用' : '停用'}</Tag> },
               {
                 title: '操作',
-                width: 210,
+                width: 295,
                 render: (_, r) => (
-                  <Space>
+                  <Space spacing={6}>
+                    {canManageWf && !r.is_default && (
+                      <Button
+                        size="small"
+                        theme="light"
+                        type="primary"
+                        icon={<IconStar />}
+                        onClick={() => setDefaultWorkflow(r)}
+                      >
+                        设为默认
+                      </Button>
+                    )}
                     {canManageWf && <Button size="small" icon={<IconEdit />} onClick={() => openEdit(r)}>编辑</Button>}
                     <Button size="small" icon={<IconHistory />} onClick={() => openRevs(r.id)}>历史</Button>
                     {canManageWf && (
@@ -456,15 +476,15 @@ export const WorkflowsPage: React.FC = () => {
             width={740}
           >
             <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-              <Space style={{ width: '100%' }}>
+              <Space style={{ width: '100%' }} wrap>
                 <Input
-                  style={{ width: 280 }}
+                  style={{ width: 240 }}
                   value={form.name}
                   onChange={(v) => setForm({ ...form, name: v })}
                   placeholder="工作流名称 *"
                 />
                 <Select
-                  style={{ width: 190 }}
+                  style={{ width: 175 }}
                   value={form.kind}
                   onChange={(v) => setForm({ ...form, kind: String(v) })}
                   optionList={[
@@ -479,6 +499,13 @@ export const WorkflowsPage: React.FC = () => {
                 <Space spacing={6}>
                   <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>启用</span>
                   <Switch checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+                </Space>
+                <Space spacing={6}>
+                  <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>同类别默认</span>
+                  <Switch
+                    checked={form.is_default}
+                    onChange={(v) => setForm({ ...form, is_default: v, enabled: v ? true : form.enabled })}
+                  />
                 </Space>
               </Space>
 
