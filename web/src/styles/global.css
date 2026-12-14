@@ -846,22 +846,33 @@ body,
 
 .app-header {
   height: 60px;
-  padding: 0 22px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--app-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   background: var(--app-header-bg);
   backdrop-filter: blur(10px);
   flex-shrink: 0;
   z-index: 5;
+  min-width: 0;
 }
 
 .app-header-left,
 .app-header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.app-header-left {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.app-header-right {
+  flex-shrink: 0;
 }
 
 .app-header-icon-btn {
@@ -1112,9 +1123,14 @@ body,
 }
 
 /* ==================== Projects Card & List Layout ==================== */
+.proj-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)) !important;
+  margin-bottom: 16px;
+}
+
 .proj-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 16px;
 }
 
@@ -1126,6 +1142,8 @@ body,
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  overflow: hidden;
   box-shadow: var(--app-shadow-sm);
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
@@ -1194,6 +1212,7 @@ body,
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
+  min-width: 0;
 }
 
 .proj-meta-label {
@@ -1210,6 +1229,7 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: right;
+  min-width: 0;
 }
 
 .proj-meta-value.mono,
@@ -1301,11 +1321,25 @@ body,
 
 .proj-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding-top: 10px;
   border-top: 1px solid var(--app-border);
+}
+
+.proj-card-footer-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.proj-card-footer .semi-button-size-small:not(.semi-button-with-icon-only) {
+  padding-left: 8px;
+  padding-right: 8px;
 }
 
 .proj-action-bar {

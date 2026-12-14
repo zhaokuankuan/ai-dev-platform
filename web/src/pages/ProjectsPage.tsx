@@ -414,9 +414,9 @@ export const ProjectsPage: React.FC = () => {
 
     const opsTags: { label: string; color: 'teal' | 'lime' | 'indigo' | 'blue' | 'grey' | 'orange' | 'red' }[] = [];
     if (r.auto_deploy_test) opsTags.push({ label: '自动启测试', color: 'teal' });
-    if (r.auto_smoke_test) opsTags.push({ label: '冒烟门禁', color: 'lime' });
     if (r.qa_gate_mode === 'block') opsTags.push({ label: '质量闸门:强拦截', color: 'red' });
     else if (r.qa_gate_mode === 'observe') opsTags.push({ label: '质量闸门:观察期', color: 'orange' });
+    else if (r.auto_smoke_test) opsTags.push({ label: '冒烟门禁', color: 'lime' });
     if (r.warn_pending_test_on_create) opsTags.push({ label: '待测防呆', color: 'blue' });
     if (r.auto_gen_test_cases) opsTags.push({ label: '自动长用例', color: 'indigo' });
     if (r.git_branch_isolate) opsTags.push({ label: '分支隔离', color: 'blue' });
@@ -577,7 +577,7 @@ export const ProjectsPage: React.FC = () => {
 
       {/* Visible Projects Summary Row: Clickable & Drill-Down Enabled */}
       {summary && (
-        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginBottom: 16 }}>
+        <div className="kpi-grid proj-kpi-grid">
           <div
             className="kpi-card kpi-card-clickable"
             onClick={() => {
@@ -758,7 +758,7 @@ export const ProjectsPage: React.FC = () => {
                         <span className="proj-card-name">{r.name}</span>
                       </Tooltip>
                       {r.code && (
-                        <Tag size="small" type="light" color="blue">
+                        <Tag size="small" type="light" color="blue" style={{ flexShrink: 0 }}>
                           {r.code}
                         </Tag>
                       )}
@@ -767,7 +767,7 @@ export const ProjectsPage: React.FC = () => {
                           size="small"
                           type="solid"
                           color="indigo"
-                          style={{ cursor: 'pointer' }}
+                          style={{ cursor: 'pointer', flexShrink: 0 }}
                           onClick={() => openManage(r, 'repos')}
                         >
                           多仓库 · {r.repo_count || 0} 仓
@@ -805,7 +805,7 @@ export const ProjectsPage: React.FC = () => {
                       <span className="proj-meta-label">
                         <IconBranch size="small" /> 默认分支
                       </span>
-                      <Space spacing={6}>
+                      <Space spacing={6} wrap style={{ justifyContent: 'flex-end', minWidth: 0 }}>
                         <Tag size="small" color="cyan" type="light">
                           {r.default_branch || 'main'}
                         </Tag>
@@ -883,9 +883,9 @@ export const ProjectsPage: React.FC = () => {
                   {/* Grouped Flow Switches */}
                   <div className="proj-card-switches">{renderFlowSwitches(r)}</div>
 
-                  {/* Clean Action Footer */}
+                  {/* Clean Action Footer (responsive wrap, never overflows card) */}
                   <div className="proj-card-footer">
-                    <Space spacing={6}>
+                    <div className="proj-card-footer-group">
                       <Button
                         size="small"
                         theme="light"
@@ -895,6 +895,11 @@ export const ProjectsPage: React.FC = () => {
                       >
                         全景规划
                       </Button>
+                      {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
+                        <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
+                          仓库 ({r.repo_count || 0})
+                        </Button>
+                      )}
                       {r.test_start_cmd && (
                         <Button
                           size="small"
@@ -907,7 +912,7 @@ export const ProjectsPage: React.FC = () => {
                           启测试
                         </Button>
                       )}
-                      {r.test_env_url && (
+                      {r.test_env_url && !canManageRow(r) && (
                         <Button
                           size="small"
                           theme="borderless"
@@ -917,25 +922,18 @@ export const ProjectsPage: React.FC = () => {
                           打开测试
                         </Button>
                       )}
-                    </Space>
-                    <Space spacing={4}>
-                      {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
-                        <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
-                          仓库 ({r.repo_count || 0})
+                    </div>
+                    {canManageRow(r) && (
+                      <div className="proj-card-footer-group">
+                        <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
+                          治理与发布
                         </Button>
-                      )}
-                      {canManageRow(r) && (
-                        <>
-                          <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
-                            治理与发布
-                          </Button>
-                          <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                            编辑
-                          </Button>
-                          {renderMoreMenu(r)}
-                        </>
-                      )}
-                    </Space>
+                        <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                          编辑
+                        </Button>
+                        {renderMoreMenu(r)}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
