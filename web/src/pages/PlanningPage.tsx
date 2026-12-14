@@ -31,7 +31,6 @@ import {
   IconDownload,
   IconEdit,
   IconHistory,
-  IconPlay,
   IconPlus,
   IconRefresh,
   IconSave,
@@ -120,7 +119,6 @@ export const PlanningPage: React.FC = () => {
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
   const [unassigned, setUnassigned] = useState<NonNullable<ProjectEpic['requirements']>>([]);
   const [detailReqId, setDetailReqId] = useState<number | null>(null);
-  const [runningQA, setRunningQA] = useState(false);
 
   // Epic create/edit modal
   const [epicModalOpen, setEpicModalOpen] = useState(false);
@@ -535,18 +533,6 @@ export const PlanningPage: React.FC = () => {
     loadAll();
   };
 
-  const handleRunEpicQA = async () => {
-    setRunningQA(true);
-    try {
-      const res = await api.qaRunTests(projectId, {});
-      notifyJobStarted(res.job);
-      loadProjectJobs();
-      Toast.success('已启动后台全量自动化回归测试，可在顶部「后台任务」或质量测试中心查看进度与截图');
-    } finally {
-      setRunningQA(false);
-    }
-  };
-
   const openReleaseModal = async (ep: ProjectEpic) => {
     setReleaseEpic(ep);
     setReleaseOpen(true);
@@ -636,11 +622,11 @@ export const PlanningPage: React.FC = () => {
 
   return (
     <div>
-      {/* Top Toolbar */}
+      {/* Top Toolbar (context-aware by active tab) */}
       <div className="page-toolbar">
         <Space wrap spacing={10}>
           <Typography.Title heading={4} style={{ margin: 0 }}>
-            项目全景需求规划（PRD & 史诗）
+            全景需求规划
           </Typography.Title>
           <Select
             style={{ width: 210 }}
@@ -662,19 +648,55 @@ export const PlanningPage: React.FC = () => {
           <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          {canManage && (
+          {canManage && activeTab === 'prd' && (
             <>
               <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap} disabled={!projectId}>
                 AI 反推全景 PRD
               </Button>
-              <Button icon={<IconBolt />} type="secondary" theme="solid" onClick={() => openDecomposeModal({ docId: activeDocId })} disabled={!projectId}>
-                AI 一键拆解需求
-              </Button>
-              <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
-                新建史诗 Epic
+              <Button icon={<IconPlus />} theme="solid" onClick={() => setNewDocOpen(true)} disabled={!projectId}>
+                新建章节
               </Button>
             </>
           )}
+          {canManage && activeTab === 'epics' && (
+            <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
+              新建史诗 Epic
+            </Button>
+          )}
+        </Space>
+      </div>
+
+      {/* Compact Workflow Guide Strip */}
+      <div
+        style={{
+          marginBottom: 12,
+          padding: '8px 12px',
+          borderRadius: 8,
+          background: 'var(--app-subtle-bg)',
+          border: '1px solid var(--app-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+          fontSize: 12.5,
+          color: 'var(--semi-color-text-2)',
+        }}
+      >
+        <span>
+          <b style={{ color: 'var(--semi-color-text-0)' }}>流转定位：</b>
+          智能会话探讨沉淀 → 本页维护「全景 PRD 章节」与「史诗里程碑」→ 拆解子需求进入「需求看板」研发 → 质量测试中心回归验收 → 归档版本发布说明
+        </span>
+        <Space spacing={6}>
+          <Button size="small" theme="borderless" onClick={() => navigate('/smart-chat')}>
+            去智能会话
+          </Button>
+          <Button size="small" theme="borderless" onClick={() => navigate(`/?project_id=${projectId}`)}>
+            去需求看板
+          </Button>
+          <Button size="small" theme="borderless" onClick={() => navigate(`/qa?project_id=${projectId}`)}>
+            去测试中心
+          </Button>
         </Space>
       </div>
 
@@ -885,7 +907,7 @@ export const PlanningPage: React.FC = () => {
                               icon={<IconBolt />}
                               onClick={() => openDecomposeModal({ docId: activeDoc.id })}
                             >
-                              拆解此章
+                              拆解此章为需求
                             </Button>
                           </>
                         )}
@@ -947,7 +969,17 @@ export const PlanningPage: React.FC = () => {
           <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
             {epics.length === 0 ? (
               <Card style={{ textAlign: 'center', padding: 36 }}>
-                <Empty description="暂无史诗/版本里程碑，可点击右上角「新建史诗 Epic」或「AI 一键拆解需求」" />
+                <Empty description="暂无史诗/版本里程碑，你可以手工创建版本里程碑，或基于全景 PRD 一键拆解生成史诗与子需求" />
+                {canManage && (
+                  <Space style={{ marginTop: 16 }}>
+                    <Button theme="solid" icon={<IconPlus />} onClick={openCreateEpic} disabled={!projectId}>
+                      新建史诗 Epic
+                    </Button>
+                    <Button theme="light" type="secondary" icon={<IconBolt />} onClick={() => openDecomposeModal()} disabled={!projectId}>
+                      从 PRD 一键拆解并建史诗
+                    </Button>
+                  </Space>
+                )}
               </Card>
             ) : (
               epics.map((ep) => {
@@ -988,11 +1020,8 @@ export const PlanningPage: React.FC = () => {
                         <Button size="small" theme="light" type="primary" icon={<IconSend />} onClick={() => openReleaseModal(ep)}>
                           版本发布 & Release Note
                         </Button>
-                        <Button size="small" theme="light" icon={<IconApps />} onClick={() => navigate(`/?epic_id=${ep.id}`)}>
-                          看看板
-                        </Button>
-                        <Button size="small" theme="light" icon={<IconPlay />} loading={runningQA} onClick={handleRunEpicQA}>
-                          回归测试
+                        <Button size="small" theme="light" icon={<IconApps />} onClick={() => navigate(`/?project_id=${projectId}&epic_id=${ep.id}`)}>
+                          需求看板
                         </Button>
                         {canManage && (
                           <>

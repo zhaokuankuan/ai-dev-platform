@@ -28,12 +28,16 @@ import {
 } from '../constants/requirement';
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { RequirementFormModal } from '../components/RequirementFormModal';
+import { RequirementsPage } from './RequirementsPage';
 import { useUIStore } from '../stores/uiStore';
+import { useAuthStore } from '../stores/authStore';
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
+  const { hasPerm } = useAuthStore();
+  const canCreateReq = hasPerm('requirement:create');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
   const [epicFilter, setEpicFilter] = useState<number | undefined>(() => {
@@ -50,7 +54,11 @@ export const DashboardPage: React.FC = () => {
   const [includeDraft, setIncludeDraft] = useState(false);
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState('board');
+  const [tab, setTab] = useState<string>(() => {
+    const qTab = searchParams.get('tab');
+    return qTab && ['board', 'list', 'gantt', 'analytics'].includes(qTab) ? qTab : 'board';
+  });
+  const [listRefreshTick, setListRefreshTick] = useState(0);
 
   const [highlightId, setHighlightId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
@@ -64,6 +72,17 @@ export const DashboardPage: React.FC = () => {
     const qEpic = Number(searchParams.get('epic_id') || 0);
     if (qEpic > 0 && qEpic !== epicFilter) {
       setEpicFilter(qEpic);
+    }
+    const qTab = searchParams.get('tab');
+    if (qTab && ['board', 'list', 'gantt', 'analytics'].includes(qTab) && qTab !== tab) {
+      setTab(qTab);
+    }
+    const qReq = Number(searchParams.get('req_id') || 0);
+    if (qReq > 0) {
+      setDetailId(qReq);
+      const next = new URLSearchParams(searchParams);
+      next.delete('req_id');
+      setSearchParams(next, { replace: true });
     }
   }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -156,7 +175,7 @@ export const DashboardPage: React.FC = () => {
       <div className="page-toolbar">
         <Space wrap>
           <Typography.Title heading={4} style={{ margin: 0 }}>
-            项目看板
+            需求看板
           </Typography.Title>
           <Select
             style={{ width: 220 }}
@@ -199,18 +218,31 @@ export const DashboardPage: React.FC = () => {
         </Space>
 
         <Space wrap>
-          <Checkbox checked={includeDraft} onChange={(e) => setIncludeDraft(!!e.target.checked)}>
-            显示草稿
-          </Checkbox>
-          <Checkbox checked={includeDeleted} onChange={(e) => setIncludeDeleted(!!e.target.checked)}>
-            显示回收站
-          </Checkbox>
-          <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
+          {tab === 'board' && (
+            <>
+              <Checkbox checked={includeDraft} onChange={(e) => setIncludeDraft(!!e.target.checked)}>
+                显示草稿
+              </Checkbox>
+              <Checkbox checked={includeDeleted} onChange={(e) => setIncludeDeleted(!!e.target.checked)}>
+                显示回收站
+              </Checkbox>
+            </>
+          )}
+          <Button
+            icon={<IconRefresh />}
+            onClick={() => {
+              loadAll();
+              setListRefreshTick((n) => n + 1);
+            }}
+            loading={loading}
+          >
             刷新
           </Button>
-          <Button theme="solid" icon={<IconPlus />} onClick={() => setCreateOpen(true)}>
-            录入需求
-          </Button>
+          {canCreateReq && (
+            <Button theme="solid" icon={<IconPlus />} onClick={() => setCreateOpen(true)}>
+              录入需求
+            </Button>
+          )}
         </Space>
       </div>
 
@@ -250,8 +282,17 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      <Tabs activeKey={tab} onChange={setTab}>
-        <TabPane tab="流转看板（FlowBoard）" itemKey="board">
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => {
+          setTab(k);
+          const next = new URLSearchParams(searchParams);
+          if (k === 'board') next.delete('tab');
+          else next.set('tab', k);
+          setSearchParams(next, { replace: true });
+        }}
+      >
+        <TabPane tab="流转看板" itemKey="board">
           <div style={{ paddingTop: 12 }}>
             {loading && columns.length === 0 ? (
               <div style={{ textAlign: 'center', padding: 60 }}>
@@ -451,6 +492,15 @@ export const DashboardPage: React.FC = () => {
           </div>
         </TabPane>
 
+        <TabPane tab="需求列表" itemKey="list">
+          <RequirementsPage
+            embedded
+            externalEpicId={epicFilter}
+            refreshSignal={listRefreshTick}
+            onChanged={loadAll}
+          />
+        </TabPane>
+
         <TabPane tab={`开发甘特图 (${ganttItems.length})`} itemKey="gantt">
           <div style={{ paddingTop: 14 }}>
             {ganttItems.length === 0 ? (
@@ -583,7 +633,10 @@ export const DashboardPage: React.FC = () => {
       <RequirementDetailDrawer
         reqId={detailId}
         onClose={() => setDetailId(null)}
-        onChanged={loadAll}
+        onChanged={() => {
+          loadAll();
+          setListRefreshTick((n) => n + 1);
+        }}
         onSelectReq={(id) => setDetailId(id)}
       />
 
@@ -595,6 +648,7 @@ export const DashboardPage: React.FC = () => {
         onSuccess={() => {
           setCreateOpen(false);
           loadAll();
+          setListRefreshTick((n) => n + 1);
         }}
       />
     </div>

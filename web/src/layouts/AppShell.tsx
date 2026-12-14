@@ -14,7 +14,6 @@ import {
   IconFolder,
   IconHistogram,
   IconKey,
-  IconList,
   IconMoon,
   IconSafe,
   IconSend,
@@ -58,12 +57,11 @@ const NAV_GROUPS: NavGroup[] = [
     accent: 'blue',
     icon: <IconApps />,
     items: [
-      { key: '/', text: '项目看板', path: '/', icon: <IconApps />, perm: 'dashboard:view' },
+      { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
       { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment />, perm: 'requirement:smart_chat' },
       { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile />, perm: 'planning:view' },
-      { key: '/requirements', text: '需求开发', path: '/requirements', icon: <IconList />, perm: 'requirement:view' },
+      { key: '/', text: '需求看板', path: '/', icon: <IconApps />, perm: ['dashboard:view', 'requirement:view'] },
       { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle />, perm: 'qa:view' },
-      { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
     ],
   },
   {

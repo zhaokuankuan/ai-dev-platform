@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Button, Empty, Spin } from '@douyinfe/semi-ui';
 import { IconSafe } from '@douyinfe/semi-icons';
 import { useAuthStore } from './stores/authStore';
@@ -7,7 +7,6 @@ import { getStoredToken } from './api/client';
 import { AppShell } from './layouts/AppShell';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { RequirementsPage } from './pages/RequirementsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { PlanningPage } from './pages/PlanningPage';
 import { QACenterPage } from './pages/QACenterPage';
@@ -74,7 +73,7 @@ const RequirePerm: React.FC<{ perm: string | string[]; children: React.ReactNode
           description={`当前账号缺少所需权限（${perms.join(' / ')}），请联系系统管理员分配角色或返回项目看板。`}
         >
           <Button theme="solid" type="primary" onClick={() => navigate('/')}>
-            返回项目看板
+            返回需求看板
           </Button>
         </Empty>
       </div>
@@ -83,15 +82,24 @@ const RequirePerm: React.FC<{ perm: string | string[]; children: React.ReactNode
   return <>{children}</>;
 };
 
+const RequirementsRedirect: React.FC = () => {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  if (!params.get('tab')) {
+    params.set('tab', 'list');
+  }
+  return <Navigate to={`/?${params.toString()}`} replace />;
+};
+
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<ProtectedLayout />}>
-          <Route index element={<DashboardPage />} />
+          <Route index element={<RequirePerm perm={['dashboard:view', 'requirement:view']}><DashboardPage /></RequirePerm>} />
           <Route path="planning" element={<RequirePerm perm="planning:view"><PlanningPage /></RequirePerm>} />
-          <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsPage /></RequirePerm>} />
+          <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsRedirect /></RequirePerm>} />
           <Route path="qa" element={<RequirePerm perm="qa:view"><QACenterPage /></RequirePerm>} />
           <Route path="projects" element={<RequirePerm perm="project:view"><ProjectsPage /></RequirePerm>} />
           <Route path="smart-chat" element={<RequirePerm perm="requirement:smart_chat"><SmartChatPage /></RequirePerm>} />

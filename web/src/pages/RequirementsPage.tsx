@@ -17,14 +17,27 @@ import { RequirementFormModal } from '../components/RequirementFormModal';
 import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 
-export const RequirementsPage: React.FC = () => {
+export interface RequirementsPageProps {
+  embedded?: boolean;
+  externalEpicId?: number;
+  refreshSignal?: number;
+  onChanged?: () => void;
+}
+
+export const RequirementsPage: React.FC<RequirementsPageProps> = ({
+  embedded = false,
+  externalEpicId,
+  refreshSignal = 0,
+  onChanged,
+}) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const { hasPerm } = useAuthStore();
   const canCreateReq = hasPerm('requirement:create');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
-  const [epicFilter, setEpicFilter] = useState<number | undefined>(undefined);
+  const [epicFilter, setEpicFilter] = useState<number | undefined>(externalEpicId);
+  const effectiveEpicId = embedded ? externalEpicId : epicFilter;
   const [tags, setTags] = useState<RequirementTag[]>([]);
   const [items, setItems] = useState<RequirementItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -42,6 +55,7 @@ export const RequirementsPage: React.FC = () => {
   const [editTarget, setEditTarget] = useState<RequirementItem | null>(null);
 
   useEffect(() => {
+    if (embedded) return;
     if (!selectedProjectId) {
       setEpics([]);
       setEpicFilter(undefined);
@@ -51,7 +65,7 @@ export const RequirementsPage: React.FC = () => {
       .planListEpics(selectedProjectId)
       .then((r) => setEpics(r.items || []))
       .catch(() => setEpics([]));
-  }, [selectedProjectId]);
+  }, [embedded, selectedProjectId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,7 +75,7 @@ export const RequirementsPage: React.FC = () => {
         api.listTags(),
         api.listRequirements({
           project_id: selectedProjectId,
-          epic_id: epicFilter,
+          epic_id: effectiveEpicId,
           keyword: keyword.trim() || undefined,
           statuses: statusFilter,
           category: catFilter,
@@ -79,13 +93,14 @@ export const RequirementsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId, epicFilter, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
+  }, [selectedProjectId, effectiveEpicId, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, refreshSignal]);
 
   useEffect(() => {
+    if (embedded) return;
     const pid = Number(searchParams.get('project_id') || 0);
     const rid = Number(searchParams.get('req_id') || 0);
     if (pid > 0 && pid !== selectedProjectId) {
@@ -97,7 +112,7 @@ export const RequirementsPage: React.FC = () => {
       next.delete('req_id');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, selectedProjectId, setSelectedProjectId, setSearchParams]);
+  }, [embedded, searchParams, selectedProjectId, setSelectedProjectId, setSearchParams]);
 
   const handleBatchStartDev = async () => {
     const ids = selectedRowKeys.map(Number);
@@ -109,6 +124,7 @@ export const RequirementsPage: React.FC = () => {
     }
     setSelectedRowKeys([]);
     load();
+    onChanged?.();
   };
 
   const handleBatchRelease = async () => {
@@ -117,38 +133,43 @@ export const RequirementsPage: React.FC = () => {
     Toast.success(`批量发布上线成功 ${res.succeeded} 条`);
     setSelectedRowKeys([]);
     load();
+    onChanged?.();
   };
 
   return (
-    <div>
-      <div className="page-toolbar">
+    <div style={embedded ? { paddingTop: 12 } : undefined}>
+      <div className="page-toolbar" style={embedded ? { marginBottom: 12 } : undefined}>
         <Space wrap>
-          <Typography.Title heading={4} style={{ margin: 0 }}>
-            需求开发
-          </Typography.Title>
-          <Select
-            style={{ width: 190 }}
-            placeholder="全部项目"
-            showClear
-            value={selectedProjectId}
-            onChange={(v) => {
-              setSelectedProjectId(v ? Number(v) : undefined);
-              setEpicFilter(undefined);
-            }}
-            optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
-          />
-          {selectedProjectId && epics.length > 0 && (
-            <Select
-              style={{ width: 190 }}
-              placeholder="按史诗筛选"
-              showClear
-              value={epicFilter}
-              onChange={(v) => setEpicFilter(v ? Number(v) : undefined)}
-              optionList={epics.map((ep) => ({
-                value: ep.id,
-                label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
-              }))}
-            />
+          {!embedded && (
+            <>
+              <Typography.Title heading={4} style={{ margin: 0 }}>
+                需求开发
+              </Typography.Title>
+              <Select
+                style={{ width: 190 }}
+                placeholder="全部项目"
+                showClear
+                value={selectedProjectId}
+                onChange={(v) => {
+                  setSelectedProjectId(v ? Number(v) : undefined);
+                  setEpicFilter(undefined);
+                }}
+                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+              {selectedProjectId && epics.length > 0 && (
+                <Select
+                  style={{ width: 190 }}
+                  placeholder="按史诗筛选"
+                  showClear
+                  value={epicFilter}
+                  onChange={(v) => setEpicFilter(v ? Number(v) : undefined)}
+                  optionList={epics.map((ep) => ({
+                    value: ep.id,
+                    label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
+                  }))}
+                />
+              )}
+            </>
           )}
           <Select
             style={{ width: 140 }}
@@ -206,20 +227,24 @@ export const RequirementsPage: React.FC = () => {
           >
             导出 CSV
           </Button>
-          <Button icon={<IconRefresh />} onClick={load} loading={loading}>
-            刷新
-          </Button>
-          {canCreateReq && (
-            <Button
-              theme="solid"
-              icon={<IconPlus />}
-              onClick={() => {
-                setEditTarget(null);
-                setModalOpen(true);
-              }}
-            >
-              录入需求
-            </Button>
+          {!embedded && (
+            <>
+              <Button icon={<IconRefresh />} onClick={load} loading={loading}>
+                刷新
+              </Button>
+              {canCreateReq && (
+                <Button
+                  theme="solid"
+                  icon={<IconPlus />}
+                  onClick={() => {
+                    setEditTarget(null);
+                    setModalOpen(true);
+                  }}
+                >
+                  录入需求
+                </Button>
+              )}
+            </>
           )}
         </Space>
       </div>
@@ -372,7 +397,10 @@ export const RequirementsPage: React.FC = () => {
       <RequirementDetailDrawer
         reqId={detailId}
         onClose={() => setDetailId(null)}
-        onChanged={load}
+        onChanged={() => {
+          load();
+          onChanged?.();
+        }}
         onSelectReq={(id) => setDetailId(id)}
       />
 
@@ -385,6 +413,7 @@ export const RequirementsPage: React.FC = () => {
         onSuccess={() => {
           setModalOpen(false);
           load();
+          onChanged?.();
         }}
       />
     </div>
