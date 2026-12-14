@@ -48,6 +48,7 @@ import {
   ProjectItem,
   ProjectMemberView,
   ProjectStackTemplate,
+  ProjectsSummary,
 } from '../api/client';
 import { v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
@@ -67,6 +68,7 @@ export const ProjectsPage: React.FC = () => {
   const canCreateProj = hasPerm('project:create');
   const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
   const [items, setItems] = useState<ProjectItem[]>([]);
+  const [summary, setSummary] = useState<ProjectsSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [viewMode, setViewMode] = useState<'card' | 'list'>(() => {
@@ -143,6 +145,7 @@ export const ProjectsPage: React.FC = () => {
     try {
       const res = await api.listProjects({ keyword: keyword.trim() || undefined });
       setItems(res.items);
+      if (res.summary) setSummary(res.summary);
     } catch {
       // handled
     } finally {
@@ -486,6 +489,59 @@ export const ProjectsPage: React.FC = () => {
           )}
         </Space>
       </div>
+
+      {/* Visible Projects Summary Row: Projects / Requirements / Development / Testing */}
+      {summary && (
+        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginBottom: 16 }}>
+          <div className="kpi-card">
+            <div className="kpi-label">可见项目概览</div>
+            <div className="kpi-value">
+              {summary.active_projects}{' '}
+              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>
+                进行中 / 共 {summary.total_projects} 个
+              </span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+              已归档 {summary.archived_projects} 个 · 测试环境在线 {summary.healthy_test_envs} 个
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div className="kpi-label">需求整体情况</div>
+            <div className="kpi-value" style={{ color: '#2563eb' }}>
+              {summary.total_reqs}{' '}
+              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>条需求</span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+              待审核 {summary.pending_review_reqs} · 已完成 {summary.completed_reqs}（完成率{' '}
+              {summary.total_reqs > 0 ? Math.round((summary.completed_reqs * 100) / summary.total_reqs) : 0}%）
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div className="kpi-label">开发交付进展</div>
+            <div className="kpi-value" style={{ color: '#7c3aed' }}>
+              {summary.in_dev_reqs}{' '}
+              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>开发中</span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+              开发待审 {summary.dev_pending_reqs} · 待上线 {summary.pending_release_reqs}
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div className="kpi-label">测试与质量情况</div>
+            <div className="kpi-value" style={{ color: '#10b981' }}>
+              {summary.testing_reqs}{' '}
+              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>待测试</span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+              自动化用例 {summary.total_test_cases} 条 · 回归通过率{' '}
+              {summary.total_test_items > 0 ? `${summary.test_pass_rate}%` : '暂无记录'}
+            </div>
+          </div>
+        </div>
+      )}
 
       {viewMode === 'card' ? (
         loading && items.length === 0 ? (

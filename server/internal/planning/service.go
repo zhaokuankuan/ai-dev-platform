@@ -37,6 +37,29 @@ type standardChapter struct {
 	Template   string
 }
 
+var StandardDocTypes = []string{"overview", "business_flow", "modules", "architecture", "roadmap"}
+
+func IsStandardDocType(docType string) bool {
+	for _, t := range StandardDocTypes {
+		if t == docType {
+			return true
+		}
+	}
+	return false
+}
+
+func StandardChapterByType(proj *model.Project, docType string) (standardChapter, bool) {
+	if proj == nil {
+		proj = &model.Project{}
+	}
+	for _, ch := range defaultChapters(proj) {
+		if ch.DocType == docType {
+			return ch, true
+		}
+	}
+	return standardChapter{}, false
+}
+
 func defaultChapters(proj *model.Project) []standardChapter {
 	return []standardChapter{
 		{
@@ -69,6 +92,47 @@ func fallback(s, def string) string {
 	return strings.TrimSpace(s)
 }
 
+// EnsureStandardDocs ensures all 5 standard PRD chapters exist for a project (strictly 1 per type, never duplicating).
+func (s *Service) EnsureStandardDocs(tenantID, projectID uint64, userName string) ([]model.ProjectDoc, error) {
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, errors.New("项目不存在")
+	}
+	var existing []model.ProjectDoc
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND doc_type IN ?", tenantID, proj.ID, StandardDocTypes).
+		Order("sort ASC, id ASC").Find(&existing).Error
+	hasType := map[string]bool{}
+	for _, d := range existing {
+		hasType[d.DocType] = true
+	}
+	for _, ch := range defaultChapters(&proj) {
+		if hasType[ch.DocType] {
+			continue
+		}
+		doc := model.ProjectDoc{
+			TenantID:      tenantID,
+			ProjectID:     proj.ID,
+			Title:         ch.Title,
+			DocType:       ch.DocType,
+			ContentMD:     ch.Template,
+			Version:       1,
+			PinnedToAI:    ch.PinnedToAI,
+			Sort:          ch.Sort,
+			UpdatedByName: userName,
+		}
+		if err := s.db.Create(&doc).Error; err == nil {
+			_ = s.db.Create(&model.ProjectDocRevision{
+				TenantID: tenantID, DocID: doc.ID, Version: 1, Title: doc.Title, ContentMD: doc.ContentMD,
+				ChangeNote: "初始化标准全景 PRD 模板", ChangedByName: userName,
+			}).Error
+		}
+	}
+	var docs []model.ProjectDoc
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND doc_type IN ?", tenantID, proj.ID, StandardDocTypes).
+		Order("sort ASC, id ASC").Find(&docs).Error
+	return docs, nil
+}
+
 // InitStandardDocs seeds 5 standard PRD chapters & starter Epics for a project if none exist yet.
 func (s *Service) InitStandardDocs(tenantID, projectID uint64, userName string) ([]model.ProjectDoc, []model.ProjectEpic, error) {
 	var proj model.Project
@@ -76,28 +140,8 @@ func (s *Service) InitStandardDocs(tenantID, projectID uint64, userName string) 
 		return nil, nil, errors.New("项目不存在")
 	}
 
-	var docCnt int64
-	s.db.Model(&model.ProjectDoc{}).Where("tenant_id = ? AND project_id = ?", tenantID, proj.ID).Count(&docCnt)
-	if docCnt == 0 {
-		for _, ch := range defaultChapters(&proj) {
-			doc := model.ProjectDoc{
-				TenantID:      tenantID,
-				ProjectID:     proj.ID,
-				Title:         ch.Title,
-				DocType:       ch.DocType,
-				ContentMD:     ch.Template,
-				Version:       1,
-				PinnedToAI:    ch.PinnedToAI,
-				Sort:          ch.Sort,
-				UpdatedByName: userName,
-			}
-			if err := s.db.Create(&doc).Error; err == nil {
-				_ = s.db.Create(&model.ProjectDocRevision{
-					TenantID: tenantID, DocID: doc.ID, Version: 1, Title: doc.Title, ContentMD: doc.ContentMD,
-					ChangeNote: "初始化标准全景 PRD 模板", ChangedByName: userName,
-				}).Error
-			}
-		}
+	if _, err := s.EnsureStandardDocs(tenantID, projectID, userName); err != nil {
+		return nil, nil, err
 	}
 
 	var epicCnt int64
@@ -1521,6 +1565,287 @@ func (s *Service) ApplySmartMergeUpdates(tenantID uint64, userName string, proje
 		return nil, errors.New("未更新任何有效章节")
 	}
 	return updatedDocs, nil
+}
+
+// ImportDocumentToPRD parses an uploaded .md/.docx/.doc/.txt document and distributes/merges its content
+// into the project's 5 standard PRD chapter types (strictly 1 per type) using the 2-stage AI pipeline.
+func (s *Service) ImportDocumentToPRD(
+	tenantID, userID uint64,
+	userName string,
+	projectID uint64,
+	filename, docText, mode string,
+	onProgress func(string),
+) (map[string]any, error) {
+	if s.llmSvc == nil {
+		return nil, errors.New("LLM 服务未初始化")
+	}
+	report := func(msg string) {
+		if onProgress != nil && strings.TrimSpace(msg) != "" {
+			onProgress(msg)
+		}
+	}
+	docText = strings.TrimSpace(docText)
+	if docText == "" {
+		return nil, errors.New("导入文档正文为空")
+	}
+	if mode != "overwrite" {
+		mode = "merge"
+	}
+
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, errors.New("项目不存在")
+	}
+
+	report("正在校验并初始化 5 大标准全景 PRD 章节槽位...")
+	docs, err := s.EnsureStandardDocs(tenantID, projectID, userName)
+	if err != nil {
+		return nil, err
+	}
+	// Keep strictly 1 chapter per standard type
+	docByType := map[string]model.ProjectDoc{}
+	docByID := map[uint64]model.ProjectDoc{}
+	orderedDocs := make([]model.ProjectDoc, 0, len(StandardDocTypes))
+	for _, d := range docs {
+		if !IsStandardDocType(d.DocType) {
+			continue
+		}
+		if _, dup := docByType[d.DocType]; dup {
+			continue
+		}
+		docByType[d.DocType] = d
+		docByID[d.ID] = d
+		orderedDocs = append(orderedDocs, d)
+	}
+	if len(orderedDocs) == 0 {
+		return nil, errors.New("未找到标准全景 PRD 章节")
+	}
+
+	ch, err := s.llmSvc.ResolveChannel(tenantID, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	// Trim ultra-long source doc gracefully while keeping beginning & end
+	sourceForAI := docText
+	if r := []rune(sourceForAI); len(r) > 20000 {
+		sourceForAI = string(r[:14000]) + "\n\n...(中段篇幅略，已保留首尾核心内容)...\n\n" + string(r[len(r)-5500:])
+	}
+
+	var dirSb strings.Builder
+	for _, d := range orderedDocs {
+		dirSb.WriteString(fmt.Sprintf("- doc_id=%d | 类型=%s | 标题=「%s」 | 当前版本=v%d\n  现有内容摘要：%s\n\n",
+			d.ID, d.DocType, d.Title, d.Version, truncateRunes(d.ContentMD, 500)))
+	}
+
+	// Stage 1: Lightweight routing across ONLY the 5 standard PRD types
+	report(fmt.Sprintf("阶段 1/2：正在分析导入文档「%s」，自动归类到 5 大标准 PRD 章节...", filename))
+	routePrompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师。用户上传了一份外部需求文档「%s」，请完成【第 1 阶段 · 章节归类路由】：
+通读整份导入文档，判断文档内容应当补充归类到以下 5 个标准全景 PRD 章节中的哪几个，并给出每章应抽取/补充的重点内容清单（**不要在此步骤输出完整正文**）。
+
+【严格规则】
+1. 只能从下面给定的 5 个标准章节 doc_id 中选择，严禁新增其他章节或不存在的 doc_id！每个类型仅保留 1 篇。
+2. 只列出导入文档中确实包含相关信息的章节；文档里完全没涉及的章节不要放入 targets。
+3. 严格只输出如下紧凑合法 JSON 对象：
+{
+  "overall_summary": "一句话总结该文档的主要内容以及归类补充到了哪几个标准章节",
+  "targets": [
+    {
+      "doc_id": 1,
+      "reason": "该文档哪部分内容匹配本章节（简短一句话）",
+      "focus": "需从导入文档抽取并融合到本章节的具体要点（50~200字）"
+    }
+  ]
+}
+
+【项目 5 大标准全景 PRD 章节目录】
+%s
+
+【用户导入的文档内容（%s）】
+%s`, proj.Name, filename, dirSb.String(), filename, sourceForAI)
+
+	routeCtx, routeCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	routeRes, err := s.llmSvc.StreamChat(routeCtx, ch, "", []llm.ChatMessage{
+		{Role: "system", Content: "你是资深产品架构师。阶段 1 只输出紧凑的 5 章节归类路由 JSON，严格合法 JSON。"},
+		{Role: "user", Content: routePrompt},
+	}, nil)
+	routeCancel()
+	if err != nil {
+		return nil, fmt.Errorf("导入文档归类分析失败：%w", err)
+	}
+	_ = s.llmSvc.RecordUsage(context.Background(), tenantID, projectID, 0, userID, "prd_import_doc", routeRes.ModelName, routeRes.Usage)
+
+	type routeTarget struct {
+		DocID  uint64 `json:"doc_id"`
+		Reason string `json:"reason"`
+		Focus  string `json:"focus"`
+	}
+	var routeParsed struct {
+		OverallSummary string        `json:"overall_summary"`
+		Targets        []routeTarget `json:"targets"`
+	}
+	if err := json.Unmarshal([]byte(extractJSONBlock(routeRes.Content, '{', '}')), &routeParsed); err != nil {
+		return nil, fmt.Errorf("AI 文档归类解析失败，请重试（片段：%s）", truncateRunes(routeRes.Content, 180))
+	}
+
+	seen := map[uint64]bool{}
+	validTargets := make([]routeTarget, 0, len(routeParsed.Targets))
+	for _, t := range routeParsed.Targets {
+		if _, ok := docByID[t.DocID]; !ok || seen[t.DocID] {
+			continue
+		}
+		seen[t.DocID] = true
+		validTargets = append(validTargets, t)
+	}
+	if len(validTargets) == 0 {
+		return nil, errors.New("未从导入文档中识别出可归类到 5 大标准 PRD 章节的有效内容")
+	}
+
+	// Stage 2: Concurrent per-chapter pure-Markdown synthesis
+	totalTargets := len(validTargets)
+	report(fmt.Sprintf("阶段 2/2：已归类命中 %d/5 个标准章节，正在逐章解析补充内容...", totalTargets))
+
+	mergeRule := "保留原章节中仍然有效的既有规格内容（剔除纯占位符如「待补充」），将导入文档中的对应内容自然融入相应小节并优化排版。"
+	if mode == "overwrite" {
+		mergeRule = "以本次导入文档中与本章节相关的核心内容为主导，完整重构并输出本章节的正式 PRD 规格。"
+	}
+
+	type chRes struct {
+		item   *ApplySmartMergeItem
+		update *SmartMergeChapterUpdate
+		err    error
+		title  string
+	}
+	results := make([]chRes, totalTargets)
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	doneCnt := 0
+
+	for idx, tgt := range validTargets {
+		wg.Add(1)
+		go func(i int, target routeTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			orig := docByID[target.DocID]
+			mu.Lock()
+			report(fmt.Sprintf("阶段 2/2：正在解析补充（已完成 %d/%d）：「%s」...", doneCnt, totalTargets, orig.Title))
+			mu.Unlock()
+
+			chPrompt := fmt.Sprintf(`你是项目「%s」的首席产品架构师，请将用户导入文档「%s」中的相关内容整理并写入标准全景 PRD 章节：**「%s」**（类型：%s）。
+
+【归类重点】
+- 命中说明：%s
+- 抽取与补充要点：%s
+
+【融合策略】
+- %s
+- 使用清晰、专业、结构化的正式 PRD Markdown（层级标题、业务规则列表、状态/角色/字段表格、边界异常约束）。
+- 只保留属于本章节职责范围的内容，不要把其他章节的内容整段复制进来。
+- 严格按以下双段分隔格式输出（禁止输出 JSON，禁止用三反引号包裹整体）：
+
+===CHANGES===
+- 本次从导入文档补充的要点 1
+- 本次从导入文档补充的要点 2
+===CONTENT===
+（此处直接输出更新后的本章节完整正式 PRD Markdown 正文）
+
+【原章节当前内容（v%d）】
+%s
+
+【用户导入文档内容（%s）】
+%s`, proj.Name, filename, orig.Title, orig.DocType,
+				fallback(strings.TrimSpace(target.Reason), "导入文档包含本章节规格"),
+				fallback(strings.TrimSpace(target.Focus), "提取导入文档中属于本章节的核心产品规格"),
+				mergeRule, orig.Version,
+				truncateRunes(orig.ContentMD, 6000),
+				filename, sourceForAI)
+
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 120*time.Second)
+			res2, err2 := s.llmSvc.StreamChat(ctx2, ch, "", []llm.ChatMessage{
+				{Role: "system", Content: "你是资深产品架构师，擅长将外部需求文档解析整理为标准 PRD Markdown 章节。严格按 ===CHANGES=== 与 ===CONTENT=== 分隔输出。"},
+				{Role: "user", Content: chPrompt},
+			}, nil)
+			cancel2()
+			if err2 != nil {
+				results[i] = chRes{err: err2, title: orig.Title}
+				return
+			}
+			_ = s.llmSvc.RecordUsage(context.Background(), tenantID, projectID, 0, userID, "prd_import_doc", res2.ModelName, res2.Usage)
+
+			changes, updatedMD := parseChapterRewriteOutput(res2.Content, target.Reason)
+			if strings.TrimSpace(updatedMD) == "" {
+				results[i] = chRes{err: errors.New("生成正文为空"), title: orig.Title}
+				return
+			}
+			note := fmt.Sprintf("导入文档「%s」自动解析补充", filename)
+			if len(changes) > 0 {
+				note += "：" + truncateRunes(strings.Join(changes, "；"), 100)
+			}
+			results[i] = chRes{
+				title: orig.Title,
+				item: &ApplySmartMergeItem{
+					DocID:            orig.ID,
+					UpdatedContentMD: updatedMD,
+					ChangeNote:       note,
+				},
+				update: &SmartMergeChapterUpdate{
+					DocID:             orig.ID,
+					Title:             orig.Title,
+					DocType:           orig.DocType,
+					CurrentVersion:    orig.Version,
+					Reason:            strings.TrimSpace(target.Reason),
+					Changes:           changes,
+					OriginalContentMD: orig.ContentMD,
+					UpdatedContentMD:  updatedMD,
+				},
+			}
+			mu.Lock()
+			doneCnt++
+			report(fmt.Sprintf("阶段 2/2：已完成 %d/%d 章（「%s」解析完成）...", doneCnt, totalTargets, orig.Title))
+			mu.Unlock()
+		}(idx, tgt)
+	}
+	wg.Wait()
+
+	applyItems := make([]ApplySmartMergeItem, 0, totalTargets)
+	updates := make([]SmartMergeChapterUpdate, 0, totalTargets)
+	var failedNotes []string
+	for _, r := range results {
+		if r.item != nil && r.update != nil {
+			applyItems = append(applyItems, *r.item)
+			updates = append(updates, *r.update)
+		} else if r.err != nil {
+			failedNotes = append(failedNotes, fmt.Sprintf("「%s」:%v", r.title, r.err))
+		}
+	}
+	if len(applyItems) == 0 {
+		return nil, fmt.Errorf("导入文档解析补充失败：%s", strings.Join(failedNotes, "；"))
+	}
+
+	report(fmt.Sprintf("正在将解析结果写入 %d 个标准全景 PRD 章节（自动保留修订历史）...", len(applyItems)))
+	updatedDocs, err := s.ApplySmartMergeUpdates(tenantID, userName, projectID, filename, applyItems)
+	if err != nil {
+		return nil, err
+	}
+	updatedTitles := make([]string, 0, len(updatedDocs))
+	for _, ud := range updatedDocs {
+		updatedTitles = append(updatedTitles, fmt.Sprintf("%s(v%d)", ud.Title, ud.Version))
+	}
+	summary := strings.TrimSpace(routeParsed.OverallSummary)
+	if summary == "" {
+		summary = fmt.Sprintf("已解析文档「%s」并自动补充至 %d 个标准全景 PRD 章节", filename, len(updatedDocs))
+	}
+	return map[string]any{
+		"filename":        filename,
+		"mode":            mode,
+		"overall_summary": summary,
+		"updated_count":   len(updatedDocs),
+		"updated_titles":  updatedTitles,
+		"updates":         updates,
+	}, nil
 }
 
 func extractJSONBlock(s string, openCh, closeCh byte) string {

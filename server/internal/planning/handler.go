@@ -2,6 +2,7 @@ package planning
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -50,6 +51,7 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/docs/ai-bootstrap", h.requireProjPerm(auth.PermPlanningManage), h.aiBootstrapPRD)
 	api.POST("/projects/:id/docs/smart-merge", h.requireProjPerm(auth.PermPlanningManage), h.smartMergeChatToPRD)
 	api.POST("/projects/:id/docs/apply-smart-merge", h.requireProjPerm(auth.PermPlanningManage), h.applySmartMergePRD)
+	api.POST("/projects/:id/docs/import", h.requireProjPerm(auth.PermPlanningManage), h.importDocToPRD)
 	api.POST("/projects/:id/docs/:docId/sync-from-req", h.requireProjPerm(auth.PermPlanningManage), h.syncFromReq)
 
 	// Project Epics / Milestones & AI Decompose
@@ -88,22 +90,34 @@ func (h *Handler) createDoc(c *gin.Context) {
 		httpx.BadRequest(c, "文档标题必填")
 		return
 	}
-	if body.DocType == "" {
-		body.DocType = "prd"
+	if !IsStandardDocType(body.DocType) {
+		httpx.BadRequest(c, "全景 PRD 仅支持 5 种标准章节类型（overview / business_flow / modules / architecture / roadmap）")
+		return
 	}
-	pinned := true
+	var dupCnt int64
+	h.db.Model(&model.ProjectDoc{}).
+		Where("tenant_id = ? AND project_id = ? AND doc_type = ?", p.User.TenantID, pid, body.DocType).
+		Count(&dupCnt)
+	if dupCnt > 0 {
+		httpx.BadRequest(c, "该标准类型的全景文档已存在，每个类型仅允许保留 1 篇，请直接编辑对应章节")
+		return
+	}
+	var proj model.Project
+	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error
+	stdCh, _ := StandardChapterByType(&proj, body.DocType)
+	pinned := stdCh.PinnedToAI
 	if body.PinnedToAI != nil {
 		pinned = *body.PinnedToAI
 	}
 	doc := model.ProjectDoc{
 		TenantID:      p.User.TenantID,
 		ProjectID:     pid,
-		Title:         strings.TrimSpace(body.Title),
-		DocType:       body.DocType,
+		Title:         stdCh.Title,
+		DocType:       stdCh.DocType,
 		ContentMD:     body.ContentMD,
 		Version:       1,
 		PinnedToAI:    pinned,
-		Sort:          body.Sort,
+		Sort:          stdCh.Sort,
 		UpdatedByName: p.User.Nickname,
 	}
 	if err := h.db.Create(&doc).Error; err != nil {
@@ -140,11 +154,14 @@ func (h *Handler) updateDoc(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&body)
 	contentChanged := false
-	if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
-		doc.Title = strings.TrimSpace(*body.Title)
-	}
-	if body.DocType != nil && *body.DocType != "" {
-		doc.DocType = *body.DocType
+	isStd := IsStandardDocType(doc.DocType)
+	if !isStd {
+		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
+			doc.Title = strings.TrimSpace(*body.Title)
+		}
+		if body.DocType != nil && *body.DocType != "" {
+			doc.DocType = *body.DocType
+		}
 	}
 	if body.ContentMD != nil && *body.ContentMD != doc.ContentMD {
 		doc.ContentMD = *body.ContentMD
@@ -177,6 +194,15 @@ func (h *Handler) updateDoc(c *gin.Context) {
 func (h *Handler) deleteDoc(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	docID, _ := strconv.ParseUint(c.Param("docId"), 10, 64)
+	var doc model.ProjectDoc
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, docID).First(&doc).Error; err != nil {
+		httpx.NotFound(c, "文档不存在")
+		return
+	}
+	if IsStandardDocType(doc.DocType) {
+		httpx.BadRequest(c, "默认 5 大标准全景文档章节不可删除，仅支持编辑或补充内容")
+		return
+	}
 	_ = h.db.Where("tenant_id = ? AND doc_id = ?", p.User.TenantID, docID).Delete(&model.ProjectDocRevision{}).Error
 	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, docID).Delete(&model.ProjectDoc{}).Error
 	httpx.OK(c, gin.H{"ok": true})
@@ -715,4 +741,69 @@ func (h *Handler) applySmartMergePRD(c *gin.Context) {
 	}
 	h.audit.Record(c, "全景规划", "智能会话融合更新PRD", fmt.Sprintf("项目 #%d 自动融合更新 %d 个章节：%s", pid, len(updated), strings.Join(titles, "、")), "")
 	httpx.OK(c, gin.H{"updated_count": len(updated), "docs": updated})
+}
+
+func (h *Handler) importDocToPRD(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	fh, err := c.FormFile("file")
+	if err != nil || fh == nil {
+		httpx.BadRequest(c, "请上传 .md、.docx、.doc 或 .txt 文档文件")
+		return
+	}
+	if fh.Size > 15*1024*1024 {
+		httpx.BadRequest(c, "单个导入文档大小不能超过 15MB")
+		return
+	}
+	f, err := fh.Open()
+	if err != nil {
+		httpx.BadRequest(c, "读取上传文件失败")
+		return
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 15*1024*1024+1))
+	if err != nil {
+		httpx.BadRequest(c, "读取上传文件内容失败")
+		return
+	}
+	docText, err := ExtractImportedDocumentText(fh.Filename, raw)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	mode := strings.TrimSpace(c.PostForm("mode"))
+	if mode != "overwrite" {
+		mode = "merge"
+	}
+	filename := fh.Filename
+
+	if h.jobs == nil {
+		res, err := h.svc.ImportDocumentToPRD(p.User.TenantID, p.User.ID, p.User.Nickname, pid, filename, docText, mode, nil)
+		if err != nil {
+			httpx.BadRequest(c, err.Error())
+			return
+		}
+		h.audit.Record(c, "全景规划", "导入文档补充PRD", fmt.Sprintf("项目 #%d 导入「%s」完成", pid, filename), "")
+		httpx.OK(c, res)
+		return
+	}
+	tenantID, userID, userName := p.User.TenantID, p.User.ID, p.User.Nickname
+	job, err := h.jobs.Start(asyncjob.StartSpec{
+		TenantID:      tenantID,
+		ProjectID:     pid,
+		Kind:          asyncjob.KindPRDImportDoc,
+		Title:         fmt.Sprintf("导入文档「%s」解析补充全景 PRD", filename),
+		InitialMsg:    fmt.Sprintf("已提取文档正文（%d 字），正在归类并补充至 5 大标准全景 PRD 章节...", len([]rune(docText))),
+		TargetPath:    fmt.Sprintf("/planning?project_id=%d", pid),
+		CreatedBy:     userID,
+		CreatedByName: userName,
+	}, func(report func(string)) (any, error) {
+		return h.svc.ImportDocumentToPRD(tenantID, userID, userName, pid, filename, docText, mode, report)
+	})
+	if err != nil {
+		httpx.InternalError(c, "创建文档导入后台任务失败")
+		return
+	}
+	h.audit.Record(c, "全景规划", "导入文档补充PRD", fmt.Sprintf("项目 #%d 启动导入「%s」任务 #%d", pid, filename, job.ID), "")
+	httpx.OK(c, gin.H{"job": job, "async": true, "extracted_chars": len([]rune(docText))})
 }

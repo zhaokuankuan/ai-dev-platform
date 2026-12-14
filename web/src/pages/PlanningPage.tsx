@@ -36,6 +36,7 @@ import {
   IconSave,
   IconSend,
   IconTickCircle,
+  IconUpload,
 } from '@douyinfe/semi-icons';
 import {
   api,
@@ -57,15 +58,17 @@ import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
 
+const STANDARD_DOC_TYPES = ['overview', 'business_flow', 'modules', 'architecture', 'roadmap'] as const;
+
 const DOC_TYPE_LABELS: Record<string, string> = {
-  overview: '产品愿景与角色',
-  business_flow: '核心业务流程',
+  overview: '产品愿景与用户角色',
+  business_flow: '核心业务流程与规则',
   modules: '功能模块蓝图',
-  architecture: '数据与接口约定',
-  roadmap: '路线图与非功能',
-  release_note: '版本发布说明',
-  prd: '自定义 PRD',
+  architecture: '数据模型与接口约定',
+  roadmap: '非功能要求与版本路线图',
 };
+
+const isStandardDocType = (t?: string) => !!t && (STANDARD_DOC_TYPES as readonly string[]).includes(t);
 
 const EPIC_STATUS_META: Record<string, { label: string; color: 'blue' | 'cyan' | 'green' | 'grey' }> = {
   planning: { label: '规划中', color: 'blue' },
@@ -97,8 +100,6 @@ export const PlanningPage: React.FC = () => {
   // Docs state
   const [docs, setDocs] = useState<ProjectDoc[]>([]);
   const [activeDocId, setActiveDocId] = useState<number>(0);
-  const [editTitle, setEditTitle] = useState('');
-  const [editType, setEditType] = useState('prd');
   const [editContent, setEditContent] = useState('');
   const [editPinned, setEditPinned] = useState(true);
   const [changeNote, setChangeNote] = useState('');
@@ -106,14 +107,15 @@ export const PlanningPage: React.FC = () => {
   const [savingDoc, setSavingDoc] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
 
+  // Import Document (.md / .docx / .doc / .txt) modal
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importMode, setImportMode] = useState<'merge' | 'overwrite'>('merge');
+  const [importing, setImporting] = useState(false);
+
   // Revisions drawer
   const [revOpen, setRevOpen] = useState(false);
   const [revisions, setRevisions] = useState<ProjectDocRevision[]>([]);
-
-  // New Doc modal
-  const [newDocOpen, setNewDocOpen] = useState(false);
-  const [newDocTitle, setNewDocTitle] = useState('');
-  const [newDocType, setNewDocType] = useState('prd');
 
   // Epics state
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
@@ -192,15 +194,11 @@ export const PlanningPage: React.FC = () => {
   const selectDoc = useCallback((d: ProjectDoc | null) => {
     if (!d) {
       setActiveDocId(0);
-      setEditTitle('');
-      setEditType('prd');
       setEditContent('');
       setEditPinned(true);
       return;
     }
     setActiveDocId(d.id);
-    setEditTitle(d.title);
-    setEditType(d.doc_type);
     setEditContent(d.content_md);
     setEditPinned(d.pinned_to_ai);
     setChangeNote('');
@@ -211,12 +209,22 @@ export const PlanningPage: React.FC = () => {
     setLoading(true);
     try {
       const [dRes, eRes] = await Promise.all([api.planListDocs(projectId), api.planListEpics(projectId)]);
-      const dList = dRes.items || [];
-      setDocs(dList);
+      const rawList = dRes.items || [];
+      // Strictly keep 1 chapter per standard PRD type in canonical order
+      const seenType = new Set<string>();
+      const stdList: ProjectDoc[] = [];
+      for (const t of STANDARD_DOC_TYPES) {
+        const hit = rawList.find((x) => x.doc_type === t);
+        if (hit && !seenType.has(t)) {
+          seenType.add(t);
+          stdList.push(hit);
+        }
+      }
+      setDocs(stdList);
       setEpics(eRes.items || []);
       setUnassigned(eRes.unassigned_requirements || []);
       const targetId = preferDocId !== undefined ? preferDocId : activeDocId;
-      const cur = dList.find((x) => x.id === targetId) || dList[0] || null;
+      const cur = stdList.find((x) => x.id === targetId) || stdList[0] || null;
       selectDoc(cur);
     } finally {
       setLoading(false);
@@ -264,7 +272,7 @@ export const PlanningPage: React.FC = () => {
     if (!projectId) return;
     try {
       const res = await api.listJobs(
-        { project_id: projectId, kind: 'ai_decompose,ai_bootstrap_prd,prd_sync,qa_run', limit: 8 },
+        { project_id: projectId, kind: 'ai_decompose,ai_bootstrap_prd,prd_sync,prd_import_doc,qa_run', limit: 8 },
         true
       );
       setProjJobs(res.items || []);
@@ -322,7 +330,7 @@ export const PlanningPage: React.FC = () => {
       const job = (e as CustomEvent<AsyncJob>).detail;
       if (!job || job.project_id !== projectId) return;
       loadProjectJobs();
-      if (job.kind === 'ai_bootstrap_prd' || job.kind === 'prd_sync') {
+      if (job.kind === 'ai_bootstrap_prd' || job.kind === 'prd_sync' || job.kind === 'prd_import_doc') {
         loadAll();
       }
       if (job.kind === 'ai_decompose' && activeDecJobId === job.id) {
@@ -344,17 +352,37 @@ export const PlanningPage: React.FC = () => {
     setSavingDoc(true);
     try {
       const updated = await api.planUpdateDoc(projectId, activeDoc.id, {
-        title: editTitle.trim() || activeDoc.title,
-        doc_type: editType,
         content_md: editContent,
         pinned_to_ai: editPinned,
-        change_note: changeNote.trim() || '更新全景文档',
+        change_note: changeNote.trim() || '补充/更新全景文档正文',
       });
       Toast.success(`已保存「${updated.title}」(v${updated.version})`);
       setChangeNote('');
       await loadAll();
     } finally {
       setSavingDoc(false);
+    }
+  };
+
+  const handleImportDoc = async () => {
+    if (!projectId) {
+      Toast.warning('请先选择项目');
+      return;
+    }
+    if (!importFile) {
+      Toast.warning('请选择要导入的 .md、.docx 或 .doc 文档');
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await api.planImportDoc(projectId, importFile, importMode);
+      notifyJobStarted(res.job);
+      Toast.success(`已读取「${importFile.name}」（${res.extracted_chars || 0} 字），后台正在自动解析并归类补充至 5 大标准章节`);
+      setImportOpen(false);
+      setImportFile(null);
+      loadProjectJobs();
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -622,7 +650,7 @@ export const PlanningPage: React.FC = () => {
 
   return (
     <div>
-      {/* Top Toolbar (context-aware by active tab) */}
+      {/* Top Toolbar: Clean project selector & refresh only; tab actions stay inside each tab */}
       <div className="page-toolbar">
         <Space wrap spacing={10}>
           <Typography.Title heading={4} style={{ margin: 0 }}>
@@ -641,28 +669,13 @@ export const PlanningPage: React.FC = () => {
             optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
           <Tag size="small" color="blue" type="light">
-            {docs.length} 章节 PRD · {epics.length} 个史诗
+            {docs.length}/5 标准章节 · {epics.length} 个史诗
           </Tag>
         </Space>
         <Space wrap spacing={8}>
           <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>
-          {canManage && activeTab === 'prd' && (
-            <>
-              <Button icon={<IconBolt />} theme="light" loading={bootstrapping} onClick={handleAIBootstrap} disabled={!projectId}>
-                AI 反推全景 PRD
-              </Button>
-              <Button icon={<IconPlus />} theme="solid" onClick={() => setNewDocOpen(true)} disabled={!projectId}>
-                新建章节
-              </Button>
-            </>
-          )}
-          {canManage && activeTab === 'epics' && (
-            <Button icon={<IconPlus />} theme="solid" onClick={openCreateEpic} disabled={!projectId}>
-              新建史诗 Epic
-            </Button>
-          )}
         </Space>
       </div>
 
@@ -775,39 +788,49 @@ export const PlanningPage: React.FC = () => {
       })()}
 
       <Tabs type="line" activeKey={activeTab} onChange={setActiveTab}>
-        {/* Tab 1: Panorama PRD Docs */}
-        <TabPane tab={`全景需求文档 PRD (${docs.length})`} itemKey="prd">
+        {/* Tab 1: Panorama PRD Docs (5 Standard Types, 1 per type, locked title/type) */}
+        <TabPane tab={`全景需求文档 PRD (${docs.length}/5)`} itemKey="prd">
           {docs.length === 0 ? (
             <Card style={{ marginTop: 12, textAlign: 'center', padding: 36 }}>
-              <Empty description="该项目尚未建立全景需求文档（PRD），你可以一键生成 5 章节标准模板，或让 AI 基于已有需求自动反推生成" />
+              <Empty description="该项目尚未初始化 5 大标准全景 PRD 章节，可一键初始化标准结构、直接导入 Word/Markdown 文档解析填充，或让 AI 基于已有需求反推生成" />
               {canManage && (
-                <Space style={{ marginTop: 16 }}>
+                <Space style={{ marginTop: 16 }} wrap>
                   <Button theme="solid" onClick={handleInitTemplate}>
-                    初始化 5 章节标准 PRD 模板
+                    初始化 5 大标准 PRD 章节
+                  </Button>
+                  <Button theme="light" type="primary" icon={<IconUpload />} onClick={() => setImportOpen(true)}>
+                    导入文档 (.md / .docx / .doc)
                   </Button>
                   <Button theme="light" icon={<IconBolt />} loading={bootstrapping} onClick={handleAIBootstrap}>
-                    AI 自动反推生成全景 PRD
+                    AI 反推填充
                   </Button>
                 </Space>
               )}
             </Card>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr', gap: 14, paddingTop: 12 }}>
-              {/* Left Chapter Tree */}
+            <div style={{ display: 'grid', gridTemplateColumns: '270px 1fr', gap: 14, paddingTop: 12 }}>
+              {/* Left Standard 5-Chapter Directory */}
               <Card
-                title="全景文档目录"
+                title="全景文档目录 (5 类标准)"
                 headerExtraContent={
                   canManage ? (
-                    <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setNewDocOpen(true)}>
-                      新建
+                    <Button
+                      size="small"
+                      theme="light"
+                      type="primary"
+                      icon={<IconUpload />}
+                      onClick={() => setImportOpen(true)}
+                    >
+                      导入文档
                     </Button>
                   ) : null
                 }
-                bodyStyle={{ padding: 8 }}
+                bodyStyle={{ padding: 10 }}
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {docs.map((d) => {
                     const active = d.id === activeDocId;
+                    const typeLabel = DOC_TYPE_LABELS[d.doc_type] || d.doc_type;
                     return (
                       <div
                         key={d.id}
@@ -824,35 +847,32 @@ export const PlanningPage: React.FC = () => {
                         }}
                       >
                         <div style={{ fontWeight: 600, fontSize: 13 }}>{d.title}</div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Space spacing={4}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <Space spacing={4} wrap>
+                            <Tag size="small" color="blue" type="light">{typeLabel}</Tag>
                             <Tag size="small" type="light">v{d.version}</Tag>
                             {d.pinned_to_ai && <Tag size="small" color="teal">注入AI</Tag>}
                           </Space>
-                          {canManage && (
-                            <Button
-                              size="small"
-                              type="danger"
-                              theme="borderless"
-                              icon={<IconDelete />}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                Modal.confirm({
-                                  title: `删除文档「${d.title}」？`,
-                                  onOk: async () => {
-                                    await api.planDeleteDoc(projectId, d.id);
-                                    Toast.success('已删除');
-                                    loadAll();
-                                  },
-                                });
-                              }}
-                            />
-                          )}
                         </div>
                       </div>
                     );
                   })}
                 </div>
+                {canManage && (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--app-border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {docs.length < STANDARD_DOC_TYPES.length && (
+                      <Button block size="small" theme="light" onClick={handleInitTemplate}>
+                        补齐缺失标准章节 ({docs.length}/5)
+                      </Button>
+                    )}
+                    <Button block size="small" theme="borderless" icon={<IconBolt />} loading={bootstrapping} onClick={handleAIBootstrap}>
+                      AI 反推已有需求补充 PRD
+                    </Button>
+                    <Typography.Text type="tertiary" size="small" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                      5 类标准章节各唯一对应 1 篇，名称与类型已锁定；支持直接编辑正文或导入 .md / .docx / .doc 自动解析归类补充。
+                    </Typography.Text>
+                  </div>
+                )}
               </Card>
 
               {/* Right Editor / Preview */}
@@ -860,14 +880,18 @@ export const PlanningPage: React.FC = () => {
                 <Card bodyStyle={{ padding: 16 }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                      <Space wrap>
-                        <Input value={editTitle} onChange={setEditTitle} style={{ width: 260, fontWeight: 600 }} />
-                        <Select
-                          value={editType}
-                          onChange={(v) => setEditType(String(v))}
-                          style={{ width: 150 }}
-                          optionList={Object.entries(DOC_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
-                        />
+                      <Space wrap spacing={8}>
+                        <Typography.Title heading={5} style={{ margin: 0 }}>
+                          {activeDoc.title}
+                        </Typography.Title>
+                        <Tag color="blue" type="light">
+                          {DOC_TYPE_LABELS[activeDoc.doc_type] || activeDoc.doc_type}
+                        </Tag>
+                        {isStandardDocType(activeDoc.doc_type) && (
+                          <Tag size="small" color="grey" type="ghost">
+                            标准章节（名称/类型锁定）
+                          </Tag>
+                        )}
                         <Space spacing={5}>
                           <Switch size="small" checked={editPinned} onChange={handleTogglePinned} />
                           <Typography.Text size="small" type="secondary">自动注入 AI 上下文</Typography.Text>
@@ -967,6 +991,16 @@ export const PlanningPage: React.FC = () => {
         {/* Tab 2: Epics & Milestones Roadmap */}
         <TabPane tab={`史诗与里程碑规划 (${epics.length})`} itemKey="epics">
           <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {canManage && epics.length > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <Typography.Text type="secondary" size="small">
+                  按版本里程碑组织大需求范围、跟踪整体进度与成本，并在版本验收后归档发布说明。
+                </Typography.Text>
+                <Button theme="solid" icon={<IconPlus />} onClick={openCreateEpic} disabled={!projectId}>
+                  新建史诗 Epic
+                </Button>
+              </div>
+            )}
             {epics.length === 0 ? (
               <Card style={{ textAlign: 'center', padding: 36 }}>
                 <Empty description="暂无史诗/版本里程碑，你可以手工创建版本里程碑，或基于全景 PRD 一键拆解生成史诗与子需求" />
@@ -1147,38 +1181,73 @@ export const PlanningPage: React.FC = () => {
         </TabPane>
       </Tabs>
 
-      {/* New Doc Modal */}
+      {/* Import Document (.md / .docx / .doc / .txt) Modal */}
       <Modal
-        title="新建全景文档章节"
-        visible={newDocOpen}
-        onCancel={() => setNewDocOpen(false)}
-        onOk={async () => {
-          if (!newDocTitle.trim()) {
-            Toast.warning('请填写文档标题');
-            return;
+        title="导入需求文档解析补充全景 PRD"
+        visible={importOpen}
+        onCancel={() => {
+          if (!importing) {
+            setImportOpen(false);
+            setImportFile(null);
           }
-          const created = await api.planCreateDoc(projectId, {
-            title: newDocTitle.trim(),
-            doc_type: newDocType,
-            content_md: `# ${newDocTitle.trim()}\n\n待补充章节正文...`,
-            pinned_to_ai: true,
-          });
-          Toast.success('章节已创建');
-          setNewDocOpen(false);
-          setNewDocTitle('');
-          setActiveDocId(created.id);
-          setPreviewMode(false);
-          loadAll(created.id);
         }}
+        confirmLoading={importing}
+        okText="开始解析并补充至标准章节"
+        onOk={handleImportDoc}
+        width={580}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <Input placeholder="章节标题（如：6. 权限矩阵与安全设计）" value={newDocTitle} onChange={setNewDocTitle} />
-          <Select
-            style={{ width: '100%' }}
-            value={newDocType}
-            onChange={(v) => setNewDocType(String(v))}
-            optionList={Object.entries(DOC_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <Banner
+            type="info"
+            fullMode={false}
+            description="支持导入 .md、.markdown、.docx、.doc、.txt 文档（≤15MB）。系统将在后台自动提取正文与表格，智能归类补充到左侧 5 大标准章节（每个类型严格仅保留 1 篇），并自动保存修订版本，随时可回滚。"
           />
+          <label
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              padding: '26px 16px',
+              borderRadius: 10,
+              border: '1.5px dashed var(--app-primary)',
+              background: 'var(--app-subtle-bg)',
+              cursor: 'pointer',
+              textAlign: 'center',
+            }}
+          >
+            <IconUpload size="extra-large" style={{ color: 'var(--app-primary)' }} />
+            <div style={{ fontWeight: 600, fontSize: 14 }}>
+              {importFile ? importFile.name : '点击选择本地文档文件（.md / .docx / .doc / .txt）'}
+            </div>
+            <Typography.Text type="tertiary" size="small">
+              {importFile
+                ? `文件大小 ${(importFile.size / 1024).toFixed(1)} KB · 点击可重新选择`
+                : '推荐优先使用 .md 或 .docx 格式，表格与多级标题解析更精准'}
+            </Typography.Text>
+            <input
+              type="file"
+              accept=".md,.markdown,.docx,.doc,.txt"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                setImportFile(f);
+              }}
+            />
+          </label>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>写入方式</div>
+            <Select
+              style={{ width: '100%' }}
+              value={importMode}
+              onChange={(v) => setImportMode(v === 'overwrite' ? 'overwrite' : 'merge')}
+              optionList={[
+                { value: 'merge', label: '增量补充融合（保留原章节有效内容，推荐）' },
+                { value: 'overwrite', label: '覆盖重写命中章节（以本次导入文档为准重构对应章节）' },
+              ]}
+            />
+          </div>
         </div>
       </Modal>
 

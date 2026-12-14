@@ -93,9 +93,28 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		return
 	}
 	q := h.db.Model(&model.Project{}).Where("tenant_id = ?", p.User.TenantID)
+	type projectsSummary struct {
+		TotalProjects      int64 `json:"total_projects"`
+		ActiveProjects     int64 `json:"active_projects"`
+		ArchivedProjects   int64 `json:"archived_projects"`
+		TotalReqs          int64 `json:"total_reqs"`
+		PendingReviewReqs  int64 `json:"pending_review_reqs"`
+		DevPendingReqs     int64 `json:"dev_pending_reqs"`
+		InDevReqs          int64 `json:"in_dev_reqs"`
+		PendingReleaseReqs int64 `json:"pending_release_reqs"`
+		TestingReqs        int64 `json:"testing_reqs"`
+		CompletedReqs      int64 `json:"completed_reqs"`
+		TotalTestCases     int64 `json:"total_test_cases"`
+		TotalTestRuns      int64 `json:"total_test_runs"`
+		PassedTestItems    int64 `json:"passed_test_items"`
+		TotalTestItems     int64 `json:"total_test_items"`
+		TestPassRate       int   `json:"test_pass_rate"`
+		HealthyTestEnvs    int64 `json:"healthy_test_envs"`
+	}
+	summary := projectsSummary{}
 	if !all {
 		if len(ids) == 0 {
-			httpx.OK(c, gin.H{"items": []any{}, "total": 0})
+			httpx.OK(c, gin.H{"items": []any{}, "total": 0, "summary": summary})
 			return
 		}
 		q = q.Where("id IN ?", ids)
@@ -112,6 +131,73 @@ func (h *Handler) ListProjects(c *gin.Context) {
 
 	var projects []model.Project
 	_ = q.Order("status ASC, id DESC").Find(&projects).Error
+
+	// Compute summary across all projects accessible to the current user (independent of keyword filter)
+	summaryProjQ := h.db.Model(&model.Project{}).Where("tenant_id = ?", p.User.TenantID)
+	if !all {
+		summaryProjQ = summaryProjQ.Where("id IN ?", ids)
+	}
+	var allVisibleProjs []model.Project
+	_ = summaryProjQ.Select("id, status, test_status").Find(&allVisibleProjs).Error
+	visibleProjIDs := make([]uint64, 0, len(allVisibleProjs))
+	for _, vp := range allVisibleProjs {
+		visibleProjIDs = append(visibleProjIDs, vp.ID)
+		summary.TotalProjects++
+		if vp.Status == model.ProjectStatusActive {
+			summary.ActiveProjects++
+		} else {
+			summary.ArchivedProjects++
+		}
+		if vp.TestStatus == "healthy" {
+			summary.HealthyTestEnvs++
+		}
+	}
+	if len(visibleProjIDs) > 0 {
+		type statusCnt struct {
+			Status int
+			Cnt    int64
+		}
+		var reqCounts []statusCnt
+		_ = h.db.Model(&model.Requirement{}).
+			Select("status, COUNT(*) AS cnt").
+			Where("tenant_id = ? AND project_id IN ? AND status != ?", p.User.TenantID, visibleProjIDs, model.ReqStatusDeleted).
+			Group("status").Scan(&reqCounts).Error
+		for _, rc := range reqCounts {
+			summary.TotalReqs += rc.Cnt
+			switch rc.Status {
+			case model.ReqStatusReviewPending:
+				summary.PendingReviewReqs += rc.Cnt
+			case model.ReqStatusDevPending:
+				summary.DevPendingReqs += rc.Cnt
+			case model.ReqStatusInDev:
+				summary.InDevReqs += rc.Cnt
+			case model.ReqStatusPendingRelease:
+				summary.PendingReleaseReqs += rc.Cnt
+			case model.ReqStatusTesting:
+				summary.TestingReqs += rc.Cnt
+			case model.ReqStatusCompleted:
+				summary.CompletedReqs += rc.Cnt
+			}
+		}
+		h.db.Model(&model.TestCase{}).
+			Where("tenant_id = ? AND project_id IN ?", p.User.TenantID, visibleProjIDs).
+			Count(&summary.TotalTestCases)
+		var runAgg struct {
+			RunCount int64
+			Passed   int64
+			Total    int64
+		}
+		_ = h.db.Model(&model.TestRun{}).
+			Select("COUNT(*) AS run_count, COALESCE(SUM(passed_count), 0) AS passed, COALESCE(SUM(total_count), 0) AS total").
+			Where("tenant_id = ? AND project_id IN ?", p.User.TenantID, visibleProjIDs).
+			Scan(&runAgg).Error
+		summary.TotalTestRuns = runAgg.RunCount
+		summary.PassedTestItems = runAgg.Passed
+		summary.TotalTestItems = runAgg.Total
+		if runAgg.Total > 0 {
+			summary.TestPassRate = int((runAgg.Passed*100 + runAgg.Total/2) / runAgg.Total)
+		}
+	}
 
 	type projectRow struct {
 		model.Project
@@ -198,7 +284,7 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			CreatorName:          userNames[proj.CreatedBy],
 		})
 	}
-	httpx.OK(c, gin.H{"items": items, "total": len(items)})
+	httpx.OK(c, gin.H{"items": items, "total": len(items), "summary": summary})
 }
 
 func (h *Handler) CreateProject(c *gin.Context) {

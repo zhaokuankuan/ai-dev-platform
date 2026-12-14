@@ -47,17 +47,29 @@ interface NavGroup {
   title: string;
   accent: 'blue' | 'purple' | 'teal' | 'amber';
   icon: React.ReactNode;
+  directPath?: string;
+  perm?: string | string[];
   items: NavEntry[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
+  {
+    key: '/projects',
+    title: '项目管理',
+    accent: 'teal',
+    icon: <IconFolder />,
+    directPath: '/projects',
+    perm: 'project:view',
+    items: [
+      { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
+    ],
+  },
   {
     key: 'group-delivery',
     title: '项目交付',
     accent: 'blue',
     icon: <IconApps />,
     items: [
-      { key: '/projects', text: '项目管理', path: '/projects', icon: <IconFolder />, perm: 'project:view' },
       { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment />, perm: 'requirement:smart_chat' },
       { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile />, perm: 'planning:view' },
       { key: '/', text: '需求看板', path: '/', icon: <IconApps />, perm: ['dashboard:view', 'requirement:view'] },
@@ -160,6 +172,21 @@ export const AppShell: React.FC = () => {
       visibleGroups.map((g) => {
         const isCurrentGroup = g.key === activeGroupKey;
         const isExpanded = openKeys.includes(g.key);
+        if (g.directPath) {
+          return {
+            itemKey: g.directPath,
+            icon: (
+              <span className={`app-nav-l1-icon accent-${g.accent} ${isCurrentGroup ? 'is-active-group' : ''}`}>
+                {g.icon}
+              </span>
+            ),
+            text: (
+              <span className={`app-nav-l1-label ${isCurrentGroup ? 'is-current-group' : ''}`}>
+                <span>{g.title}</span>
+              </span>
+            ),
+          };
+        }
         return {
           itemKey: g.key,
           icon: (
@@ -275,18 +302,24 @@ export const AppShell: React.FC = () => {
             </Tooltip>
             {activeEntry && (
               <div className="app-breadcrumb">
-                <span
-                  className="app-breadcrumb-group"
-                  onClick={() => {
-                    if (!siderCollapsed) {
-                      setOpenKeys([activeEntry.group.key]);
-                    }
-                  }}
-                >
-                  {activeEntry.group.title}
-                </span>
-                <IconChevronRight size="small" className="app-breadcrumb-sep" />
-                <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+                {activeEntry.group.directPath ? (
+                  <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+                ) : (
+                  <>
+                    <span
+                      className="app-breadcrumb-group"
+                      onClick={() => {
+                        if (!siderCollapsed) {
+                          setOpenKeys([activeEntry.group.key]);
+                        }
+                      }}
+                    >
+                      {activeEntry.group.title}
+                    </span>
+                    <IconChevronRight size="small" className="app-breadcrumb-sep" />
+                    <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+                  </>
+                )}
               </div>
             )}
           </div>

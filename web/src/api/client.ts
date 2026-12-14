@@ -119,6 +119,25 @@ export interface LoginConfig {
   version: string;
 }
 
+export interface ProjectsSummary {
+  total_projects: number;
+  active_projects: number;
+  archived_projects: number;
+  total_reqs: number;
+  pending_review_reqs: number;
+  dev_pending_reqs: number;
+  in_dev_reqs: number;
+  pending_release_reqs: number;
+  testing_reqs: number;
+  completed_reqs: number;
+  total_test_cases: number;
+  total_test_runs: number;
+  passed_test_items: number;
+  total_test_items: number;
+  test_pass_rate: number;
+  healthy_test_envs: number;
+}
+
 export interface ProjectItem {
   id: number;
   name: string;
@@ -773,7 +792,7 @@ export const api = {
   // Projects
   myProjects: () => http.get<never, ProjectItem[]>('/my/projects'),
   listProjects: (params?: { keyword?: string; status?: number }) =>
-    http.get<never, { items: ProjectItem[]; total: number }>('/projects', { params }),
+    http.get<never, { items: ProjectItem[]; total: number; summary?: ProjectsSummary }>('/projects', { params }),
   createProject: (data: Partial<ProjectItem>) => http.post<never, ProjectItem>('/projects', data),
   updateProject: (id: number, data: Partial<ProjectItem>) => http.put<never, ProjectItem>(`/projects/${id}`, data),
   archiveProject: (id: number) => http.post(`/projects/${id}/archive`),
@@ -881,6 +900,15 @@ export const api = {
     data: { chat_title?: string; items: { doc_id: number; updated_content_md: string; change_note?: string }[] }
   ) =>
     http.post<never, { updated_count: number; docs: ProjectDoc[] }>(`/projects/${pid}/docs/apply-smart-merge`, data),
+  planImportDoc: (pid: number, file: File, mode: 'merge' | 'overwrite' = 'merge') => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', mode);
+    return http.post<never, AsyncJobAck & { extracted_chars?: number }>(`/projects/${pid}/docs/import`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+    });
+  },
   planSyncFromReq: (pid: number, docId: number, requirement_id: number) =>
     http.post<never, AsyncJobAck>(`/projects/${pid}/docs/${docId}/sync-from-req`, { requirement_id }),
 
