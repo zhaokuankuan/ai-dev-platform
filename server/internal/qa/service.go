@@ -260,11 +260,13 @@ func (s *Service) RunTests(tenantID, userID uint64, userName string, req RunTest
 		return nil, nil, err
 	}
 
+	prevStatusByCaseID := map[uint64]string{}
 	var apiCases []model.TestCase
 	var unitCases []model.TestCase
 	var e2eCases []model.TestCase
 	var manualCases []model.TestCase
 	for _, tc := range cases {
+		prevStatusByCaseID[tc.ID] = tc.LastStatus
 		switch tc.CaseType {
 		case "api":
 			apiCases = append(apiCases, tc)
@@ -512,14 +514,62 @@ func (s *Service) RunTests(tenantID, userID uint64, userName string, req RunTest
 		items = append(items, it)
 	}
 
+	// Classify failures into New Failures vs Existing (Legacy) Failures & evaluate 3-tier QA Gate
+	newFailedCnt, existingFailedCnt := 0, 0
+	for i := range items {
+		if items[i].Status == "failed" {
+			if prevStatusByCaseID[items[i].CaseID] == "failed" {
+				items[i].FailureKind = "existing"
+				existingFailedCnt++
+			} else {
+				items[i].FailureKind = "new"
+				newFailedCnt++
+			}
+			_ = s.db.Model(&model.TestRunItem{}).Where("id = ?", items[i].ID).Update("failure_kind", items[i].FailureKind).Error
+		}
+	}
+	gateMode := strings.ToLower(strings.TrimSpace(proj.QAGateMode))
+	if gateMode == "" {
+		if proj.AutoSmokeTest {
+			gateMode = "block"
+		} else {
+			gateMode = "off"
+		}
+	}
+	gateDecision := "passed"
+	switch gateMode {
+	case "off":
+		gateDecision = "skipped"
+	case "observe":
+		if newFailedCnt > 0 {
+			gateDecision = "observed"
+		}
+	default: // block
+		if newFailedCnt > 0 {
+			gateDecision = "blocked"
+		}
+	}
+
 	ended := time.Now()
 	run.DurationMs = time.Since(tRunStart).Milliseconds()
 	run.PassedCount = passedCnt
 	run.FailedCount = failedCnt
+	run.NewFailedCount = newFailedCnt
+	run.ExistingFailedCount = existingFailedCnt
 	run.SkippedCount = skippedCnt
+	run.GateDecision = gateDecision
 	if failedCnt > 0 {
 		run.Status = "failed"
-		run.Summary = fmt.Sprintf("自动化测试未通过：共 %d 条（通过 %d / 失败 %d / 跳过 %d）", len(cases), passedCnt, failedCnt, skippedCnt)
+		gateNote := ""
+		if gateDecision == "observed" {
+			gateNote = " · 观察期放行"
+		} else if gateDecision == "blocked" {
+			gateNote = " · 质量闸门拦截"
+		} else if existingFailedCnt > 0 && newFailedCnt == 0 {
+			gateNote = " · 仅存量失败（不拦截）"
+		}
+		run.Summary = fmt.Sprintf("自动化测试未通过：共 %d 条（通过 %d / 新增失败 %d / 存量失败 %d / 跳过 %d%s）",
+			len(cases), passedCnt, newFailedCnt, existingFailedCnt, skippedCnt, gateNote)
 	} else {
 		run.Status = "passed"
 		run.Summary = fmt.Sprintf("自动化测试全部通过：共 %d 条（通过 %d / 跳过 %d，截图 %d 张）", len(cases), passedCnt, skippedCnt, len(allScreenshots))

@@ -35,8 +35,10 @@ func (h *Handler) registerDeliveryRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/environments/:envId/stop", h.stopProjectEnv)
 	api.GET("/projects/:id/deployments", h.listProjectDeployments)
 
-	// Item 7: Project Stack Templates
+	// Item 7: Project Stack Templates & Repo Baseline (CLAUDE.md + Git History Diff)
 	api.GET("/project-templates", h.listProjectTemplates)
+	api.GET("/projects/:id/baseline", h.getProjectBaseline)
+	api.GET("/projects/:id/baseline/diff", h.getProjectBaselineDiff)
 }
 
 func (h *Handler) getReqGitDiff(c *gin.Context) {

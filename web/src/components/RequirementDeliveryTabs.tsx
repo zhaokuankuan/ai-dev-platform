@@ -18,7 +18,7 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import { IconCode, IconPlus, IconRefresh, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
-import { api, GitDiffResp, RequirementTestReport } from '../api/client';
+import { api, GitDiffResp, QATestCase, QATestRun, QATestRunItem, RequirementTestReport } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
 
 // ==================== Item 1: Git Diff & One-Click Commit/Push Tab ====================
@@ -210,6 +210,14 @@ export const RequirementTestReportsTab: React.FC<{
   onUpdated?: () => void;
 }> = ({ reqId, initialReports, onUpdated }) => {
   const [reports, setReports] = useState<RequirementTestReport[]>(initialReports || []);
+  const [qaTimeline, setQaTimeline] = useState<{
+    gate_mode: string;
+    runs: QATestRun[];
+    latest_items: QATestRunItem[];
+    coverage: { case_type: string; total_cases: number; ran_cases: number; passed: number; failed: number }[];
+    created_cases: QATestCase[];
+  } | null>(null);
+  const [itemFilter, setItemFilter] = useState<'all' | 'new' | 'existing'>('all');
   const [loading, setLoading] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [status, setStatus] = useState('passed');
@@ -223,8 +231,12 @@ export const RequirementTestReportsTab: React.FC<{
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.listTestReports(reqId);
+      const [res, tl] = await Promise.all([
+        api.listTestReports(reqId),
+        api.reqQATimeline(reqId).catch(() => null),
+      ]);
       setReports(res.items || []);
+      setQaTimeline(tl);
     } finally {
       setLoading(false);
     }
@@ -233,6 +245,10 @@ export const RequirementTestReportsTab: React.FC<{
   useEffect(() => {
     if (initialReports) setReports(initialReports);
   }, [initialReports]);
+
+  useEffect(() => {
+    api.reqQATimeline(reqId).then(setQaTimeline).catch(() => setQaTimeline(null));
+  }, [reqId]);
 
   const handleCreate = async () => {
     if (!summary.trim()) {
@@ -274,6 +290,162 @@ export const RequirementTestReportsTab: React.FC<{
           </Button>
         </Space>
       </div>
+
+      {/* P0.3: Three-Tier QA Gate & 4-Type Coverage Timeline */}
+      {qaTimeline && (
+        <Card
+          title={
+            <Space spacing={8}>
+              <span>质量闸门与测试时间线</span>
+              <Tag
+                size="small"
+                color={qaTimeline.gate_mode === 'block' ? 'red' : qaTimeline.gate_mode === 'observe' ? 'orange' : 'grey'}
+                type="solid"
+              >
+                {qaTimeline.gate_mode === 'block'
+                  ? '强拦截闸门'
+                  : qaTimeline.gate_mode === 'observe'
+                    ? '观察期（记录放行）'
+                    : '闸门已关闭'}
+              </Tag>
+            </Space>
+          }
+          bodyStyle={{ padding: 12 }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {/* 4-Type Coverage Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
+              {[
+                { key: 'api', label: 'API 接口' },
+                { key: 'unit', label: '单元测试' },
+                { key: 'e2e', label: 'Playwright E2E' },
+                { key: 'manual', label: '人工清单' },
+              ].map((t) => {
+                const cov = qaTimeline.coverage?.find((c) => c.case_type === t.key);
+                return (
+                  <div
+                    key={t.key}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'var(--app-subtle-bg)',
+                      border: '1px solid var(--app-border)',
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)' }}>{t.label}</div>
+                    <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                      {cov?.total_cases || 0}{' '}
+                      <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>条用例</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 2 }}>
+                      通过 {cov?.passed || 0} · 失败 <span style={{ color: (cov?.failed || 0) > 0 ? '#ef4444' : undefined }}>{cov?.failed || 0}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Round-by-Round Runs */}
+            {qaTimeline.runs && qaTimeline.runs.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>多轮测试回归记录 ({qaTimeline.runs.length})</div>
+                {qaTimeline.runs.slice(0, 6).map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      border: '1px solid var(--app-border)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <Space spacing={6} wrap>
+                      <b>Run #{r.id}</b>
+                      <Tag size="small" color={r.status === 'passed' ? 'green' : 'red'} type="solid">
+                        {r.passed_count}/{r.total_count}
+                      </Tag>
+                      {(r.new_failed_count || 0) > 0 && (
+                        <Tag size="small" color="red" type="light">新增失败 {r.new_failed_count}</Tag>
+                      )}
+                      {(r.existing_failed_count || 0) > 0 && (
+                        <Tag size="small" color="grey" type="light">存量失败 {r.existing_failed_count}</Tag>
+                      )}
+                      {r.gate_decision && (
+                        <Tag
+                          size="small"
+                          color={r.gate_decision === 'passed' ? 'green' : r.gate_decision === 'blocked' ? 'red' : r.gate_decision === 'observed' ? 'orange' : 'grey'}
+                          type="light"
+                        >
+                          {r.gate_decision === 'passed' ? '闸门通过' : r.gate_decision === 'blocked' ? '闸门拦截' : r.gate_decision === 'observed' ? '观察放行' : '未启用'}
+                        </Tag>
+                      )}
+                      <span>{r.suite_name}</span>
+                    </Space>
+                    <Typography.Text type="tertiary" size="small">
+                      {formatDateTime(r.started_at)}
+                    </Typography.Text>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Typography.Text type="tertiary" size="small">
+                尚无关联自动化测试套件执行记录（可在「质量与测试中心」执行冒烟/全量回归）。
+              </Typography.Text>
+            )}
+
+            {/* Latest Failed Items Split */}
+            {qaTimeline.latest_items && qaTimeline.latest_items.some((x) => x.status === 'failed') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <Space spacing={6}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>最近一轮明细：</span>
+                  {(['all', 'new', 'existing'] as const).map((f) => (
+                    <Button
+                      key={f}
+                      size="small"
+                      theme={itemFilter === f ? 'solid' : 'light'}
+                      onClick={() => setItemFilter(f)}
+                    >
+                      {f === 'all' ? '全部失败' : f === 'new' ? '仅新增失败' : '仅存量失败'}
+                    </Button>
+                  ))}
+                </Space>
+                {qaTimeline.latest_items
+                  .filter((it) => {
+                    if (it.status !== 'failed') return false;
+                    if (itemFilter === 'new') return it.failure_kind !== 'existing';
+                    if (itemFilter === 'existing') return it.failure_kind === 'existing';
+                    return true;
+                  })
+                  .map((it) => (
+                    <div
+                      key={it.id}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 6,
+                        background: it.failure_kind === 'existing' ? 'var(--app-subtle-bg)' : 'rgba(239, 68, 68, 0.08)',
+                        border: '1px solid ' + (it.failure_kind === 'existing' ? 'var(--app-border)' : 'rgba(239, 68, 68, 0.25)'),
+                        fontSize: 12,
+                      }}
+                    >
+                      <Space spacing={6}>
+                        <Tag size="small" color={it.failure_kind === 'existing' ? 'grey' : 'red'} type="solid">
+                          {it.failure_kind === 'existing' ? '存量失败' : '新增失败'}
+                        </Tag>
+                        <b>{it.case_name}</b>
+                        {it.error_msg && <Typography.Text type="danger" size="small">{it.error_msg}</Typography.Text>}
+                      </Space>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
 
       {reports.length === 0 ? (
         <Empty description="暂无结构化验收测试报告" />

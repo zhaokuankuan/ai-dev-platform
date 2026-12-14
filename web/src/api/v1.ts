@@ -451,14 +451,17 @@ export const v1Api = {
   deleteSmartChat: (id: number) =>
     http.delete<never, { deleted: boolean; id: number }>(`/smart-chats/${id}`),
   sendSmartChatMessage: (id: number, content: string, tool_mode?: string) =>
-    http.post<never, SmartChatMessage>(`/smart-chats/${id}/messages`, { content, tool_mode }),
+    http.post<never, SmartChatMessage & { vaulted_env_keys?: string[] }>(`/smart-chats/${id}/messages`, { content, tool_mode }),
+  previewSmartChat: (id: number) =>
+    http.get<never, { chat: SmartChatItem; messages: SmartChatMessage[]; drafts: SmartChatDraft[] }>(`/smart-chats/${id}/preview`),
   stopSmartChat: (id: number) => http.post(`/smart-chats/${id}/stop`),
   retrySmartChat: (id: number) => http.post(`/smart-chats/${id}/retry`),
   updateSmartChatTitle: (id: number, title: string) => http.put(`/smart-chats/${id}/title`, { title }),
   updateSmartChatModel: (id: number, data: { channel_id?: number; model_name?: string; effort?: string; mode?: string; agent_id?: string; tool_mode?: string }) =>
     http.put(`/smart-chats/${id}/model`, data),
   toggleSmartChatArchive: (id: number, archived: boolean) => http.put(`/smart-chats/${id}/archive`, { archived }),
-  copySmartChat: (id: number) => http.post<never, SmartChatItem>(`/smart-chats/${id}/copy`),
+  copySmartChat: (id: number, opts?: { up_to_message_id?: number; up_to_seq?: number }) =>
+    http.post<never, SmartChatItem>(`/smart-chats/${id}/copy`, opts || {}),
   endSmartChatToolMode: (id: number) => http.post(`/smart-chats/${id}/tool-mode/end`),
   createDraft: (chatId: number, data: Partial<SmartChatDraft>) => http.post<never, SmartChatDraft>(`/smart-chats/${chatId}/drafts`, data),
   extractDrafts: (chatId: number) => http.post<never, { triggered: boolean }>(`/smart-chats/${chatId}/extract-drafts`),
@@ -472,7 +475,7 @@ export const v1Api = {
     ),
   enterDraft: (chatId: number, no: number, project_id?: number) =>
     http.post<never, { requirement_id: number }>(`/smart-chats/${chatId}/drafts/${no}/enter`, { project_id }),
-  createReqEdit: (chatId: number, data: { requirement_id: number; kind: string; summary: string; payload_json: string }) =>
+  createReqEdit: (chatId: number, data: { requirement_id: number; kind: string; summary: string; content_md?: string; prereq_ids?: number[]; payload_json?: string }) =>
     http.post<never, SmartChatReqEdit>(`/smart-chats/${chatId}/req-edits`, data),
   applyReqEdit: (chatId: number, no: number) => http.post(`/smart-chats/${chatId}/req-edits/${no}/apply`),
   abandonReqEdit: (chatId: number, no: number) => http.post(`/smart-chats/${chatId}/req-edits/${no}/abandon`),
@@ -548,7 +551,7 @@ export const v1Api = {
   createBypassRequest: (data: { requirement_id: number; session_name?: string; items: { key: string; label: string; reason: string }[] }) =>
     http.post<never, BypassAuthReq>('/bypass-auth-requests', data),
   decideBypassRequest: (id: number, decision: string, approved_keys: string[], note: string) =>
-    http.post(`/bypass-auth-requests/${id}/decide`, { decision, approved_keys, note }),
+    http.post<never, { request?: BypassAuthReq; resumed_run_id?: number }>(`/bypass-auth-requests/${id}/decide`, { decision, approved_keys, note }),
 
   // M3: MCP
   listMCPKeys: () => http.get<never, { items: MCPKeyItem[] }>('/my/mcp-keys'),
@@ -565,9 +568,13 @@ export const v1Api = {
 
   // M4: Complex Parallel
   getComplexProgress: (reqId: number) =>
-    http.get<never, { config: ComplexConfig; modules: ComplexModuleView[]; handoffs: ComplexHandoff[] }>(
-      `/requirements/${reqId}/complex-progress`
-    ),
+    http.get<never, {
+      config: ComplexConfig;
+      modules: ComplexModuleView[];
+      handoffs: (ComplexHandoff & { completed?: string[]; todo?: string[] })[];
+      runs?: (WorkflowRunItem & { context_pct?: number; is_closing_lane?: boolean })[];
+      bypass_requests?: BypassAuthReq[];
+    }>(`/requirements/${reqId}/complex-progress`),
   updateComplexConfig: (reqId: number, data: Partial<ComplexConfig>) => http.put(`/requirements/${reqId}/complex-config`, data),
   submitComplexPlan: (
     reqId: number,
@@ -607,14 +614,23 @@ export const v1Api = {
   revealEnvVar: (id: number) => http.post<never, { id: number; name: string; value: string }>(`/node-env/vars/${id}/reveal`),
   syncEnv: () => http.post<never, { pushed_nodes: number }>('/node-env/sync'),
 
-  // M4: IM Channels
-  listIMChannels: () => http.get<never, { items: IMChannelItem[] }>('/im-channels'),
+  // M4: IM Channels (16 events, mention rules & personal push channels)
+  listIMEventCatalog: () =>
+    http.get<never, { events: { key: string; label: string; group: string }[] }>('/im-channels/events'),
+  listIMChannels: () =>
+    http.get<never, { items: (IMChannelItem & { mention_rules?: { from_user_name: string; to_mention: string; note?: string }[] })[]; event_catalog?: { key: string; label: string; group: string }[] }>('/im-channels'),
   createIMChannel: (data: Record<string, unknown>) => http.post<never, IMChannelItem>('/im-channels', data),
   updateIMChannel: (id: number, data: Record<string, unknown>) => http.put<never, IMChannelItem>(`/im-channels/${id}`, data),
   deleteIMChannel: (id: number) => http.delete(`/im-channels/${id}`),
   testIMChannel: (id: number) => http.post<never, { ok: boolean; message?: string; error?: string }>(`/im-channels/${id}/test`),
   simulateIMInbound: (id: number, sender_name: string, content: string) =>
     http.post<never, { chat: SmartChatItem; message: SmartChatMessage }>(`/im-channels/${id}/inbound`, { sender_name, content }),
+  listMyIMChannels: () =>
+    http.get<never, { items: (IMChannelItem & { mention_rules?: { from_user_name: string; to_mention: string; note?: string }[] })[]; max_channels: number; event_catalog?: { key: string; label: string; group: string }[] }>('/my/im-channels'),
+  createMyIMChannel: (data: Record<string, unknown>) => http.post<never, IMChannelItem>('/my/im-channels', data),
+  updateMyIMChannel: (id: number, data: Record<string, unknown>) => http.put<never, IMChannelItem>(`/my/im-channels/${id}`, data),
+  deleteMyIMChannel: (id: number) => http.delete(`/my/im-channels/${id}`),
+  testMyIMChannel: (id: number) => http.post<never, { ok: boolean; message?: string; error?: string }>(`/my/im-channels/${id}/test`),
 
   // M4: Metering & Quotas
   usageOverview: (days = 30) =>

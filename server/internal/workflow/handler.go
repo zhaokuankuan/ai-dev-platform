@@ -732,6 +732,30 @@ func (h *Handler) decideBypassRequest(c *gin.Context) {
 		}
 	}
 
+	// Auto-resume blocked workflow run upon approval
+	var resumedRunID uint64
+	if (item.Status == "approved" || item.Status == "partial") && item.RequirementID > 0 {
+		var blockedRun model.WorkflowRun
+		if err := h.db.Where("tenant_id = ? AND requirement_id = ? AND status = ?", item.TenantID, item.RequirementID, model.WfRunAttention).
+			Order("id DESC").First(&blockedRun).Error; err == nil {
+			blockedRun.Status = model.WfRunRunning
+			blockedRun.BlockKind = 0
+			blockedRun.BlockReason = ""
+			_ = h.db.Save(&blockedRun).Error
+			resumedRunID = blockedRun.ID
+			_ = h.db.Create(&model.RequirementLog{
+				TenantID:      item.TenantID,
+				RequirementID: item.RequirementID,
+				ProjectID:     item.ProjectID,
+				Action:        "bypass_auth_resumed",
+				Note:          fmt.Sprintf("%s 批准高危扩展授权 #%d，工作流运行 #%d 已自动解除挂起并继续执行", p.User.Nickname, item.ID, blockedRun.ID),
+				CreatedBy:     p.User.ID,
+				CreatedByName: p.User.Nickname,
+				CreatedAt:     now,
+			}).Error
+		}
+	}
+
 	h.audit.Record(c, "workflow", "bypass_auth_decide", fmt.Sprintf("审批旁路授权 #%d -> %s", item.ID, item.Status), auth.SensitiveConfig)
-	httpx.OK(c, item)
+	httpx.OK(c, gin.H{"request": item, "resumed_run_id": resumedRunID})
 }

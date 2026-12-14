@@ -1,6 +1,7 @@
 package project
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/projects/init-local-repo", h.InitLocalRepo)
 	rg.POST("/projects", auth.RequireGlobalPerm(auth.PermProjectCreate), h.CreateProject)
 	rg.GET("/projects/:id", h.GetProject)
+	rg.GET("/projects/:id/pending-test-summary", h.PendingTestSummary)
 	rg.PUT("/projects/:id", h.UpdateProject)
 	rg.POST("/projects/:id/init-local-repo", h.InitLocalRepo)
 	rg.POST("/projects/:id/archive", h.ArchiveProject)
@@ -279,6 +281,7 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		if proj.PreferredAgentID != "" && h.IsAgentOnline != nil {
 			agentOnline = h.IsAgentOnline(proj.PreferredAgentID)
 		}
+		hydrateProjectFields(&proj)
 		items = append(items, projectRow{
 			Project:              proj,
 			MemberCount:          mc,
@@ -311,9 +314,12 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		SkipReview         bool   `json:"skip_review"`
 		AutoWorkflow       bool   `json:"auto_workflow"`
 		AutoStartDev       bool   `json:"auto_start_dev"`
-		AutoDeployTest     bool   `json:"auto_deploy_test"`
-		AutoSmokeTest      bool   `json:"auto_smoke_test"`
-		AutoGenTestCases   bool   `json:"auto_gen_test_cases"`
+		AutoDeployTest          bool              `json:"auto_deploy_test"`
+		AutoSmokeTest           bool              `json:"auto_smoke_test"`
+		AutoGenTestCases        bool              `json:"auto_gen_test_cases"`
+		QAGateMode              string            `json:"qa_gate_mode"`
+		WarnPendingTestOnCreate bool              `json:"warn_pending_test_on_create"`
+		WorkflowBindings        map[string]uint64 `json:"workflow_bindings"`
 		TestStartCmd       string `json:"test_start_cmd"`
 		TestStopCmd        string `json:"test_stop_cmd"`
 		TestEnvURL         string `json:"test_env_url"`
@@ -354,23 +360,34 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	if techStack == "" {
 		techStack = "custom"
 	}
+	qaGateMode := normalizeQAGateMode(req.QAGateMode, req.AutoSmokeTest)
+	wfBindJSON := ""
+	if len(req.WorkflowBindings) > 0 {
+		if b, err := json.Marshal(req.WorkflowBindings); err == nil {
+			wfBindJSON = string(b)
+		}
+	}
 	proj := model.Project{
-		TenantID:           p.User.TenantID,
-		Name:               strings.TrimSpace(req.Name),
-		Code:               strings.TrimSpace(req.Code),
-		Description:        strings.TrimSpace(req.Description),
-		Status:             model.ProjectStatusActive,
-		GitURL:             strings.TrimSpace(req.GitURL),
-		DefaultBranch:      branch,
-		LocalWorkdir:       strings.TrimSpace(req.LocalWorkdir),
-		PreferredAgentID:   strings.TrimSpace(req.PreferredAgentID),
-		EnableReleaseStage: enableRelease,
-		SkipReview:         req.SkipReview,
-		AutoWorkflow:       req.AutoWorkflow,
-		AutoStartDev:       req.AutoStartDev,
-		AutoDeployTest:     req.AutoDeployTest,
-		AutoSmokeTest:      req.AutoSmokeTest,
-		AutoGenTestCases:   req.AutoGenTestCases,
+		TenantID:                p.User.TenantID,
+		Name:                    strings.TrimSpace(req.Name),
+		Code:                    strings.TrimSpace(req.Code),
+		Description:             strings.TrimSpace(req.Description),
+		Status:                  model.ProjectStatusActive,
+		GitURL:                  strings.TrimSpace(req.GitURL),
+		DefaultBranch:           branch,
+		LocalWorkdir:            strings.TrimSpace(req.LocalWorkdir),
+		PreferredAgentID:        strings.TrimSpace(req.PreferredAgentID),
+		EnableReleaseStage:      enableRelease,
+		SkipReview:              req.SkipReview,
+		AutoWorkflow:            req.AutoWorkflow,
+		AutoStartDev:            req.AutoStartDev,
+		AutoDeployTest:          req.AutoDeployTest,
+		AutoSmokeTest:           qaGateMode != "off",
+		AutoGenTestCases:        req.AutoGenTestCases,
+		QAGateMode:              qaGateMode,
+		WarnPendingTestOnCreate: req.WarnPendingTestOnCreate,
+		WorkflowBindingsJSON:    wfBindJSON,
+		WorkflowBindings:        req.WorkflowBindings,
 		TestStartCmd:       strings.TrimSpace(req.TestStartCmd),
 		TestStopCmd:        strings.TrimSpace(req.TestStopCmd),
 		TestEnvURL:         strings.TrimSpace(req.TestEnvURL),
@@ -465,7 +482,60 @@ func (h *Handler) GetProject(c *gin.Context) {
 			permList = append(permList, k)
 		}
 	}
+	hydrateProjectFields(&proj)
 	httpx.OK(c, gin.H{"project": proj, "my_permissions": permList})
+}
+
+func hydrateProjectFields(proj *model.Project) {
+	if proj == nil {
+		return
+	}
+	proj.QAGateMode = normalizeQAGateMode(proj.QAGateMode, proj.AutoSmokeTest)
+	if strings.TrimSpace(proj.WorkflowBindingsJSON) != "" {
+		var m map[string]uint64
+		if json.Unmarshal([]byte(proj.WorkflowBindingsJSON), &m) == nil && len(m) > 0 {
+			proj.WorkflowBindings = m
+		}
+	}
+}
+
+func normalizeQAGateMode(mode string, legacySmoke bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off", "observe", "block":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		if legacySmoke {
+			return "block"
+		}
+		return "off"
+	}
+}
+
+func (h *Handler) PendingTestSummary(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
+		return
+	}
+	var count int64
+	h.db.Model(&model.Requirement{}).
+		Where("tenant_id = ? AND project_id = ? AND status = ?", p.User.TenantID, pid, model.ReqStatusTesting).
+		Count(&count)
+	var items []model.Requirement
+	if count > 0 {
+		_ = h.db.Select("id, title, developer_id, status_changed_at, updated_at").
+			Where("tenant_id = ? AND project_id = ? AND status = ?", p.User.TenantID, pid, model.ReqStatusTesting).
+			Order("status_changed_at ASC, id ASC").Limit(5).Find(&items).Error
+	}
+	httpx.OK(c, gin.H{
+		"project_id":                 proj.ID,
+		"project_name":               proj.Name,
+		"warn_pending_test_on_create": proj.WarnPendingTestOnCreate,
+		"count":                      count,
+		"items":                      items,
+	})
 }
 
 func (h *Handler) UpdateProject(c *gin.Context) {
@@ -492,9 +562,12 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		SkipReview         *bool   `json:"skip_review"`
 		AutoWorkflow       *bool   `json:"auto_workflow"`
 		AutoStartDev       *bool   `json:"auto_start_dev"`
-		AutoDeployTest     *bool   `json:"auto_deploy_test"`
-		AutoSmokeTest      *bool   `json:"auto_smoke_test"`
-		AutoGenTestCases   *bool   `json:"auto_gen_test_cases"`
+		AutoDeployTest          *bool             `json:"auto_deploy_test"`
+		AutoSmokeTest           *bool             `json:"auto_smoke_test"`
+		AutoGenTestCases        *bool             `json:"auto_gen_test_cases"`
+		QAGateMode              *string           `json:"qa_gate_mode"`
+		WarnPendingTestOnCreate *bool             `json:"warn_pending_test_on_create"`
+		WorkflowBindings        map[string]uint64 `json:"workflow_bindings"`
 		TestStartCmd       *string `json:"test_start_cmd"`
 		TestStopCmd        *string `json:"test_stop_cmd"`
 		TestEnvURL         *string `json:"test_env_url"`
@@ -549,6 +622,38 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.AutoSmokeTest != nil {
 		proj.AutoSmokeTest = *req.AutoSmokeTest
+		if req.QAGateMode == nil {
+			if *req.AutoSmokeTest {
+				if proj.QAGateMode == "" || proj.QAGateMode == "off" {
+					proj.QAGateMode = "block"
+				}
+			} else {
+				proj.QAGateMode = "off"
+			}
+		}
+	}
+	if req.QAGateMode != nil {
+		m := normalizeQAGateMode(*req.QAGateMode, proj.AutoSmokeTest)
+		proj.QAGateMode = m
+		proj.AutoSmokeTest = m != "off"
+	}
+	if req.WarnPendingTestOnCreate != nil {
+		proj.WarnPendingTestOnCreate = *req.WarnPendingTestOnCreate
+	}
+	if req.WorkflowBindings != nil {
+		cleaned := map[string]uint64{}
+		for k, v := range req.WorkflowBindings {
+			if strings.TrimSpace(k) != "" && v > 0 {
+				cleaned[strings.TrimSpace(k)] = v
+			}
+		}
+		if len(cleaned) == 0 {
+			proj.WorkflowBindingsJSON = ""
+			proj.WorkflowBindings = nil
+		} else if b, err := json.Marshal(cleaned); err == nil {
+			proj.WorkflowBindingsJSON = string(b)
+			proj.WorkflowBindings = cleaned
+		}
 	}
 	if req.AutoGenTestCases != nil {
 		proj.AutoGenTestCases = *req.AutoGenTestCases

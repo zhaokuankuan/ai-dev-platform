@@ -80,13 +80,14 @@ func (h *Handler) Version(c *gin.Context) {
 }
 
 type BrandConfig struct {
-	PlatformName    string `json:"platform_name"`
-	Subtitle        string `json:"subtitle"`
-	SiderTagline    string `json:"sider_tagline"`
-	Logo            string `json:"logo"`
-	VersionLabel    string `json:"version_label"`
-	FooterText      string `json:"footer_text"`
-	RegisterEnabled *bool  `json:"register_enabled,omitempty"`
+	PlatformName     string `json:"platform_name"`
+	Subtitle         string `json:"subtitle"`
+	SiderTagline     string `json:"sider_tagline"`
+	Logo             string `json:"logo"`
+	VersionLabel     string `json:"version_label"`
+	FooterText       string `json:"footer_text"`
+	RegisterEnabled  *bool  `json:"register_enabled,omitempty"`
+	WatermarkEnabled bool   `json:"watermark_enabled"`
 }
 
 func (h *Handler) loadBrandConfig() BrandConfig {

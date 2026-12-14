@@ -394,23 +394,44 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		return nil, "", errors.New("关联项目不存在")
 	}
 
+	scenarioKind := "general"
+	if req.ExecMode == model.ExecModeParallel {
+		scenarioKind = "complex"
+	} else if req.Category == model.ReqCatBugfix {
+		scenarioKind = "bugfix"
+	} else if req.Category == model.ReqCatAutoTest {
+		scenarioKind = "auto_test"
+	} else if req.Category == model.ReqCatQuery {
+		scenarioKind = "query"
+	} else if req.Category == model.ReqCatSecurityScan {
+		scenarioKind = "security_scan"
+	}
+	var boundWfID uint64
+	if strings.TrimSpace(proj.WorkflowBindingsJSON) != "" {
+		var bm map[string]uint64
+		if json.Unmarshal([]byte(proj.WorkflowBindingsJSON), &bm) == nil {
+			boundWfID = bm[scenarioKind]
+			if boundWfID == 0 {
+				boundWfID = bm["general"]
+			}
+		}
+	}
+
 	var wf model.Workflow
 	if workflowID > 0 {
 		if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, workflowID).First(&wf).Error; err != nil {
 			return nil, "", errors.New("工作流不存在")
 		}
+	} else if boundWfID > 0 && s.db.Where("tenant_id = ? AND id = ? AND enabled = ?", tenantID, boundWfID, true).First(&wf).Error == nil {
+		// Scenario-bound workflow for this project takes precedence
 	} else if proj.DefaultWorkflowID > 0 && s.db.Where("tenant_id = ? AND id = ? AND enabled = ?", tenantID, proj.DefaultWorkflowID, true).First(&wf).Error == nil {
-		// Project-level default workflow takes precedence
+		// Project-level default workflow
 	} else {
-		kind := "general"
-		if req.ExecMode == model.ExecModeParallel {
-			kind = "complex"
-		} else if req.Category == model.ReqCatAutoTest {
-			kind = "auto_test"
-		} else if req.Category == model.ReqCatQuery {
-			kind = "query"
+		lookupKind := scenarioKind
+		if lookupKind == "bugfix" {
+			lookupKind = "general"
 		}
-		if err := s.db.Where("tenant_id = ? AND kind = ? AND enabled = ?", tenantID, kind, true).Order("is_default DESC, id ASC").First(&wf).Error; err != nil {
+		if err := s.db.Where("tenant_id = ? AND kind = ? AND enabled = ?", tenantID, lookupKind, true).Order("is_default DESC, id ASC").First(&wf).Error; err != nil {
 			if err := s.db.Where("tenant_id = ? AND enabled = ?", tenantID, true).Order("is_default DESC, id ASC").First(&wf).Error; err != nil {
 				return nil, "", errors.New("未配置可用的工作流模板")
 			}

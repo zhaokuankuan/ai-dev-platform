@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Checkbox, Input, InputNumber, Modal, Select, TextArea, Toast } from '@douyinfe/semi-ui';
+import { Banner, Button, Checkbox, Input, InputNumber, Modal, Select, Space, Tag, TextArea, Toast } from '@douyinfe/semi-ui';
 import { api, FeatureCategory, FuncArea, ProjectEpic, ProjectItem, RequirementItem } from '../api/client';
 import { CREATE_CATEGORIES, EXEC_MODE_META, REQ_CATEGORY_META } from '../constants/requirement';
 
@@ -10,6 +10,7 @@ interface Props {
   editTarget?: RequirementItem | null;
   onCancel: () => void;
   onSuccess: () => void;
+  onSelectReq?: (reqId: number) => void;
 }
 
 export const RequirementFormModal: React.FC<Props> = ({
@@ -19,6 +20,7 @@ export const RequirementFormModal: React.FC<Props> = ({
   editTarget,
   onCancel,
   onSuccess,
+  onSelectReq,
 }) => {
   const [projectId, setProjectId] = useState<number | undefined>(defaultProjectId);
   const [title, setTitle] = useState('');
@@ -34,6 +36,10 @@ export const RequirementFormModal: React.FC<Props> = ({
   const [featureCats, setFeatureCats] = useState<FeatureCategory[]>([]);
   const [funcAreas, setFuncAreas] = useState<FuncArea[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
+  const [pendingTestWarn, setPendingTestWarn] = useState<{
+    count: number;
+    items: { id: number; title: string; status_changed_at: string }[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -66,11 +72,28 @@ export const RequirementFormModal: React.FC<Props> = ({
   }, [visible, editTarget, defaultProjectId, projects]);
 
   useEffect(() => {
-    if (!visible || !projectId) return;
+    if (!visible || !projectId) {
+      setPendingTestWarn(null);
+      return;
+    }
     api.listFeatureCategories(projectId).then(setFeatureCats).catch(() => setFeatureCats([]));
     api.listFuncAreas(projectId).then(setFuncAreas).catch(() => setFuncAreas([]));
     api.planListEpics(projectId).then((r) => setEpics(r.items || [])).catch(() => setEpics([]));
-  }, [visible, projectId]);
+    if (!editTarget) {
+      api
+        .projectPendingTestSummary(projectId)
+        .then((res) => {
+          if (res.warn_pending_test_on_create && res.count > 0) {
+            setPendingTestWarn({ count: res.count, items: res.items || [] });
+          } else {
+            setPendingTestWarn(null);
+          }
+        })
+        .catch(() => setPendingTestWarn(null));
+    } else {
+      setPendingTestWarn(null);
+    }
+  }, [visible, projectId, editTarget]);
 
   const handleSubmit = async () => {
     if (!projectId) {
@@ -122,20 +145,44 @@ export const RequirementFormModal: React.FC<Props> = ({
       okText={editTarget ? '保存修改' : saveAsDraft ? '保存草稿' : '提交需求'}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div>
-          <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属史诗 / 里程碑（Epic，可选）</div>
-          <Select
-            style={{ width: '100%' }}
-            showClear
-            placeholder="关联到项目全景规划中的某个里程碑 / 史诗"
-            value={epicId}
-            onChange={(v) => setEpicId(v ? Number(v) : undefined)}
-            optionList={epics.map((ep) => ({
-              value: ep.id,
-              label: `${ep.version_tag ? `[${ep.version_tag}] ` : ''}${ep.title}`,
-            }))}
+        {!editTarget && pendingTestWarn && pendingTestWarn.count > 0 && (
+          <Banner
+            type="warning"
+            fullMode={false}
+            closeIcon={null}
+            title={`防呆提醒：当前项目已有 ${pendingTestWarn.count} 条「待测试」需求尚未验收`}
+            description={
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                <div style={{ fontSize: 12 }}>
+                  建议优先完成现有待测试需求的验收，避免在未验收的分支或代码状态上叠加新需求造成返工：
+                </div>
+                <Space wrap spacing={6}>
+                  {pendingTestWarn.items.slice(0, 6).map((it) => (
+                    <Tag
+                      key={it.id}
+                      size="small"
+                      color="amber"
+                      style={{ cursor: onSelectReq ? 'pointer' : 'default' }}
+                      onClick={() => {
+                        if (onSelectReq) {
+                          onCancel();
+                          onSelectReq(it.id);
+                        }
+                      }}
+                    >
+                      #{it.id} {it.title}
+                    </Tag>
+                  ))}
+                  {pendingTestWarn.count > 6 && (
+                    <Button size="small" theme="borderless" onClick={onCancel}>
+                      等共 {pendingTestWarn.count} 条
+                    </Button>
+                  )}
+                </Space>
+              </div>
+            }
           />
-        </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <div>

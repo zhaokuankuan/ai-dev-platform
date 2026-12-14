@@ -1,6 +1,8 @@
 package requirement
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -104,6 +106,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	// Attachments
 	rg.POST("/attachments/upload", h.UploadAttachment)
 	rg.GET("/requirements/:id/attachments", h.ListAttachments)
+	rg.GET("/requirements/:id/attachments/bundle", h.BundleAttachments)
 	rg.GET("/files/:fileKey", h.ServeFile)
 }
 
@@ -141,6 +144,11 @@ func (h *Handler) List(c *gin.Context) {
 	if epicStr := c.Query("epic_id"); epicStr != "" {
 		if eid, err := strconv.ParseUint(epicStr, 10, 64); err == nil && eid > 0 {
 			q = q.Where("epic_id = ?", eid)
+		}
+	}
+	if faStr := c.Query("func_area_id"); faStr != "" {
+		if fid, err := strconv.ParseUint(faStr, 10, 64); err == nil {
+			q = q.Where("func_area_id = ?", fid)
 		}
 	}
 	if statusesStr := strings.TrimSpace(c.Query("statuses")); statusesStr != "" {
@@ -1894,6 +1902,65 @@ func (h *Handler) ListAttachments(c *gin.Context) {
 	httpx.OK(c, list)
 }
 
+func (h *Handler) BundleAttachments(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	req, ok := h.mustLoadReq(c, p)
+	if !ok {
+		return
+	}
+	var list []model.RequirementAttachment
+	_ = h.db.Where("requirement_id = ?", req.ID).Order("id ASC").Find(&list).Error
+	if len(list) == 0 {
+		httpx.BadRequest(c, "该需求暂无可打包的附件")
+		return
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	usedNames := map[string]int{}
+	added := 0
+	for _, att := range list {
+		fullPath := filepath.Join(h.cfg.Upload.Dir, att.FileKey)
+		raw, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		folder := "01_需求附件"
+		switch att.Kind {
+		case model.AttachKindProgress:
+			folder = "02_开发与验收资料"
+		case model.AttachKindBodyImage:
+			folder = "03_正文插图"
+		}
+		baseName := filepath.Base(strings.TrimSpace(att.FileName))
+		if baseName == "" || baseName == "." {
+			baseName = att.FileKey
+		}
+		entryPath := folder + "/" + baseName
+		if n := usedNames[entryPath]; n > 0 {
+			ext := filepath.Ext(baseName)
+			stem := strings.TrimSuffix(baseName, ext)
+			entryPath = fmt.Sprintf("%s/%s_%d%s", folder, stem, n+1, ext)
+		}
+		usedNames[folder+"/"+baseName]++
+		w, err := zw.Create(entryPath)
+		if err != nil {
+			continue
+		}
+		if _, err := w.Write(raw); err == nil {
+			added++
+		}
+	}
+	_ = zw.Close()
+	if added == 0 {
+		httpx.BadRequest(c, "附件文件在磁盘上不存在，无法打包")
+		return
+	}
+	zipName := fmt.Sprintf("req-%d-attachments.zip", req.ID)
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", zipName))
+	c.Data(http.StatusOK, "application/zip", buf.Bytes())
+}
+
 func (h *Handler) ServeFile(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	key := filepath.Base(c.Param("fileKey"))
@@ -2114,6 +2181,11 @@ func (h *Handler) ExportCSV(c *gin.Context) {
 	if epicStr := c.Query("epic_id"); epicStr != "" {
 		if eid, err := strconv.ParseUint(epicStr, 10, 64); err == nil && eid > 0 {
 			q = q.Where("epic_id = ?", eid)
+		}
+	}
+	if faStr := c.Query("func_area_id"); faStr != "" {
+		if fid, err := strconv.ParseUint(faStr, 10, 64); err == nil {
+			q = q.Where("func_area_id = ?", fid)
 		}
 	}
 	if stStr := strings.TrimSpace(c.Query("statuses")); stStr != "" {

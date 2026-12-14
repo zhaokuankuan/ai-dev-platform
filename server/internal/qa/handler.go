@@ -69,6 +69,7 @@ func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
 	api.POST("/projects/:id/qa/run", h.requireProjPerm(auth.PermQAManage), h.runTests)
 	api.POST("/projects/:id/qa/ai-generate-cases", h.requireProjPerm(auth.PermQAManage), h.aiGenerateCases)
 	api.GET("/projects/:id/qa/runs", h.requireProjPerm(auth.PermQAView), h.listRuns)
+	api.GET("/requirements/:id/qa-timeline", h.reqQATimeline)
 	api.GET("/qa/runs/:runId", h.getRunDetail)
 	api.POST("/qa/runs/:runId/fix-with-ai", auth.RequireGlobalPerm(auth.PermQAManage), h.fixWithAI)
 	api.POST("/qa/run-items/:itemId/calibrate-with-ai", auth.RequireGlobalPerm(auth.PermQAManage), h.calibrateWithAI)
@@ -196,7 +197,132 @@ func (h *Handler) listCases(c *gin.Context) {
 	}
 	var items []model.TestCase
 	_ = q.Order("sort ASC, id ASC").Find(&items).Error
-	httpx.OK(c, gin.H{"items": items})
+
+	// Enrich with source requirement title & historical pass rate
+	type caseRow struct {
+		model.TestCase
+		SourceReqTitle string `json:"source_req_title,omitempty"`
+		RunCount       int64  `json:"run_count"`
+		PassCount      int64  `json:"pass_count"`
+	}
+	reqTitleMap := map[uint64]string{}
+	reqIDs := make([]uint64, 0)
+	caseIDs := make([]uint64, 0, len(items))
+	for _, it := range items {
+		caseIDs = append(caseIDs, it.ID)
+		if it.SourceReqID > 0 {
+			reqIDs = append(reqIDs, it.SourceReqID)
+		}
+	}
+	if len(reqIDs) > 0 {
+		var reqs []model.Requirement
+		_ = h.db.Select("id, title").Where("tenant_id = ? AND id IN ?", p.User.TenantID, reqIDs).Find(&reqs).Error
+		for _, r := range reqs {
+			reqTitleMap[r.ID] = r.Title
+		}
+	}
+	type statRow struct {
+		CaseID    uint64
+		RunCount  int64
+		PassCount int64
+	}
+	statMap := map[uint64]statRow{}
+	if len(caseIDs) > 0 {
+		var stats []statRow
+		_ = h.db.Model(&model.TestRunItem{}).
+			Select("case_id, COUNT(*) AS run_count, SUM(CASE WHEN status = 'passed' THEN 1 ELSE 0 END) AS pass_count").
+			Where("tenant_id = ? AND case_id IN ?", p.User.TenantID, caseIDs).
+			Group("case_id").Scan(&stats).Error
+		for _, st := range stats {
+			statMap[st.CaseID] = st
+		}
+	}
+	enriched := make([]caseRow, 0, len(items))
+	for _, it := range items {
+		st := statMap[it.ID]
+		enriched = append(enriched, caseRow{
+			TestCase:       it,
+			SourceReqTitle: reqTitleMap[it.SourceReqID],
+			RunCount:       st.RunCount,
+			PassCount:      st.PassCount,
+		})
+	}
+	httpx.OK(c, gin.H{"items": enriched})
+}
+
+func (h *Handler) reqQATimeline(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var req model.Requirement
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, reqID).First(&req).Error; err != nil {
+		httpx.NotFound(c, "需求不存在")
+		return
+	}
+	var proj model.Project
+	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, req.ProjectID).First(&proj).Error
+	gateMode := strings.ToLower(strings.TrimSpace(proj.QAGateMode))
+	if gateMode == "" {
+		if proj.AutoSmokeTest {
+			gateMode = "block"
+		} else {
+			gateMode = "off"
+		}
+	}
+
+	var runs []model.TestRun
+	_ = h.db.Where("tenant_id = ? AND requirement_id = ?", p.User.TenantID, reqID).Order("id DESC").Limit(20).Find(&runs).Error
+	for i := range runs {
+		_ = json.Unmarshal([]byte(runs[i].ScreenshotsJSON), &runs[i].Screenshots)
+	}
+
+	// 4-type coverage across project test library vs latest run for this requirement
+	type typeCov struct {
+		CaseType   string `json:"case_type"`
+		TotalCases int    `json:"total_cases"`
+		RanCases   int    `json:"ran_cases"`
+		Passed     int    `json:"passed"`
+		Failed     int    `json:"failed"`
+	}
+	covMap := map[string]*typeCov{
+		"api":    {CaseType: "api"},
+		"unit":   {CaseType: "unit"},
+		"e2e":    {CaseType: "e2e"},
+		"manual": {CaseType: "manual"},
+	}
+	var allCases []model.TestCase
+	_ = h.db.Select("id, case_type, enabled").Where("tenant_id = ? AND project_id = ? AND enabled = ?", p.User.TenantID, req.ProjectID, true).Find(&allCases).Error
+	for _, tc := range allCases {
+		if cRow := covMap[tc.CaseType]; cRow != nil {
+			cRow.TotalCases++
+		}
+	}
+	var latestItems []model.TestRunItem
+	if len(runs) > 0 {
+		_ = h.db.Where("tenant_id = ? AND run_id = ?", p.User.TenantID, runs[0].ID).Order("id ASC").Find(&latestItems).Error
+		for i := range latestItems {
+			_ = json.Unmarshal([]byte(latestItems[i].ScreenshotsJSON), &latestItems[i].Screenshots)
+			if cRow := covMap[latestItems[i].CaseType]; cRow != nil {
+				cRow.RanCases++
+				if latestItems[i].Status == "passed" {
+					cRow.Passed++
+				} else if latestItems[i].Status == "failed" {
+					cRow.Failed++
+				}
+			}
+		}
+	}
+	covList := []typeCov{*covMap["api"], *covMap["unit"], *covMap["e2e"], *covMap["manual"]}
+
+	var createdCases []model.TestCase
+	_ = h.db.Where("tenant_id = ? AND source_req_id = ?", p.User.TenantID, reqID).Order("id DESC").Find(&createdCases).Error
+
+	httpx.OK(c, gin.H{
+		"gate_mode":     gateMode,
+		"runs":          runs,
+		"latest_items":  latestItems,
+		"coverage":      covList,
+		"created_cases": createdCases,
+	})
 }
 
 func (h *Handler) createCase(c *gin.Context) {

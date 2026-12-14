@@ -84,6 +84,7 @@ export interface BrandConfig {
   version_label: string;
   footer_text: string;
   register_enabled?: boolean;
+  watermark_enabled?: boolean;
 }
 
 export interface CurrentUser {
@@ -157,6 +158,9 @@ export interface ProjectItem {
   auto_deploy_test?: boolean;
   auto_smoke_test?: boolean;
   auto_gen_test_cases?: boolean;
+  qa_gate_mode?: 'off' | 'observe' | 'block' | string;
+  warn_pending_test_on_create?: boolean;
+  workflow_bindings?: Record<string, number>;
   test_start_cmd?: string;
   test_stop_cmd?: string;
   test_env_url?: string;
@@ -232,6 +236,7 @@ export interface RequirementItem {
   epic_id?: number;
   epic_title?: string;
   epic_version_tag?: string;
+  source_chat_id?: number;
   feature_category_id: number;
   feature_category_name: string;
   func_area_id: number;
@@ -431,6 +436,9 @@ export interface QATestCase {
   description: string;
   config_json: string;
   source_req_id: number;
+  source_req_title?: string;
+  run_count?: number;
+  pass_count?: number;
   review_status?: 'approved' | 'pending' | string;
   enabled: boolean;
   sort: number;
@@ -466,7 +474,10 @@ export interface QATestRun {
   total_count: number;
   passed_count: number;
   failed_count: number;
+  new_failed_count?: number;
+  existing_failed_count?: number;
   skipped_count: number;
+  gate_decision?: 'passed' | 'observed' | 'blocked' | 'skipped' | string;
   duration_ms: number;
   screenshots: string[];
   summary: string;
@@ -482,6 +493,7 @@ export interface QATestRunItem {
   case_name: string;
   case_type: string;
   status: string;
+  failure_kind?: '' | 'new' | 'existing' | string;
   duration_ms: number;
   status_code: number;
   request_info: string;
@@ -541,6 +553,32 @@ export interface FlowCard {
   epic_id?: number;
   epic_title?: string;
   epic_version_tag?: string;
+  source_chat_id?: number;
+  func_area_name?: string;
+  dev_seconds?: number;
+  total_tokens?: number;
+  total_cost_cny?: number;
+  context_pct?: number;
+  segment_count?: number;
+  active_run_count?: number;
+  pending_bypass_count?: number;
+}
+
+export interface UserFilterPreset {
+  id: number;
+  scope: 'board' | 'list' | string;
+  name: string;
+  config_json: string;
+  is_default: boolean;
+  created_at: string;
+}
+
+export interface BaselineCommit {
+  sha: string;
+  short: string;
+  date: string;
+  author: string;
+  subject: string;
 }
 
 // ==================== M7: Panorama PRD & Epic Planning ====================
@@ -774,18 +812,99 @@ export const api = {
       total_days: number;
       clickhouse_enabled: boolean;
     }>('/dashboard/summary', { params: project_id ? { project_id } : undefined }),
-  dashboardFlowBoard: (params?: { project_id?: number; epic_id?: number; include_draft?: number; include_deleted?: number }) =>
+  dashboardFlowBoard: (params?: {
+    project_id?: number;
+    epic_id?: number;
+    exclude_project_ids?: string;
+    keyword?: string;
+    sort_mode?: string;
+    include_draft?: number;
+    include_deleted?: number;
+  }) =>
     http.get<never, { columns: FlowColumn[]; prereq_edges: { requirement_id: number; prereq_id: number }[] }>(
       '/dashboard/flowboard',
       { params }
     ),
-  dashboardAnalytics: (project_id?: number) =>
+  dashboardAnalytics: (project_id?: number, range = '30d', bug_ratio_warn = 0.6, query_ratio_warn = 20) =>
     http.get<never, {
+      range?: string;
+      range_label?: string;
+      has_comparison?: boolean;
+      bug_ratio_warn?: number;
+      query_ratio_warn?: number;
       status_distribution: { status: number; count: number; points: number }[];
       member_stats: { user_id: number; name: string; in_dev: number; pending_release: number; testing: number; completed: number; total: number }[];
-      func_area_stats: { func_area_id: number; name: string; total: number; feature_count: number; bug_count: number; query_count: number; bug_ratio: number; query_ratio: number }[];
+      func_area_stats: {
+        func_area_id: number;
+        name: string;
+        total: number;
+        feature_count: number;
+        bug_count: number;
+        query_count: number;
+        bug_ratio: number;
+        query_ratio: number;
+        bug_alert?: boolean;
+        query_alert?: boolean;
+      }[];
       monthly_trend: { month: string; created: number; completed: number }[];
-    }>('/dashboard/analytics', { params: project_id ? { project_id } : undefined }),
+      token_summary?: { input_tokens: number; output_tokens: number; cache_read: number; cache_write: number; total_tokens: number; cost_cny: number };
+      period_kpi?: {
+        created: number;
+        created_delta_pct: number;
+        dev_done: number;
+        dev_done_delta_pct: number;
+        completed: number;
+        completed_delta_pct: number;
+        completed_points: number;
+        points_delta_pct: number;
+        lead_time_p50_hours: number;
+        lead_time_p85_hours: number;
+        dev_time_p50_hours: number;
+      };
+    }>('/dashboard/analytics', {
+      params: {
+        ...(project_id ? { project_id } : {}),
+        range,
+        bug_ratio_warn,
+        query_ratio_warn,
+      },
+    }),
+  listFilterPresets: (scope?: 'board' | 'list') =>
+    http.get<never, { items: UserFilterPreset[] }>('/filter-presets', { params: scope ? { scope } : undefined }),
+  saveFilterPreset: (data: { name: string; scope: 'board' | 'list'; config_json: string; is_default?: boolean }) =>
+    http.post<never, UserFilterPreset>('/filter-presets', data),
+  deleteFilterPreset: (id: number) => http.delete(`/filter-presets/${id}`),
+  projectPendingTestSummary: (pid: number) =>
+    http.get<never, {
+      project_id: number;
+      project_name: string;
+      warn_pending_test_on_create: boolean;
+      count: number;
+      items: { id: number; title: string; status_changed_at: string }[];
+    }>(`/projects/${pid}/pending-test-summary`, { silent: true } as any),
+  projectBaseline: (pid: number) =>
+    http.get<never, {
+      project_id: number;
+      project_name: string;
+      source: string;
+      content_md: string;
+      coding_rules: string;
+      commits: BaselineCommit[];
+      global_versions: { id: number; version_no: number; note: string; created_by_name: string; created_at: string; content: string }[];
+    }>(`/projects/${pid}/baseline`),
+  projectBaselineDiff: (pid: number, from: string, to?: string) =>
+    http.get<never, { from: string; to: string; diff: string }>(`/projects/${pid}/baseline/diff`, {
+      params: { from, ...(to ? { to } : {}) },
+    }),
+  reqQATimeline: (reqId: number) =>
+    http.get<never, {
+      gate_mode: 'off' | 'observe' | 'block' | string;
+      runs: QATestRun[];
+      latest_items: QATestRunItem[];
+      coverage: { case_type: string; total_cases: number; ran_cases: number; passed: number; failed: number }[];
+      created_cases: QATestCase[];
+    }>(`/requirements/${reqId}/qa-timeline`, { silent: true } as any),
+  reqAttachmentsBundleUrl: (reqId: number) => `/api/v1/requirements/${reqId}/attachments/bundle`,
   dashboardRecentLogs: (project_id?: number) =>
     http.get<never, RequirementLog[]>('/dashboard/recent-logs', { params: project_id ? { project_id } : undefined }),
 

@@ -1,0 +1,17 @@
+{
+  "name": "AI自动化开发平台",
+  "short_name": "AI开发平台",
+  "description": "智能项目研发与自动化交付控制面",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0f15",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

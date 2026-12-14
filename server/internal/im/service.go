@@ -43,6 +43,19 @@ func (s *Service) SendWebhook(ctx context.Context, ch *model.IMChannel, title, b
 	if ch.Keyword != "" && !strings.Contains(title+bodyMD, ch.Keyword) {
 		title = fmt.Sprintf("[%s] %s", ch.Keyword, title)
 	}
+	// Apply @ mention replacement rules (e.g. "A 提的需求统一 @ B")
+	if strings.TrimSpace(ch.MentionRulesJSON) != "" {
+		var rules []model.IMMentionRule
+		if json.Unmarshal([]byte(ch.MentionRulesJSON), &rules) == nil {
+			for _, mr := range rules {
+				from := strings.TrimSpace(mr.FromUserName)
+				to := strings.TrimSpace(mr.ToMention)
+				if from != "" && to != "" && strings.Contains(bodyMD, from) && !strings.Contains(bodyMD, to) {
+					bodyMD += fmt.Sprintf("\n\n提醒：%s", to)
+				}
+			}
+		}
+	}
 
 	var payload map[string]any
 	switch ch.Platform {

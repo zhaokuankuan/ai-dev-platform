@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Button, Dropdown, Nav, Tag, Tooltip } from '@douyinfe/semi-ui';
 import {
@@ -16,6 +16,7 @@ import {
   IconKey,
   IconMoon,
   IconSafe,
+  IconSearch,
   IconSend,
   IconServer,
   IconSetting,
@@ -32,6 +33,9 @@ import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
 import { AsyncJobsIndicator } from '../components/AsyncJobsIndicator';
 import { MyTodosIndicator } from '../components/MyTodosIndicator';
 import { PlatformLogo } from '../components/PlatformLogo';
+import { GlobalSearchModal } from '../components/GlobalSearchModal';
+import { WatermarkOverlay } from '../components/WatermarkOverlay';
+import { FloatingPageNav } from '../components/FloatingPageNav';
 
 interface NavEntry {
   key: string;
@@ -129,10 +133,52 @@ export const AppShell: React.FC = () => {
   // Default to empty: only Level-1 menus are shown until user clicks a Level-1 menu to expand Level-2
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [siderWidth, setSiderWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('aidev_sider_width') || 244);
+    return saved >= 196 && saved <= 360 ? saved : 244;
+  });
+  const [draggingSider, setDraggingSider] = useState(false);
+  const contentRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     applyDOM();
   }, [applyDOM]);
+
+  // P2.2 Global Ctrl+K / Cmd+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // P2.2 Resizable sidebar drag handler
+  const startResizeSider = (e: React.MouseEvent) => {
+    if (siderCollapsed) return;
+    e.preventDefault();
+    setDraggingSider(true);
+    const startX = e.clientX;
+    const startW = siderWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(196, Math.min(360, startW + (ev.clientX - startX)));
+      setSiderWidth(next);
+    };
+    const onUp = (ev: MouseEvent) => {
+      setDraggingSider(false);
+      const finalW = Math.max(196, Math.min(360, startW + (ev.clientX - startX)));
+      localStorage.setItem('aidev_sider_width', String(finalW));
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const visibleGroups = useMemo(
     () =>
@@ -239,8 +285,12 @@ export const AppShell: React.FC = () => {
 
   return (
     <div className="app-shell">
-      <aside className={`app-sider ${siderCollapsed ? 'collapsed' : ''}`}>
-        <div className="app-brand" onClick={() => navigate('/')} style={{ cursor: 'pointer' }}>
+      {mobileNavOpen && <div className="app-mobile-backdrop" onClick={() => setMobileNavOpen(false)} />}
+      <aside
+        className={`app-sider ${siderCollapsed ? 'collapsed' : ''} ${mobileNavOpen ? 'mobile-open' : ''} ${draggingSider ? 'is-resizing' : ''}`}
+        style={!siderCollapsed ? { width: siderWidth } : undefined}
+      >
+        <div className="app-brand" onClick={() => { navigate('/'); setMobileNavOpen(false); }} style={{ cursor: 'pointer' }}>
           <PlatformLogo logo={brand.logo} size={34} radius={9} />
           {!siderCollapsed && (
             <div className="app-brand-meta">
@@ -266,6 +316,7 @@ export const AppShell: React.FC = () => {
               const key = String(data.itemKey);
               if (!key.startsWith('group-')) {
                 navigate(key);
+                setMobileNavOpen(false);
               }
             }}
           />
@@ -286,6 +337,18 @@ export const AppShell: React.FC = () => {
             </Tooltip>
           </div>
         )}
+
+        {!siderCollapsed && (
+          <div
+            className="app-sider-resizer"
+            title="拖拽调整侧栏宽度（双击恢复默认 244px）"
+            onMouseDown={startResizeSider}
+            onDoubleClick={() => {
+              setSiderWidth(244);
+              localStorage.setItem('aidev_sider_width', '244');
+            }}
+          />
+        )}
       </aside>
 
       <div className="app-main">
@@ -296,7 +359,13 @@ export const AppShell: React.FC = () => {
                 className="app-header-icon-btn"
                 theme="borderless"
                 icon={<IconSidebar />}
-                onClick={toggleSider}
+                onClick={() => {
+                  if (window.innerWidth <= 768) {
+                    setMobileNavOpen((v) => !v);
+                  } else {
+                    toggleSider();
+                  }
+                }}
                 aria-label="切换侧栏"
               />
             </Tooltip>
@@ -325,6 +394,16 @@ export const AppShell: React.FC = () => {
           </div>
 
           <div className="app-header-right">
+            <button
+              type="button"
+              className="app-search-trigger"
+              onClick={() => setSearchOpen(true)}
+              title="全局快捷搜索跳转 (Ctrl+K)"
+            >
+              <IconSearch size="small" />
+              <span className="app-search-placeholder">快捷搜索...</span>
+              <kbd className="app-search-kbd">Ctrl K</kbd>
+            </button>
             <MyTodosIndicator />
             <AsyncJobsIndicator />
             <Dropdown
@@ -381,10 +460,14 @@ export const AppShell: React.FC = () => {
           </div>
         </header>
 
-        <main className="app-content">
+        <main className="app-content" ref={contentRef}>
           <Outlet />
         </main>
       </div>
+
+      <FloatingPageNav containerRef={contentRef} onOpenSearch={() => setSearchOpen(true)} />
+      <GlobalSearchModal visible={searchOpen} onClose={() => setSearchOpen(false)} />
+      <WatermarkOverlay />
 
       <AvatarPickerModal
         visible={avatarOpen}

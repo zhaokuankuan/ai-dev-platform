@@ -53,8 +53,18 @@ import {
 import { v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime, REQ_STATUS } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
+import { ProjectBaselineTab } from '../components/ProjectBaselineTab';
 import { useAuthStore } from '../stores/authStore';
 import { useUIStore } from '../stores/uiStore';
+
+const WORKFLOW_SCENARIOS: { key: string; label: string }[] = [
+  { key: 'general', label: '通用功能开发' },
+  { key: 'bugfix', label: 'Bug 修复' },
+  { key: 'auto_test', label: '自动化测试' },
+  { key: 'complex', label: '复杂并行多泳道' },
+  { key: 'query', label: '问题排查 / 查询' },
+  { key: 'security_scan', label: '安全审查扫描' },
+];
 
 const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
   healthy: { label: '测试运行中', color: 'green' },
@@ -111,6 +121,9 @@ export const ProjectsPage: React.FC = () => {
   const [autoDeployTest, setAutoDeployTest] = useState(false);
   const [autoSmokeTest, setAutoSmokeTest] = useState(false);
   const [autoGenTestCases, setAutoGenTestCases] = useState(false);
+  const [qaGateMode, setQaGateMode] = useState<string>('observe');
+  const [warnPendingTest, setWarnPendingTest] = useState<boolean>(true);
+  const [workflowBindings, setWorkflowBindings] = useState<Record<string, number>>({});
   const [testStartCmd, setTestStartCmd] = useState('');
   const [testStopCmd, setTestStopCmd] = useState('');
   const [testEnvUrl, setTestEnvUrl] = useState('');
@@ -238,6 +251,9 @@ export const ProjectsPage: React.FC = () => {
     setAutoDeployTest(false);
     setAutoSmokeTest(false);
     setAutoGenTestCases(false);
+    setQaGateMode('observe');
+    setWarnPendingTest(true);
+    setWorkflowBindings({});
     setTestStartCmd('');
     setTestStopCmd('');
     setTestEnvUrl('');
@@ -270,6 +286,9 @@ export const ProjectsPage: React.FC = () => {
     setAutoDeployTest(!!p.auto_deploy_test);
     setAutoSmokeTest(!!p.auto_smoke_test);
     setAutoGenTestCases(!!p.auto_gen_test_cases);
+    setQaGateMode(p.qa_gate_mode || 'observe');
+    setWarnPendingTest(p.warn_pending_test_on_create !== false);
+    setWorkflowBindings(p.workflow_bindings ? { ...p.workflow_bindings } : {});
     setTestStartCmd(p.test_start_cmd || '');
     setTestStopCmd(p.test_stop_cmd || '');
     setTestEnvUrl(p.test_env_url || '');
@@ -303,6 +322,9 @@ export const ProjectsPage: React.FC = () => {
       auto_deploy_test: autoDeployTest,
       auto_smoke_test: autoSmokeTest,
       auto_gen_test_cases: autoGenTestCases,
+      qa_gate_mode: qaGateMode,
+      warn_pending_test_on_create: warnPendingTest,
+      workflow_bindings: workflowBindings,
       test_start_cmd: testStartCmd.trim(),
       test_stop_cmd: testStopCmd.trim(),
       test_env_url: testEnvUrl.trim(),
@@ -380,9 +402,12 @@ export const ProjectsPage: React.FC = () => {
     if (r.auto_start_dev) flowTags.push({ label: '自动进开发', color: 'green' });
     if (r.auto_workflow) flowTags.push({ label: '自动工作流', color: 'cyan' });
 
-    const opsTags: { label: string; color: 'teal' | 'lime' | 'indigo' | 'blue' | 'grey' }[] = [];
+    const opsTags: { label: string; color: 'teal' | 'lime' | 'indigo' | 'blue' | 'grey' | 'orange' | 'red' }[] = [];
     if (r.auto_deploy_test) opsTags.push({ label: '自动启测试', color: 'teal' });
     if (r.auto_smoke_test) opsTags.push({ label: '冒烟门禁', color: 'lime' });
+    if (r.qa_gate_mode === 'block') opsTags.push({ label: '质量闸门:强拦截', color: 'red' });
+    else if (r.qa_gate_mode === 'observe') opsTags.push({ label: '质量闸门:观察期', color: 'orange' });
+    if (r.warn_pending_test_on_create) opsTags.push({ label: '待测防呆', color: 'blue' });
     if (r.auto_gen_test_cases) opsTags.push({ label: '自动长用例', color: 'indigo' });
     if (r.git_branch_isolate) opsTags.push({ label: '分支隔离', color: 'blue' });
     opsTags.push(
@@ -1211,8 +1236,25 @@ export const ProjectsPage: React.FC = () => {
               <Switch checked={gitBranchIsolate} onChange={setGitBranchIsolate} />
               <span>开工自动切需求分支 (feat/req-ID)</span>
             </Space>
+            <Space>
+              <Switch checked={warnPendingTest} onChange={setWarnPendingTest} />
+              <span>录入新需求前防呆提醒待测需求</span>
+            </Space>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>三档质量闸门策略</div>
+              <Select
+                style={{ width: '100%' }}
+                value={qaGateMode}
+                onChange={(v) => setQaGateMode(String(v))}
+                optionList={[
+                  { value: 'off', label: '关闭（不执行闸门判定）' },
+                  { value: 'observe', label: '观察期（记录新/旧失败但放行）' },
+                  { value: 'block', label: '强拦截（出现新增失败阻断验收）' },
+                ]}
+              />
+            </div>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
               <Select
@@ -1220,14 +1262,14 @@ export const ProjectsPage: React.FC = () => {
                 value={concurrencyMode}
                 onChange={(v) => setConcurrencyMode(String(v))}
                 optionList={[
-                  { value: 'serial', label: '串行排队（推荐，防多需求互相覆盖）' },
+                  { value: 'serial', label: '串行排队（推荐）' },
                   { value: 'worktree', label: 'Git Worktree 隔离并行' },
                   { value: 'parallel', label: '自由并行（不排队）' },
                 ]}
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>项目专属默认工作流（可选）</div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>兜底默认工作流</div>
               <Select
                 style={{ width: '100%' }}
                 value={defaultWorkflowId}
@@ -1237,6 +1279,36 @@ export const ProjectsPage: React.FC = () => {
                   ...workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name} (${w.model_name || '默认'})` })),
                 ]}
               />
+            </div>
+          </div>
+
+          {/* P1.3: Per-Scenario Workflow Bindings */}
+          <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>
+              场景化多工作流绑定（按需求类型/模式自动路由不同工作流引擎，留空走兜底默认）
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+              {WORKFLOW_SCENARIOS.map((sc) => (
+                <div key={sc.key}>
+                  <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)', marginBottom: 3 }}>{sc.label}</div>
+                  <Select
+                    size="small"
+                    style={{ width: '100%' }}
+                    showClear
+                    placeholder="跟随默认"
+                    value={workflowBindings[sc.key] || undefined}
+                    onChange={(v) => {
+                      setWorkflowBindings((prev) => {
+                        const next = { ...prev };
+                        if (v) next[sc.key] = Number(v);
+                        else delete next[sc.key];
+                        return next;
+                      });
+                    }}
+                    optionList={workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name}` }))}
+                  />
+                </div>
+              ))}
             </div>
           </div>
           <div
@@ -1511,6 +1583,9 @@ export const ProjectsPage: React.FC = () => {
             </TabPane>
             <TabPane tab="环境与发布流水线" itemKey="environments">
               <ProjectEnvironmentsPanel projectId={manageProj.id} />
+            </TabPane>
+            <TabPane tab="开发基准 (CLAUDE.md)" itemKey="baseline">
+              <ProjectBaselineTab projectId={manageProj.id} />
             </TabPane>
           </Tabs>
         )}

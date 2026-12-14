@@ -4,19 +4,34 @@ import {
   Button,
   Card,
   Checkbox,
+  Dropdown,
   Empty,
+  Input,
+  Modal,
   Progress,
   Select,
   Space,
   Spin,
+  Switch,
   TabPane,
   Table,
   Tabs,
   Tag,
+  Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconLink, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
-import { api, FlowCard, FlowColumn, ProjectEpic, ProjectItem, RequirementLog } from '../api/client';
+import {
+  IconAlertTriangle,
+  IconBookmark,
+  IconComment,
+  IconDelete,
+  IconLink,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+} from '@douyinfe/semi-icons';
+import { api, FlowCard, FlowColumn, ProjectEpic, ProjectItem, RequirementLog, UserFilterPreset } from '../api/client';
 import { GanttItem, v1Api } from '../api/v1';
 import {
   ACTION_LABELS,
@@ -28,9 +43,49 @@ import {
 } from '../constants/requirement';
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { RequirementFormModal } from '../components/RequirementFormModal';
+import { SmartChatPreviewModal } from '../components/SmartChatPreviewModal';
 import { RequirementsPage } from './RequirementsPage';
 import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
+
+const PROJECT_ACCENT_COLORS = [
+  '#2563eb',
+  '#7c3aed',
+  '#0d9488',
+  '#ea580c',
+  '#db2777',
+  '#0284c7',
+  '#16a34a',
+  '#ca8a04',
+];
+
+const ANALYTICS_RANGES: { key: string; label: string }[] = [
+  { key: '7d', label: '近7天' },
+  { key: '30d', label: '近30天' },
+  { key: '90d', label: '近90天' },
+  { key: '180d', label: '近180天' },
+  { key: 'this_month', label: '本月' },
+  { key: 'last_month', label: '上月' },
+  { key: 'all', label: '全部' },
+];
+
+function formatTokens(n?: number): string {
+  if (!n) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatDeltaBadge(delta?: number, show?: boolean) {
+  if (!show || delta === undefined) return null;
+  const rounded = Math.round(delta * 10) / 10;
+  if (rounded === 0) return <Tag size="small" color="grey" type="light">环比 0%</Tag>;
+  return (
+    <Tag size="small" color={rounded > 0 ? 'green' : 'red'} type="light">
+      {rounded > 0 ? `↑ +${rounded}%` : `↓ ${rounded}%`}
+    </Tag>
+  );
+}
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -44,6 +99,22 @@ export const DashboardPage: React.FC = () => {
     const raw = Number(searchParams.get('epic_id') || 0);
     return raw > 0 ? raw : undefined;
   });
+  const [funcAreaDrill, setFuncAreaDrill] = useState<{ id: number; name: string } | null>(null);
+
+  // P0.1 Board controls & filter presets
+  const [boardKeyword, setBoardKeyword] = useState('');
+  const [excludeProjectIds, setExcludeProjectIds] = useState<number[]>([]);
+  const [sortMode, setSortMode] = useState<'project_chain' | 'dwell'>('project_chain');
+  const [compactView, setCompactView] = useState<boolean>(() => localStorage.getItem('aidev_board_compact') === '1');
+  const [colorByProject, setColorByProject] = useState<boolean>(() => localStorage.getItem('aidev_board_color') !== '0');
+  const [hideEmptyCols, setHideEmptyCols] = useState<boolean>(() => localStorage.getItem('aidev_board_hide_empty') === '1');
+  const [presets, setPresets] = useState<UserFilterPreset[]>([]);
+  const [savePresetOpen, setSavePresetOpen] = useState(false);
+  const [presetName, setPresetName] = useState('');
+
+  // P1.2 Analytics range
+  const [analyticsRange, setAnalyticsRange] = useState<string>('30d');
+
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.dashboardSummary>> | null>(null);
   const [columns, setColumns] = useState<FlowColumn[]>([]);
   const [edges, setEdges] = useState<{ requirement_id: number; prereq_id: number }[]>([]);
@@ -62,6 +133,7 @@ export const DashboardPage: React.FC = () => {
 
   const [highlightId, setHighlightId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [previewChatId, setPreviewChatId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
@@ -97,6 +169,19 @@ export const DashboardPage: React.FC = () => {
       .catch(() => setEpics([]));
   }, [selectedProjectId]);
 
+  const loadPresets = useCallback(async () => {
+    try {
+      const res = await api.listFilterPresets('board');
+      setPresets(res.items || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPresets();
+  }, [loadPresets]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -106,10 +191,13 @@ export const DashboardPage: React.FC = () => {
         api.dashboardFlowBoard({
           project_id: selectedProjectId,
           epic_id: epicFilter,
+          exclude_project_ids: !selectedProjectId && excludeProjectIds.length > 0 ? excludeProjectIds.join(',') : undefined,
+          keyword: boardKeyword.trim() || undefined,
+          sort_mode: sortMode,
           include_draft: includeDraft ? 1 : 0,
           include_deleted: includeDeleted ? 1 : 0,
         }),
-        api.dashboardAnalytics(selectedProjectId),
+        api.dashboardAnalytics(selectedProjectId, analyticsRange),
         api.dashboardRecentLogs(selectedProjectId),
         v1Api.dashboardGantt(selectedProjectId),
       ]);
@@ -129,11 +217,65 @@ export const DashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId, epicFilter, includeDraft, includeDeleted]);
+  }, [selectedProjectId, epicFilter, excludeProjectIds, boardKeyword, sortMode, includeDraft, includeDeleted, analyticsRange]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const handleSavePreset = async () => {
+    if (!presetName.trim()) {
+      Toast.warning('请填写筛选方案名称');
+      return;
+    }
+    const cfg = {
+      project_id: selectedProjectId || 0,
+      exclude_project_ids: excludeProjectIds,
+      keyword: boardKeyword,
+      sort_mode: sortMode,
+      compact: compactView,
+      color_by_project: colorByProject,
+      hide_empty: hideEmptyCols,
+      include_draft: includeDraft,
+      include_deleted: includeDeleted,
+    };
+    await api.saveFilterPreset({
+      name: presetName.trim(),
+      scope: 'board',
+      config_json: JSON.stringify(cfg),
+    });
+    Toast.success(`已保存筛选方案「${presetName.trim()}」`);
+    setPresetName('');
+    setSavePresetOpen(false);
+    loadPresets();
+  };
+
+  const applyPreset = (p: UserFilterPreset) => {
+    try {
+      const cfg = JSON.parse(p.config_json || '{}');
+      setSelectedProjectId(cfg.project_id ? Number(cfg.project_id) : undefined);
+      setExcludeProjectIds(Array.isArray(cfg.exclude_project_ids) ? cfg.exclude_project_ids : []);
+      setBoardKeyword(typeof cfg.keyword === 'string' ? cfg.keyword : '');
+      setSortMode(cfg.sort_mode === 'dwell' ? 'dwell' : 'project_chain');
+      if (typeof cfg.compact === 'boolean') {
+        setCompactView(cfg.compact);
+        localStorage.setItem('aidev_board_compact', cfg.compact ? '1' : '0');
+      }
+      if (typeof cfg.color_by_project === 'boolean') {
+        setColorByProject(cfg.color_by_project);
+        localStorage.setItem('aidev_board_color', cfg.color_by_project ? '1' : '0');
+      }
+      if (typeof cfg.hide_empty === 'boolean') {
+        setHideEmptyCols(cfg.hide_empty);
+        localStorage.setItem('aidev_board_hide_empty', cfg.hide_empty ? '1' : '0');
+      }
+      if (typeof cfg.include_draft === 'boolean') setIncludeDraft(cfg.include_draft);
+      if (typeof cfg.include_deleted === 'boolean') setIncludeDeleted(cfg.include_deleted);
+      Toast.success(`已切换至筛选方案「${p.name}」`);
+    } catch {
+      Toast.error('方案配置解析失败');
+    }
+  };
 
   // Compute full transitive upstream & downstream chain for highlighted card
   const chainSets = useMemo(() => {
@@ -163,12 +305,25 @@ export const DashboardPage: React.FC = () => {
   }, [highlightId, edges]);
 
   const cardClass = (card: FlowCard) => {
-    if (!highlightId) return 'flow-card';
-    if (card.id === highlightId) return 'flow-card chain-focus';
-    if (chainSets.up.has(card.id)) return 'flow-card chain-up';
-    if (chainSets.down.has(card.id)) return 'flow-card chain-down';
-    return 'flow-card chain-dim';
+    const base = compactView ? 'flow-card flow-card-compact' : 'flow-card';
+    if (!highlightId) return base;
+    if (card.id === highlightId) return `${base} chain-focus`;
+    if (chainSets.up.has(card.id)) return `${base} chain-up`;
+    if (chainSets.down.has(card.id)) return `${base} chain-down`;
+    return `${base} chain-dim`;
   };
+
+  const visibleColumns = useMemo(
+    () => (hideEmptyCols ? columns.filter((c) => c.count > 0) : columns),
+    [columns, hideEmptyCols]
+  );
+
+  const periodKPI = analytics?.period_kpi;
+  const tokSum = analytics?.token_summary;
+  const cacheHitPct =
+    tokSum && tokSum.input_tokens + tokSum.cache_read > 0
+      ? Math.round((tokSum.cache_read * 100) / (tokSum.input_tokens + tokSum.cache_read))
+      : 0;
 
   return (
     <div>
@@ -178,9 +333,10 @@ export const DashboardPage: React.FC = () => {
             需求看板
           </Typography.Title>
           <Select
-            style={{ width: 220 }}
+            style={{ width: 200 }}
             placeholder="全部可见项目"
             showClear
+            filter
             value={selectedProjectId}
             onChange={(v) => {
               setSelectedProjectId(v ? Number(v) : undefined);
@@ -191,9 +347,20 @@ export const DashboardPage: React.FC = () => {
             }}
             optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
           />
+          {!selectedProjectId && projects.length > 1 && tab === 'board' && (
+            <Select
+              multiple
+              maxTagCount={1}
+              style={{ width: 170 }}
+              placeholder="排除项目"
+              value={excludeProjectIds}
+              onChange={(v) => setExcludeProjectIds((v as number[]) || [])}
+              optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+            />
+          )}
           {selectedProjectId && epics.length > 0 && (
             <Select
-              style={{ width: 210 }}
+              style={{ width: 195 }}
               placeholder="按史诗 / 里程碑筛选"
               showClear
               value={epicFilter}
@@ -210,6 +377,16 @@ export const DashboardPage: React.FC = () => {
               }))}
             />
           )}
+          {tab === 'board' && (
+            <Input
+              prefix={<IconSearch />}
+              style={{ width: 175 }}
+              placeholder="搜 #编号/标题"
+              showClear
+              value={boardKeyword}
+              onChange={setBoardKeyword}
+            />
+          )}
           {highlightId && (
             <Tag color="blue" closable onClose={() => setHighlightId(null)}>
               已高亮 #{highlightId} 前置链（上游 {chainSets.up.size} · 下游 {chainSets.down.size}）
@@ -219,14 +396,46 @@ export const DashboardPage: React.FC = () => {
 
         <Space wrap>
           {tab === 'board' && (
-            <>
-              <Checkbox checked={includeDraft} onChange={(e) => setIncludeDraft(!!e.target.checked)}>
-                显示草稿
-              </Checkbox>
-              <Checkbox checked={includeDeleted} onChange={(e) => setIncludeDeleted(!!e.target.checked)}>
-                显示回收站
-              </Checkbox>
-            </>
+            <Dropdown
+              trigger="click"
+              position="bottomRight"
+              render={
+                <Dropdown.Menu style={{ minWidth: 220 }}>
+                  <Dropdown.Title>已保存的看板筛选方案</Dropdown.Title>
+                  {presets.length === 0 ? (
+                    <Dropdown.Item disabled>暂无保存的方案</Dropdown.Item>
+                  ) : (
+                    presets.map((p) => (
+                      <Dropdown.Item key={p.id} onClick={() => applyPreset(p)}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 8 }}>
+                          <span>{p.name}</span>
+                          <Button
+                            size="small"
+                            type="danger"
+                            theme="borderless"
+                            icon={<IconDelete />}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await api.deleteFilterPreset(p.id);
+                              Toast.success('方案已删除');
+                              loadPresets();
+                            }}
+                          />
+                        </div>
+                      </Dropdown.Item>
+                    ))
+                  )}
+                  <Dropdown.Divider />
+                  <Dropdown.Item icon={<IconPlus />} onClick={() => setSavePresetOpen(true)}>
+                    保存当前视图为新方案
+                  </Dropdown.Item>
+                </Dropdown.Menu>
+              }
+            >
+              <Button icon={<IconBookmark />} theme="light">
+                筛选方案 {presets.length > 0 ? `(${presets.length})` : ''}
+              </Button>
+            </Dropdown>
           )}
           <Button
             icon={<IconRefresh />}
@@ -252,7 +461,10 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-label">活跃项目 / 需求总数</div>
             <div className="kpi-value">
-              {summary.active_projects} <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>/ {summary.total_requirements} 条</span>
+              {summary.active_projects}{' '}
+              <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>
+                / {summary.total_requirements} 条
+              </span>
             </div>
           </div>
           <div className="kpi-card">
@@ -276,7 +488,10 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-label">总计费点数 / 预估人天</div>
             <div className="kpi-value">
-              {summary.total_points} <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>点 / {summary.total_days}天</span>
+              {summary.total_points}{' '}
+              <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>
+                点 / {summary.total_days}天
+              </span>
             </div>
           </div>
         </div>
@@ -293,16 +508,91 @@ export const DashboardPage: React.FC = () => {
         }}
       >
         <TabPane tab="流转看板" itemKey="board">
-          <div style={{ paddingTop: 12 }}>
+          {/* P0.1 Secondary View-Mode Control Strip */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 12px',
+              marginTop: 10,
+              marginBottom: 10,
+              borderRadius: 10,
+              background: 'var(--app-surface-bg)',
+              border: '1px solid var(--app-border)',
+              fontSize: 12.5,
+            }}
+          >
+            <Space wrap spacing={14}>
+              <Space spacing={6}>
+                <span style={{ color: 'var(--semi-color-text-2)' }}>排序</span>
+                <Select
+                  size="small"
+                  style={{ width: 165 }}
+                  value={sortMode}
+                  onChange={(v) => setSortMode(v === 'dwell' ? 'dwell' : 'project_chain')}
+                  optionList={[
+                    { value: 'project_chain', label: '按项目与前置链归拢' },
+                    { value: 'dwell', label: '按停留最久优先' },
+                  ]}
+                />
+              </Space>
+              <Space spacing={6}>
+                <Switch
+                  size="small"
+                  checked={compactView}
+                  onChange={(v) => {
+                    setCompactView(v);
+                    localStorage.setItem('aidev_board_compact', v ? '1' : '0');
+                  }}
+                />
+                <span>紧凑视图</span>
+              </Space>
+              <Space spacing={6}>
+                <Switch
+                  size="small"
+                  checked={colorByProject}
+                  onChange={(v) => {
+                    setColorByProject(v);
+                    localStorage.setItem('aidev_board_color', v ? '1' : '0');
+                  }}
+                />
+                <span>按项目上色</span>
+              </Space>
+              <Space spacing={6}>
+                <Switch
+                  size="small"
+                  checked={hideEmptyCols}
+                  onChange={(v) => {
+                    setHideEmptyCols(v);
+                    localStorage.setItem('aidev_board_hide_empty', v ? '1' : '0');
+                  }}
+                />
+                <span>隐藏空列</span>
+              </Space>
+            </Space>
+            <Space wrap spacing={12}>
+              <Checkbox checked={includeDraft} onChange={(e) => setIncludeDraft(!!e.target.checked)}>
+                显示草稿
+              </Checkbox>
+              <Checkbox checked={includeDeleted} onChange={(e) => setIncludeDeleted(!!e.target.checked)}>
+                显示回收站
+              </Checkbox>
+            </Space>
+          </div>
+
+          <div>
             {loading && columns.length === 0 ? (
               <div style={{ textAlign: 'center', padding: 60 }}>
                 <Spin size="large" />
               </div>
-            ) : columns.length === 0 ? (
-              <Empty description="暂无可见项目或需求，请先创建项目或录入需求" />
+            ) : visibleColumns.length === 0 ? (
+              <Empty description="暂无可见项目或符合筛选条件的需求" />
             ) : (
               <div className="flowboard-wrap">
-                {columns.map((col) => {
+                {visibleColumns.map((col) => {
                   const meta = REQ_STATUS_META[col.status];
                   return (
                     <div key={col.status} className="flowboard-col">
@@ -320,7 +610,7 @@ export const DashboardPage: React.FC = () => {
                         </div>
                         {col.count > 0 && (
                           <Typography.Text type="tertiary" size="small">
-                            停留中位 {formatDwell(col.median_dwell_seconds)} · 最久 {formatDwell(col.max_dwell_seconds)}
+                            中位 {formatDwell(col.median_dwell_seconds)} · 最久 {formatDwell(col.max_dwell_seconds)}
                           </Typography.Text>
                         )}
                       </div>
@@ -334,13 +624,15 @@ export const DashboardPage: React.FC = () => {
                           col.cards.map((card) => {
                             const cat = REQ_CATEGORY_META[card.category];
                             const hasChain = card.prereq_count > 0 || card.downstream_count > 0;
+                            const projColor = PROJECT_ACCENT_COLORS[card.project_id % PROJECT_ACCENT_COLORS.length];
                             return (
                               <div
                                 key={card.id}
                                 className={cardClass(card)}
+                                style={colorByProject ? { borderLeft: `3.5px solid ${projColor}` } : undefined}
                                 onClick={() => setDetailId(card.id)}
                               >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: compactView ? 4 : 6 }}>
                                   <Space spacing={4} wrap>
                                     <Typography.Text type="tertiary" size="small">
                                       #{card.id}
@@ -350,7 +642,7 @@ export const DashboardPage: React.FC = () => {
                                         {cat.name}
                                       </Tag>
                                     )}
-                                    {(card.epic_version_tag || card.epic_title) && (
+                                    {!compactView && (card.epic_version_tag || card.epic_title) && (
                                       <Tag
                                         size="small"
                                         color="violet"
@@ -366,6 +658,14 @@ export const DashboardPage: React.FC = () => {
                                     {card.exec_mode === 2 && (
                                       <Tag size="small" color="indigo" type="light">
                                         {EXEC_MODE_META[2].name}
+                                      </Tag>
+                                    )}
+                                    {(card.pending_bypass_count || 0) > 0 && (
+                                      <Tag size="small" color="red" type="solid">
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                          <IconAlertTriangle size="extra-small" />
+                                          待审高危权限×{card.pending_bypass_count}
+                                        </span>
                                       </Tag>
                                     )}
                                     {card.ai_locked && (
@@ -414,7 +714,7 @@ export const DashboardPage: React.FC = () => {
                                           : `自测失败(${card.test_failed_count || 0})`}
                                       </Tag>
                                     )}
-                                    {card.status === 4 && card.test_env_url && (
+                                    {!compactView && card.status === 4 && card.test_env_url && (
                                       <Tag
                                         size="small"
                                         color={card.test_status === 'unhealthy' ? 'red' : 'teal'}
@@ -428,7 +728,7 @@ export const DashboardPage: React.FC = () => {
                                         {card.test_status === 'unhealthy' ? '测试环境异常' : '打开测试环境'}
                                       </Tag>
                                     )}
-                                    {card.status === 4 && (card.test_session_name || card.has_test_cmd) && (
+                                    {!compactView && card.status === 4 && (card.test_session_name || card.has_test_cmd) && (
                                       <Tag
                                         size="small"
                                         color="cyan"
@@ -458,13 +758,67 @@ export const DashboardPage: React.FC = () => {
                                   )}
                                 </div>
 
-                                <div style={{ fontWeight: 500, fontSize: 13, lineHeight: 1.45, marginBottom: 8 }}>
+                                <div
+                                  style={{
+                                    fontWeight: 500,
+                                    fontSize: compactView ? 12.5 : 13,
+                                    lineHeight: 1.45,
+                                    marginBottom: compactView ? 4 : 7,
+                                  }}
+                                >
                                   {card.title}
                                 </div>
 
-                                {card.progress > 0 && card.progress < 100 && (
-                                  <Progress percent={card.progress} size="small" style={{ marginBottom: 8 }} />
+                                {!compactView && card.progress > 0 && card.progress < 100 && (
+                                  <Progress percent={card.progress} size="small" style={{ marginBottom: 6 }} />
                                 )}
+
+                                {/* P0.1 Enriched Telemetry & Origin Chat Strip */}
+                                {!compactView &&
+                                  ((card.dev_seconds || 0) > 0 ||
+                                    (card.total_tokens || 0) > 0 ||
+                                    (card.context_pct || 0) > 0 ||
+                                    (card.segment_count || 0) > 1 ||
+                                    (card.source_chat_id || 0) > 0) && (
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                                      {(card.dev_seconds || 0) > 0 && (
+                                        <Tag size="small" color="grey" type="light">
+                                          AI耗时 {formatDwell(card.dev_seconds || 0)}
+                                        </Tag>
+                                      )}
+                                      {(card.total_tokens || 0) > 0 && (
+                                        <Tag size="small" color="blue" type="light">
+                                          {formatTokens(card.total_tokens)} · ¥{(card.total_cost_cny || 0).toFixed(2)}
+                                        </Tag>
+                                      )}
+                                      {((card.context_pct || 0) > 0 || (card.segment_count || 0) > 1) && (
+                                        <Tag size="small" color={(card.context_pct || 0) >= 80 ? 'orange' : 'cyan'} type="light">
+                                          {(card.context_pct || 0) > 0 ? `上下文 ${card.context_pct}%` : ''}
+                                          {(card.context_pct || 0) > 0 && (card.segment_count || 0) > 1 ? ' · ' : ''}
+                                          {(card.segment_count || 0) > 1 ? `${card.segment_count}段` : ''}
+                                        </Tag>
+                                      )}
+                                      {(card.source_chat_id || 0) > 0 && (
+                                        <Tooltip content="点击就地预览来源智能会话（不离开看板）">
+                                          <Tag
+                                            size="small"
+                                            color="purple"
+                                            type="light"
+                                            style={{ cursor: 'pointer' }}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setPreviewChatId(card.source_chat_id || null);
+                                            }}
+                                          >
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                              <IconComment size="extra-small" />
+                                              会话 #{card.source_chat_id}
+                                            </span>
+                                          </Tag>
+                                        </Tooltip>
+                                      )}
+                                    </div>
+                                  )}
 
                                 <div
                                   style={{
@@ -474,7 +828,21 @@ export const DashboardPage: React.FC = () => {
                                     color: 'var(--semi-color-text-2)',
                                   }}
                                 >
-                                  <span>{card.project_name}</span>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                    {colorByProject && (
+                                      <span
+                                        style={{
+                                          width: 7,
+                                          height: 7,
+                                          borderRadius: '50%',
+                                          background: projColor,
+                                          display: 'inline-block',
+                                          flexShrink: 0,
+                                        }}
+                                      />
+                                    )}
+                                    {card.project_name}
+                                  </span>
                                   <span>
                                     {card.developer_name || card.creator_name} · {formatDwell(card.dwell_seconds)}
                                   </span>
@@ -496,6 +864,9 @@ export const DashboardPage: React.FC = () => {
           <RequirementsPage
             embedded
             externalEpicId={epicFilter}
+            externalFuncAreaId={funcAreaDrill?.id}
+            externalFuncAreaName={funcAreaDrill?.name}
+            onClearFuncArea={() => setFuncAreaDrill(null)}
             refreshSignal={listRefreshTick}
             onChanged={loadAll}
           />
@@ -510,7 +881,10 @@ export const DashboardPage: React.FC = () => {
                 {ganttItems.map((item) => {
                   const span = Math.max(1, ganttRange.end - ganttRange.start);
                   const leftPct = Math.max(0, Math.min(95, ((new Date(item.start_at).getTime() - ganttRange.start) / span) * 100));
-                  const widthPct = Math.max(4, Math.min(100 - leftPct, ((new Date(item.end_at).getTime() - new Date(item.start_at).getTime()) / span) * 100));
+                  const widthPct = Math.max(
+                    4,
+                    Math.min(100 - leftPct, ((new Date(item.end_at).getTime() - new Date(item.start_at).getTime()) / span) * 100)
+                  );
                   return (
                     <div
                       key={item.id}
@@ -527,7 +901,11 @@ export const DashboardPage: React.FC = () => {
                     >
                       <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         <strong>#{item.id}</strong> {item.title}{' '}
-                        {item.is_rework_waiting && <Tag size="small" color="red">返工待开发</Tag>}
+                        {item.is_rework_waiting && (
+                          <Tag size="small" color="red">
+                            返工待开发
+                          </Tag>
+                        )}
                       </div>
                       <div style={{ position: 'relative', height: 22, background: 'var(--app-subtle-bg)', borderRadius: 4 }}>
                         <div
@@ -537,7 +915,11 @@ export const DashboardPage: React.FC = () => {
                             width: `${widthPct}%`,
                             height: '100%',
                             borderRadius: 4,
-                            background: item.is_rework_waiting ? '#ef4444' : item.status === 5 ? '#10b981' : 'var(--semi-color-primary)',
+                            background: item.is_rework_waiting
+                              ? '#ef4444'
+                              : item.status === 5
+                                ? '#10b981'
+                                : 'var(--semi-color-primary)',
                             display: 'flex',
                             alignItems: 'center',
                             paddingLeft: 6,
@@ -561,74 +943,225 @@ export const DashboardPage: React.FC = () => {
         </TabPane>
 
         <TabPane tab="统计分析与近期动态" itemKey="analytics">
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, paddingTop: 14 }}>
-            <Card title="功能区质量与问题构成" shadows="hover">
-              <Table
-                size="small"
-                pagination={false}
-                rowKey="func_area_id"
-                dataSource={analytics?.func_area_stats || []}
-                columns={[
-                  { title: '功能区', dataIndex: 'name' },
-                  { title: '需求数', dataIndex: 'total', width: 75 },
-                  { title: '功能/Bug/查询', render: (_, r) => `${r.feature_count} / ${r.bug_count} / ${r.query_count}` },
-                  {
-                    title: 'Bug 比',
-                    dataIndex: 'bug_ratio',
-                    render: (v) => (
-                      <Tag color={v >= 0.6 ? 'red' : 'green'} size="small">
-                        {v}
-                      </Tag>
-                    ),
-                  },
-                  {
-                    title: '查询占比',
-                    dataIndex: 'query_ratio',
-                    render: (v) => (
-                      <Tag color={v >= 20 ? 'orange' : 'grey'} size="small">
-                        {v}%
-                      </Tag>
-                    ),
-                  },
-                ]}
-              />
-            </Card>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 14 }}>
+            {/* P1.2 Time Range Selector Bar */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <Space wrap spacing={6}>
+                <Typography.Text strong size="small">
+                  统计时间窗：
+                </Typography.Text>
+                {ANALYTICS_RANGES.map((r) => (
+                  <Button
+                    key={r.key}
+                    size="small"
+                    theme={analyticsRange === r.key ? 'solid' : 'light'}
+                    type={analyticsRange === r.key ? 'primary' : 'tertiary'}
+                    onClick={() => setAnalyticsRange(r.key)}
+                  >
+                    {r.label}
+                  </Button>
+                ))}
+              </Space>
+              {analytics?.range_label && (
+                <Typography.Text type="tertiary" size="small">
+                  当前口径：{analytics.range_label} {analytics.has_comparison ? '（含上周期环比）' : ''}
+                </Typography.Text>
+              )}
+            </div>
 
-            <Card title="成员需求工作量统计" shadows="hover">
-              <Table
-                size="small"
-                pagination={false}
-                rowKey="user_id"
-                dataSource={analytics?.member_stats || []}
-                columns={[
-                  { title: '成员', dataIndex: 'name' },
-                  { title: '开发中', dataIndex: 'in_dev' },
-                  { title: '待上线', dataIndex: 'pending_release' },
-                  { title: '待测试', dataIndex: 'testing' },
-                  { title: '已完成', dataIndex: 'completed' },
-                  { title: '合计', dataIndex: 'total' },
-                ]}
-              />
-            </Card>
+            {/* P1.2 Period KPI & P50/P85 Cycle Time Cards */}
+            {periodKPI && (
+              <div className="kpi-grid" style={{ marginBottom: 0 }}>
+                <div className="kpi-card">
+                  <div className="kpi-label">周期新增需求</div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <div className="kpi-value">{periodKPI.created}</div>
+                    {formatDeltaBadge(periodKPI.created_delta_pct, analytics?.has_comparison)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">开发完成</div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <div className="kpi-value" style={{ color: '#2563eb' }}>{periodKPI.dev_done}</div>
+                    {formatDeltaBadge(periodKPI.dev_done_delta_pct, analytics?.has_comparison)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">验收闭环 / 交付点数</div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <div className="kpi-value" style={{ color: '#10b981' }}>
+                      {periodKPI.completed}
+                      <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--semi-color-text-2)', marginLeft: 4 }}>
+                        / {periodKPI.completed_points}点
+                      </span>
+                    </div>
+                    {formatDeltaBadge(periodKPI.completed_delta_pct, analytics?.has_comparison)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">端到端交付周期 (P50 / P85)</div>
+                  <div className="kpi-value" style={{ fontSize: 21 }}>
+                    {periodKPI.lead_time_p50_hours}h{' '}
+                    <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--semi-color-text-2)' }}>
+                      / P85 {periodKPI.lead_time_p85_hours}h
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+                    纯开发耗时中位：{periodKPI.dev_time_p50_hours}h
+                  </div>
+                </div>
+                {tokSum && (
+                  <div className="kpi-card">
+                    <div className="kpi-label">AI Token 消耗与缓存复用</div>
+                    <div className="kpi-value" style={{ fontSize: 21, color: '#7c3aed' }}>
+                      ¥{tokSum.cost_cny.toFixed(2)}{' '}
+                      <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--semi-color-text-2)' }}>
+                        ({formatTokens(tokSum.total_tokens)})
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
+                      入 {formatTokens(tokSum.input_tokens)} · 出 {formatTokens(tokSum.output_tokens)} · 缓存命中 {cacheHitPct}%
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
-            <Card title="近期需求动态" shadows="hover" style={{ gridColumn: '1 / -1' }}>
-              <Table
-                size="small"
-                pagination={false}
-                rowKey="id"
-                dataSource={recentLogs}
-                columns={[
-                  { title: '时间', dataIndex: 'created_at', width: 155, render: (v) => formatDateTime(v) },
-                  { title: '需求', dataIndex: 'requirement_id', width: 85, render: (id) => <Button theme="borderless" size="small" onClick={() => setDetailId(id)}>#{id}</Button> },
-                  { title: '操作人', dataIndex: 'created_by_name', width: 110 },
-                  { title: '动作', dataIndex: 'action', width: 130, render: (a) => ACTION_LABELS[a] || a },
-                  { title: '说明', dataIndex: 'note', render: (v) => v || '-' },
-                ]}
-              />
-            </Card>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+              <Card
+                title="功能区健康度与问题构成（点击可下钻需求明细）"
+                headerExtraContent={
+                  <Space spacing={4}>
+                    <Tag size="small" color="red" type="light">Bug比 ≥ 0.6 预警</Tag>
+                    <Tag size="small" color="orange" type="light">查询占比 ≥ 20% 预警</Tag>
+                  </Space>
+                }
+                shadows="hover"
+              >
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="func_area_id"
+                  dataSource={analytics?.func_area_stats || []}
+                  columns={[
+                    {
+                      title: '功能区',
+                      dataIndex: 'name',
+                      render: (v, r) => (
+                        <Space spacing={6}>
+                          <Button
+                            size="small"
+                            theme="borderless"
+                            style={{ padding: 0, fontWeight: 600 }}
+                            onClick={() => {
+                              setFuncAreaDrill({ id: r.func_area_id, name: r.name });
+                              setTab('list');
+                            }}
+                          >
+                            {v}
+                          </Button>
+                          {(r.bug_alert || r.bug_ratio >= 0.6) && (
+                            <Tag size="small" color="red" type="solid">质量预警</Tag>
+                          )}
+                          {(r.query_alert || r.query_ratio >= 20) && (
+                            <Tag size="small" color="orange" type="solid">高频咨询</Tag>
+                          )}
+                        </Space>
+                      ),
+                    },
+                    { title: '需求数', dataIndex: 'total', width: 70 },
+                    { title: '功能/Bug/查询', render: (_, r) => `${r.feature_count} / ${r.bug_count} / ${r.query_count}` },
+                    {
+                      title: 'Bug 比',
+                      dataIndex: 'bug_ratio',
+                      width: 75,
+                      render: (v) => (
+                        <Tag color={v >= 0.6 ? 'red' : 'green'} size="small">
+                          {v}
+                        </Tag>
+                      ),
+                    },
+                    {
+                      title: '查询占比',
+                      dataIndex: 'query_ratio',
+                      width: 82,
+                      render: (v) => (
+                        <Tag color={v >= 20 ? 'orange' : 'grey'} size="small">
+                          {v}%
+                        </Tag>
+                      ),
+                    },
+                  ]}
+                />
+              </Card>
+
+              <Card title="成员需求工作量统计" shadows="hover">
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="user_id"
+                  dataSource={analytics?.member_stats || []}
+                  columns={[
+                    { title: '成员', dataIndex: 'name' },
+                    { title: '开发中', dataIndex: 'in_dev' },
+                    { title: '待上线', dataIndex: 'pending_release' },
+                    { title: '待测试', dataIndex: 'testing' },
+                    { title: '已完成', dataIndex: 'completed' },
+                    { title: '合计', dataIndex: 'total' },
+                  ]}
+                />
+              </Card>
+
+              <Card title="近期需求动态" shadows="hover" style={{ gridColumn: '1 / -1' }}>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="id"
+                  dataSource={recentLogs}
+                  columns={[
+                    { title: '时间', dataIndex: 'created_at', width: 155, render: (v) => formatDateTime(v) },
+                    {
+                      title: '需求',
+                      dataIndex: 'requirement_id',
+                      width: 85,
+                      render: (id) => (
+                        <Button theme="borderless" size="small" onClick={() => setDetailId(id)}>
+                          #{id}
+                        </Button>
+                      ),
+                    },
+                    { title: '操作人', dataIndex: 'created_by_name', width: 110 },
+                    { title: '动作', dataIndex: 'action', width: 130, render: (a) => ACTION_LABELS[a] || a },
+                    { title: '说明', dataIndex: 'note', render: (v) => v || '-' },
+                  ]}
+                />
+              </Card>
+            </div>
           </div>
         </TabPane>
       </Tabs>
+
+      <Modal
+        title="保存当前看板筛选方案"
+        visible={savePresetOpen}
+        onCancel={() => setSavePresetOpen(false)}
+        onOk={handleSavePreset}
+        width={420}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Typography.Text type="secondary" size="small">
+            将保存当前项目筛选、排除列表、排序方式、紧凑/上色/空列开关及草稿选项，随时一键切换。
+          </Typography.Text>
+          <Input
+            placeholder="例如：我的主线项目（紧凑视图）"
+            value={presetName}
+            onChange={setPresetName}
+            onEnterPress={handleSavePreset}
+          />
+        </div>
+      </Modal>
+
+      <SmartChatPreviewModal chatId={previewChatId} onClose={() => setPreviewChatId(null)} />
 
       <RequirementDetailDrawer
         reqId={detailId}
@@ -645,6 +1178,7 @@ export const DashboardPage: React.FC = () => {
         projects={projects}
         defaultProjectId={selectedProjectId}
         onCancel={() => setCreateOpen(false)}
+        onSelectReq={(id) => setDetailId(id)}
         onSuccess={() => {
           setCreateOpen(false);
           loadAll();

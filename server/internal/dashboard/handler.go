@@ -32,6 +32,75 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/dashboard/analytics", h.Analytics)
 	rg.GET("/dashboard/recent-logs", h.RecentLogs)
 	rg.GET("/me/todos", h.MyTodos)
+	rg.GET("/filter-presets", h.ListFilterPresets)
+	rg.POST("/filter-presets", h.SaveFilterPreset)
+	rg.DELETE("/filter-presets/:id", h.DeleteFilterPreset)
+}
+
+func (h *Handler) ListFilterPresets(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	scope := strings.TrimSpace(c.Query("scope"))
+	q := h.db.Where("tenant_id = ? AND user_id = ?", p.User.TenantID, p.User.ID)
+	if scope != "" {
+		q = q.Where("scope = ?", scope)
+	}
+	var items []model.UserFilterPreset
+	_ = q.Order("is_default DESC, id DESC").Find(&items).Error
+	httpx.OK(c, gin.H{"items": items})
+}
+
+func (h *Handler) SaveFilterPreset(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	var req struct {
+		Name       string `json:"name"`
+		Scope      string `json:"scope"`
+		ConfigJSON string `json:"config_json"`
+		IsDefault  bool   `json:"is_default"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		httpx.BadRequest(c, "方案名称不能为空")
+		return
+	}
+	if req.Scope != "list" {
+		req.Scope = "board"
+	}
+	if strings.TrimSpace(req.ConfigJSON) == "" {
+		req.ConfigJSON = "{}"
+	}
+	if req.IsDefault {
+		_ = h.db.Model(&model.UserFilterPreset{}).
+			Where("tenant_id = ? AND user_id = ? AND scope = ?", p.User.TenantID, p.User.ID, req.Scope).
+			Update("is_default", false).Error
+	}
+	var existing model.UserFilterPreset
+	err := h.db.Where("tenant_id = ? AND user_id = ? AND scope = ? AND name = ?", p.User.TenantID, p.User.ID, req.Scope, strings.TrimSpace(req.Name)).First(&existing).Error
+	if err == nil {
+		existing.ConfigJSON = req.ConfigJSON
+		existing.IsDefault = req.IsDefault
+		_ = h.db.Save(&existing).Error
+		httpx.OK(c, existing)
+		return
+	}
+	item := model.UserFilterPreset{
+		TenantID:   p.User.TenantID,
+		UserID:     p.User.ID,
+		Scope:      req.Scope,
+		Name:       strings.TrimSpace(req.Name),
+		ConfigJSON: req.ConfigJSON,
+		IsDefault:  req.IsDefault,
+	}
+	if err := h.db.Create(&item).Error; err != nil {
+		httpx.InternalError(c, "保存筛选方案失败")
+		return
+	}
+	httpx.OK(c, item)
+}
+
+func (h *Handler) DeleteFilterPreset(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	_ = h.db.Where("tenant_id = ? AND user_id = ? AND id = ?", p.User.TenantID, p.User.ID, id).Delete(&model.UserFilterPreset{}).Error
+	httpx.OK(c, gin.H{"ok": true})
 }
 
 func (h *Handler) projectScope(c *gin.Context, p *auth.Principal) ([]uint64, bool, bool) {
@@ -166,6 +235,26 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			q = q.Where("epic_id = ?", eid)
 		}
 	}
+	if exStr := strings.TrimSpace(c.Query("exclude_project_ids")); exStr != "" {
+		var exIDs []uint64
+		for _, part := range strings.Split(exStr, ",") {
+			if id, err := strconv.ParseUint(strings.TrimSpace(part), 10, 64); err == nil && id > 0 {
+				exIDs = append(exIDs, id)
+			}
+		}
+		if len(exIDs) > 0 {
+			q = q.Where("project_id NOT IN ?", exIDs)
+		}
+	}
+	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
+		like := "%" + kw + "%"
+		if numID, err := strconv.ParseUint(strings.TrimPrefix(kw, "#"), 10, 64); err == nil && numID > 0 {
+			q = q.Where("id = ? OR title LIKE ? OR body_md LIKE ?", numID, like, like)
+		} else {
+			q = q.Where("title LIKE ? OR body_md LIKE ?", like, like)
+		}
+	}
+	sortMode := strings.TrimSpace(c.Query("sort_mode"))
 	var reqs []model.Requirement
 	_ = q.Order("status_changed_at DESC, id DESC").Find(&reqs).Error
 
@@ -188,10 +277,29 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 	for _, ep := range epics {
 		eMap[ep.ID] = ep
 	}
+	var funcAreas []model.ProjectFuncArea
+	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&funcAreas).Error
+	faMap := map[uint64]string{}
+	for _, fa := range funcAreas {
+		faMap[fa.ID] = fa.Name
+	}
 
-	// Latest test report per requirement & queued workflow runs
+	// Latest test report, workflow telemetry, token cost, and pending bypass auth per requirement
 	latestReport := map[uint64]model.RequirementTestReport{}
 	queuedReq := map[uint64]bool{}
+	type runTelemetry struct {
+		ContextPct   int
+		SegmentCount int
+		ActiveCount  int
+	}
+	runTel := map[uint64]runTelemetry{}
+	type tokenCostAgg struct {
+		RequirementID uint64
+		Tokens        int64
+		CostCNY       float64
+	}
+	costByReq := map[uint64]tokenCostAgg{}
+	pendingBypassByReq := map[uint64]int{}
 	if len(reqs) > 0 {
 		idsAll := make([]uint64, 0, len(reqs))
 		for _, r := range reqs {
@@ -204,10 +312,43 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 				latestReport[rep.RequirementID] = rep
 			}
 		}
-		var qRuns []model.WorkflowRun
-		_ = h.db.Select("requirement_id").Where("tenant_id = ? AND requirement_id IN ? AND status = ?", p.User.TenantID, idsAll, model.WfRunPending).Find(&qRuns).Error
-		for _, qr := range qRuns {
-			queuedReq[qr.RequirementID] = true
+		var allRuns []model.WorkflowRun
+		_ = h.db.Select("requirement_id, status, segment_no, context_pct").Where("tenant_id = ? AND requirement_id IN ?", p.User.TenantID, idsAll).Find(&allRuns).Error
+		for _, wr := range allRuns {
+			if wr.Status == model.WfRunPending {
+				queuedReq[wr.RequirementID] = true
+			}
+			rt := runTel[wr.RequirementID]
+			if wr.SegmentNo > rt.SegmentCount {
+				rt.SegmentCount = wr.SegmentNo
+			}
+			if wr.ContextPct > rt.ContextPct {
+				rt.ContextPct = wr.ContextPct
+			}
+			if wr.Status == model.WfRunStarting || wr.Status == model.WfRunRunning || wr.Status == model.WfRunAttention {
+				rt.ActiveCount++
+			}
+			runTel[wr.RequirementID] = rt
+		}
+		var tRows []tokenCostAgg
+		_ = h.db.Model(&model.TokenUsageRecord{}).
+			Select("requirement_id, COALESCE(SUM(input_tokens + output_tokens + cache_read + cache_write_5m + cache_write_1h), 0) AS tokens, COALESCE(SUM(cost_cny), 0) AS cost_cny").
+			Where("tenant_id = ? AND requirement_id IN ?", p.User.TenantID, idsAll).
+			Group("requirement_id").Scan(&tRows).Error
+		for _, tr := range tRows {
+			tr.CostCNY = math.Round(tr.CostCNY*100) / 100
+			costByReq[tr.RequirementID] = tr
+		}
+		var bRows []struct {
+			RequirementID uint64
+			Cnt           int
+		}
+		_ = h.db.Model(&model.BypassAuthRequest{}).
+			Select("requirement_id, COUNT(*) AS cnt").
+			Where("tenant_id = ? AND requirement_id IN ? AND status = ?", p.User.TenantID, idsAll, "pending").
+			Group("requirement_id").Scan(&bRows).Error
+		for _, br := range bRows {
+			pendingBypassByReq[br.RequirementID] = br.Cnt
 		}
 	}
 
@@ -281,9 +422,18 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		TestPassedCount  int       `json:"test_passed_count"`
 		TestFailedCount  int       `json:"test_failed_count"`
 		QueuedWorkflow   bool      `json:"queued_workflow"`
-		EpicID           uint64    `json:"epic_id"`
-		EpicTitle        string    `json:"epic_title"`
-		EpicVersionTag   string    `json:"epic_version_tag"`
+		EpicID             uint64    `json:"epic_id"`
+		EpicTitle          string    `json:"epic_title"`
+		EpicVersionTag     string    `json:"epic_version_tag"`
+		SourceChatID       uint64    `json:"source_chat_id"`
+		FuncAreaName       string    `json:"func_area_name"`
+		DevSeconds         int64     `json:"dev_seconds"`
+		TotalTokens        int64     `json:"total_tokens"`
+		TotalCostCNY       float64   `json:"total_cost_cny"`
+		ContextPct         int       `json:"context_pct"`
+		SegmentCount       int       `json:"segment_count"`
+		ActiveRunCount     int       `json:"active_run_count"`
+		PendingBypassCount int       `json:"pending_bypass_count"`
 	}
 
 	byStatus := map[int][]cardDTO{}
@@ -297,8 +447,20 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		if dwell < 0 {
 			dwell = 0
 		}
+		var devSecs int64
+		if r.DevStartedAt != nil {
+			endT := now
+			if r.DevDoneAt != nil {
+				endT = *r.DevDoneAt
+			}
+			if s := int64(endT.Sub(*r.DevStartedAt).Seconds()); s > 0 {
+				devSecs = s
+			}
+		}
 		pr := pMap[r.ProjectID]
 		rep := latestReport[r.ID]
+		rt := runTel[r.ID]
+		tc := costByReq[r.ID]
 		unmetIDs := make([]uint64, 0)
 		for _, pid := range upIDsByReq[r.ID] {
 			if st, ok := reqStatusMap[pid]; ok && !model.IsPrereqSatisfiedStatus(st) {
@@ -306,36 +468,45 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			}
 		}
 		byStatus[r.Status] = append(byStatus[r.Status], cardDTO{
-			ID:               r.ID,
-			ProjectID:        r.ProjectID,
-			ProjectName:      pr.Name,
-			Title:            r.Title,
-			Category:         r.Category,
-			Status:           r.Status,
-			ExecMode:         r.ExecMode,
-			Progress:         r.Progress,
-			BillingPoints:    r.BillingPoints,
-			BackCount:        r.BackCount,
-			AILocked:         r.AILocked,
-			CreatorName:      uMap[r.CreatedBy],
-			DeveloperName:    uMap[r.DeveloperID],
-			DwellSeconds:     dwell,
-			PrereqCount:      upCount[r.ID],
-			UnmetPrereqIDs:   unmetIDs,
-			PrereqBlocked:    len(unmetIDs) > 0 && !model.IsPrereqSatisfiedStatus(r.Status),
-			DownstreamCount:  downCount[r.ID],
-			StatusChangedAt:  ref,
-			TestEnvURL:       pr.TestEnvURL,
-			TestSessionName:  pr.TestSessionName,
-			HasTestCmd:       strings.TrimSpace(pr.TestStartCmd) != "",
-			TestStatus:       pr.TestStatus,
-			LatestTestStatus: rep.Status,
-			TestPassedCount:  rep.PassedCount,
-			TestFailedCount:  rep.FailedCount,
-			QueuedWorkflow:   queuedReq[r.ID],
-			EpicID:           r.EpicID,
-			EpicTitle:        eMap[r.EpicID].Title,
-			EpicVersionTag:   eMap[r.EpicID].VersionTag,
+			ID:                 r.ID,
+			ProjectID:          r.ProjectID,
+			ProjectName:        pr.Name,
+			Title:              r.Title,
+			Category:           r.Category,
+			Status:             r.Status,
+			ExecMode:           r.ExecMode,
+			Progress:           r.Progress,
+			BillingPoints:      r.BillingPoints,
+			BackCount:          r.BackCount,
+			AILocked:           r.AILocked,
+			CreatorName:        uMap[r.CreatedBy],
+			DeveloperName:      uMap[r.DeveloperID],
+			DwellSeconds:       dwell,
+			PrereqCount:        upCount[r.ID],
+			UnmetPrereqIDs:     unmetIDs,
+			PrereqBlocked:      len(unmetIDs) > 0 && !model.IsPrereqSatisfiedStatus(r.Status),
+			DownstreamCount:    downCount[r.ID],
+			StatusChangedAt:    ref,
+			TestEnvURL:         pr.TestEnvURL,
+			TestSessionName:    pr.TestSessionName,
+			HasTestCmd:         strings.TrimSpace(pr.TestStartCmd) != "",
+			TestStatus:         pr.TestStatus,
+			LatestTestStatus:   rep.Status,
+			TestPassedCount:    rep.PassedCount,
+			TestFailedCount:    rep.FailedCount,
+			QueuedWorkflow:     queuedReq[r.ID],
+			EpicID:             r.EpicID,
+			EpicTitle:          eMap[r.EpicID].Title,
+			EpicVersionTag:     eMap[r.EpicID].VersionTag,
+			SourceChatID:       r.SourceChatID,
+			FuncAreaName:       faMap[r.FuncAreaID],
+			DevSeconds:         devSecs,
+			TotalTokens:        tc.Tokens,
+			TotalCostCNY:       tc.CostCNY,
+			ContextPct:         rt.ContextPct,
+			SegmentCount:       rt.SegmentCount,
+			ActiveRunCount:     rt.ActiveCount,
+			PendingBypassCount: pendingBypassByReq[r.ID],
 		})
 	}
 
@@ -367,6 +538,22 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		if cards == nil {
 			cards = []cardDTO{}
 		}
+		if sortMode == "dwell" {
+			sort.Slice(cards, func(i, j int) bool { return cards[i].DwellSeconds > cards[j].DwellSeconds })
+		} else if sortMode == "project_chain" {
+			sort.Slice(cards, func(i, j int) bool {
+				if cards[i].ProjectID != cards[j].ProjectID {
+					return cards[i].ProjectID < cards[j].ProjectID
+				}
+				if cards[i].PrereqBlocked != cards[j].PrereqBlocked {
+					return !cards[i].PrereqBlocked
+				}
+				if cards[i].DownstreamCount != cards[j].DownstreamCount {
+					return cards[i].DownstreamCount > cards[j].DownstreamCount
+				}
+				return cards[i].DwellSeconds > cards[j].DwellSeconds
+			})
+		}
 		var pts float64
 		dwells := make([]int64, 0, len(cards))
 		for _, cd := range cards {
@@ -393,6 +580,76 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 	httpx.OK(c, gin.H{"columns": columns, "prereq_edges": edgeDTOs})
 }
 
+func resolveAnalyticsWindow(rng string, now time.Time) (start, end, prevStart, prevEnd time.Time, label string, hasWindow bool) {
+	switch strings.ToLower(strings.TrimSpace(rng)) {
+	case "7d":
+		end = now
+		start = now.AddDate(0, 0, -7)
+		prevEnd = start
+		prevStart = start.AddDate(0, 0, -7)
+		return start, end, prevStart, prevEnd, "近 7 天", true
+	case "30d":
+		end = now
+		start = now.AddDate(0, 0, -30)
+		prevEnd = start
+		prevStart = start.AddDate(0, 0, -30)
+		return start, end, prevStart, prevEnd, "近 30 天", true
+	case "90d":
+		end = now
+		start = now.AddDate(0, 0, -90)
+		prevEnd = start
+		prevStart = start.AddDate(0, 0, -90)
+		return start, end, prevStart, prevEnd, "近 90 天", true
+	case "180d":
+		end = now
+		start = now.AddDate(0, 0, -180)
+		prevEnd = start
+		prevStart = start.AddDate(0, 0, -180)
+		return start, end, prevStart, prevEnd, "近 180 天", true
+	case "this_month":
+		start = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		end = now
+		prevEnd = start
+		prevStart = start.AddDate(0, -1, 0)
+		return start, end, prevStart, prevEnd, "本月", true
+	case "last_month":
+		thisStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		start = thisStart.AddDate(0, -1, 0)
+		end = thisStart
+		prevEnd = start
+		prevStart = start.AddDate(0, -1, 0)
+		return start, end, prevStart, prevEnd, "上月", true
+	default:
+		return time.Time{}, now, time.Time{}, time.Time{}, "全部时间", false
+	}
+}
+
+func calcDeltaPct(cur, prev float64) float64 {
+	if prev <= 0 {
+		if cur > 0 {
+			return 100
+		}
+		return 0
+	}
+	return math.Round((cur-prev)/prev*1000) / 10
+}
+
+func percentileFloat(vals []float64, pct float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := append([]float64(nil), vals...)
+	sort.Float64s(cp)
+	idx := int(math.Ceil(pct*float64(len(cp)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(cp) {
+		idx = len(cp) - 1
+	}
+	return math.Round(cp[idx]*10) / 10
+}
+
 func (h *Handler) Analytics(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	ids, all, ok := h.projectScope(c, p)
@@ -400,6 +657,18 @@ func (h *Handler) Analytics(c *gin.Context) {
 		httpx.InternalError(c, "查询失败")
 		return
 	}
+	rng := c.DefaultQuery("range", "all")
+	bugWarnTh, _ := strconv.ParseFloat(c.DefaultQuery("bug_ratio_warn", "0.6"), 64)
+	if bugWarnTh <= 0 {
+		bugWarnTh = 0.6
+	}
+	queryWarnTh, _ := strconv.ParseFloat(c.DefaultQuery("query_ratio_warn", "20"), 64)
+	if queryWarnTh <= 0 {
+		queryWarnTh = 20
+	}
+	now := time.Now()
+	winStart, winEnd, prevStart, prevEnd, winLabel, hasWin := resolveAnalyticsWindow(rng, now)
+
 	q := h.db.Model(&model.Requirement{}).Where("tenant_id = ? AND status NOT IN ?", p.User.TenantID, []int{model.ReqStatusDeleted, model.ReqStatusDraft})
 	if !all {
 		if len(ids) == 0 {
@@ -408,8 +677,68 @@ func (h *Handler) Analytics(c *gin.Context) {
 		}
 		q = q.Where("project_id IN ?", ids)
 	}
-	var reqs []model.Requirement
-	_ = q.Find(&reqs).Error
+	var allReqs []model.Requirement
+	_ = q.Find(&allReqs).Error
+
+	reqs := make([]model.Requirement, 0, len(allReqs))
+	var curCreated, prevCreated, curDevDone, prevDevDone, curCompleted, prevCompleted int
+	var curPoints, prevPoints float64
+	var leadHours, devHours []float64
+	for _, r := range allReqs {
+		inCur := !hasWin || (!r.CreatedAt.Before(winStart) && !r.CreatedAt.After(winEnd))
+		inPrev := hasWin && !r.CreatedAt.Before(prevStart) && r.CreatedAt.Before(prevEnd)
+		if inCur {
+			reqs = append(reqs, r)
+			curCreated++
+		} else if inPrev {
+			prevCreated++
+		}
+		if r.DevDoneAt != nil {
+			if !hasWin || (!r.DevDoneAt.Before(winStart) && !r.DevDoneAt.After(winEnd)) {
+				curDevDone++
+				if r.DevStartedAt != nil && r.DevDoneAt.After(*r.DevStartedAt) {
+					devHours = append(devHours, r.DevDoneAt.Sub(*r.DevStartedAt).Hours())
+				}
+			} else if hasWin && !r.DevDoneAt.Before(prevStart) && r.DevDoneAt.Before(prevEnd) {
+				prevDevDone++
+			}
+		}
+		if r.TestedAt != nil {
+			if !hasWin || (!r.TestedAt.Before(winStart) && !r.TestedAt.After(winEnd)) {
+				curCompleted++
+				curPoints += r.BillingPoints
+				if r.TestedAt.After(r.CreatedAt) {
+					leadHours = append(leadHours, r.TestedAt.Sub(r.CreatedAt).Hours())
+				}
+			} else if hasWin && !r.TestedAt.Before(prevStart) && r.TestedAt.Before(prevEnd) {
+				prevCompleted++
+				prevPoints += r.BillingPoints
+			}
+		}
+	}
+
+	// Token breakdown (input / output / cache_read / cache_write / cost)
+	type tokenSummary struct {
+		InputTokens  int64   `json:"input_tokens"`
+		OutputTokens int64   `json:"output_tokens"`
+		CacheRead    int64   `json:"cache_read"`
+		CacheWrite   int64   `json:"cache_write"`
+		TotalTokens  int64   `json:"total_tokens"`
+		CostCNY      float64 `json:"cost_cny"`
+	}
+	var tokSum tokenSummary
+	tokQ := h.db.Model(&model.TokenUsageRecord{}).
+		Select("COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cache_write_5m + cache_write_1h),0) AS cache_write, COALESCE(SUM(cost_cny),0) AS cost_cny").
+		Where("tenant_id = ?", p.User.TenantID)
+	if !all && len(ids) > 0 {
+		tokQ = tokQ.Where("project_id IN ?", ids)
+	}
+	if hasWin {
+		tokQ = tokQ.Where("recorded_at >= ? AND recorded_at <= ?", winStart, winEnd)
+	}
+	_ = tokQ.Scan(&tokSum).Error
+	tokSum.TotalTokens = tokSum.InputTokens + tokSum.OutputTokens + tokSum.CacheRead + tokSum.CacheWrite
+	tokSum.CostCNY = math.Round(tokSum.CostCNY*100) / 100
 
 	var users []model.User
 	_ = h.db.Select("id, nickname").Where("tenant_id = ?", p.User.TenantID).Find(&users).Error
@@ -442,7 +771,7 @@ func (h *Handler) Analytics(c *gin.Context) {
 		Total          int    `json:"total"`
 	}
 	memAgg := map[uint64]*memRow{}
-	// 3. Func area stats (feature count, bug ratio, query ratio)
+	// 3. Func area stats (feature count, bug ratio, query ratio + health alerts)
 	type faRow struct {
 		FuncAreaID   uint64  `json:"func_area_id"`
 		Name         string  `json:"name"`
@@ -452,9 +781,11 @@ func (h *Handler) Analytics(c *gin.Context) {
 		QueryCount   int     `json:"query_count"`
 		BugRatio     float64 `json:"bug_ratio"`
 		QueryRatio   float64 `json:"query_ratio"`
+		BugAlert     bool    `json:"bug_alert"`
+		QueryAlert   bool    `json:"query_alert"`
 	}
 	faAgg := map[uint64]*faRow{}
-	// 4. Monthly trend (last 6 months)
+	// 4. Monthly trend
 	type mRow struct {
 		Month     string `json:"month"`
 		Created   int    `json:"created"`
@@ -538,6 +869,8 @@ func (h *Handler) Analytics(c *gin.Context) {
 		if v.Total > 0 {
 			v.QueryRatio = math.Round(float64(v.QueryCount)/float64(v.Total)*1000) / 10
 		}
+		v.BugAlert = v.BugRatio >= bugWarnTh && v.BugCount > 0
+		v.QueryAlert = v.QueryRatio >= queryWarnTh && v.QueryCount > 0
 		faList = append(faList, *v)
 	}
 	sort.Slice(faList, func(i, j int) bool { return faList[i].Total > faList[j].Total })
@@ -549,10 +882,29 @@ func (h *Handler) Analytics(c *gin.Context) {
 	sort.Slice(monthList, func(i, j int) bool { return monthList[i].Month < monthList[j].Month })
 
 	httpx.OK(c, gin.H{
+		"range":               rng,
+		"range_label":         winLabel,
+		"has_comparison":      hasWin,
+		"bug_ratio_warn":      bugWarnTh,
+		"query_ratio_warn":    queryWarnTh,
 		"status_distribution": statusList,
 		"member_stats":        memList,
 		"func_area_stats":     faList,
 		"monthly_trend":       monthList,
+		"token_summary":       tokSum,
+		"period_kpi": gin.H{
+			"created":             curCreated,
+			"created_delta_pct":   calcDeltaPct(float64(curCreated), float64(prevCreated)),
+			"dev_done":            curDevDone,
+			"dev_done_delta_pct":  calcDeltaPct(float64(curDevDone), float64(prevDevDone)),
+			"completed":           curCompleted,
+			"completed_delta_pct": calcDeltaPct(float64(curCompleted), float64(prevCompleted)),
+			"completed_points":    math.Round(curPoints*10) / 10,
+			"points_delta_pct":    calcDeltaPct(curPoints, prevPoints),
+			"lead_time_p50_hours": percentileFloat(leadHours, 0.50),
+			"lead_time_p85_hours": percentileFloat(leadHours, 0.85),
+			"dev_time_p50_hours":  percentileFloat(devHours, 0.50),
+		},
 	})
 }
 

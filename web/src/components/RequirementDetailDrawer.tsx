@@ -22,11 +22,13 @@ import {
   Typography,
   Upload,
 } from '@douyinfe/semi-ui';
-import { IconAlertTriangle, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
+import { IconAlertTriangle, IconComment, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
 import { MarkdownView } from './MarkdownView';
-import { api, notifyJobStarted, RequirementDetailResp, RequirementItem } from '../api/client';
+import { SmartChatPreviewModal } from './SmartChatPreviewModal';
+import { api, getStoredToken, notifyJobStarted, RequirementDetailResp, RequirementItem } from '../api/client';
+import { BypassAuthReq, v1Api } from '../api/v1';
 import {
   ACTION_LABELS,
   EXEC_MODE_META,
@@ -79,6 +81,10 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [tagInput, setTagInput] = useState('');
   const [previewAtt, setPreviewAtt] = useState<{ file_name: string; file_key: string; mime_type: string } | null>(null);
   const [showRawBody, setShowRawBody] = useState(false);
+  const [previewChatId, setPreviewChatId] = useState<number | null>(null);
+  const [pendingBypasses, setPendingBypasses] = useState<BypassAuthReq[]>([]);
+  const [decidingBypassId, setDecidingBypassId] = useState<number | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   const load = useCallback(async () => {
     if (!reqId) return;
@@ -105,6 +111,12 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
         setProjectReqs((list.items || []).filter((i) => i.id !== reqId));
       } catch {
         setProjectReqs([]);
+      }
+      try {
+        const bpRes = await v1Api.listBypassRequests();
+        setPendingBypasses((bpRes.items || []).filter((b) => b.requirement_id === reqId && b.status === 'pending'));
+      } catch {
+        setPendingBypasses([]);
       }
     } catch {
       setDetail(null);
@@ -284,6 +296,65 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
     await runDirectAction(() => api.setReqTags(detail.requirement.id, names), '已移除标记');
   };
 
+  const handleDecideBypass = async (bp: BypassAuthReq, decision: 'approved' | 'rejected') => {
+    setDecidingBypassId(bp.id);
+    try {
+      let keys: string[] = [];
+      try {
+        const items = JSON.parse(bp.items_json || '[]');
+        if (Array.isArray(items)) keys = items.map((x: any) => String(x.key || '')).filter(Boolean);
+      } catch {
+        // ignore
+      }
+      const res = await v1Api.decideBypassRequest(
+        bp.id,
+        decision,
+        decision === 'approved' ? keys : [],
+        decision === 'approved' ? '需求详情抽屉一键批准并续跑' : '人工拒绝高危权限申请'
+      );
+      if (decision === 'approved') {
+        Toast.success(
+          res?.resumed_run_id
+            ? `已批准高危权限并自动续跑工作流 Run #${res.resumed_run_id}`
+            : '已批准高危权限申请'
+        );
+      } else {
+        Toast.info('已拒绝该高危权限申请');
+      }
+      load();
+      onChanged();
+    } finally {
+      setDecidingBypassId(null);
+    }
+  };
+
+  const handleDownloadBundle = async () => {
+    if (!req) return;
+    setDownloadingZip(true);
+    try {
+      const tok = getStoredToken();
+      const resp = await fetch(api.reqAttachmentsBundleUrl(req.id), {
+        headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
+      });
+      if (!resp.ok) {
+        Toast.error('打包下载失败，请确认存在有效附件');
+        return;
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `req-${req.id}-attachments.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      Toast.success(`已打包下载需求 #${req.id} 分阶段附件 (.zip)`);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
   const req = detail?.requirement;
   const stMeta = req ? REQ_STATUS_META[req.status] : undefined;
   const catMeta = req ? REQ_CATEGORY_META[req.category] : undefined;
@@ -312,6 +383,19 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                 </Tag>
               ) : null}
               {req.back_count > 0 && <Tag color="red" type="solid">返工 {req.back_count} 次</Tag>}
+              {(req.source_chat_id || 0) > 0 && (
+                <Tag
+                  color="purple"
+                  type="light"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setPreviewChatId(req.source_chat_id || null)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <IconComment size="extra-small" />
+                    来源会话 #{req.source_chat_id}
+                  </span>
+                </Tag>
+              )}
               {req.prereq_blocked && (
                 <Tag color="amber" type="solid">
                   前置阻塞（等待 {(req.unmet_prereq_ids || []).map((id) => `#${id}`).join('、')}）
@@ -460,6 +544,62 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
 
               <Button icon={<IconRefresh />} theme="borderless" onClick={load} />
             </div>
+
+            {pendingBypasses.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {pendingBypasses.map((bp) => {
+                  let parsedItems: { key?: string; label?: string; reason?: string }[] = [];
+                  try {
+                    const arr = JSON.parse(bp.items_json || '[]');
+                    if (Array.isArray(arr)) parsedItems = arr;
+                  } catch {
+                    // ignore
+                  }
+                  return (
+                    <Banner
+                      key={bp.id}
+                      type="danger"
+                      fullMode={false}
+                      closeIcon={null}
+                      title={`AI 工作流高危权限待审批（申请 #${bp.id} · 会话 ${bp.session_name || '-'}）`}
+                      description={
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                          {parsedItems.length > 0 ? (
+                            parsedItems.map((it, idx) => (
+                              <div key={idx} style={{ fontSize: 12.5 }}>
+                                • <b>{it.label || it.key}</b>：{it.reason || 'AI 请求越权执行该动作'}
+                              </div>
+                            ))
+                          ) : (
+                            <div style={{ fontSize: 12.5 }}>AI 请求人工批准高危操作后继续执行</div>
+                          )}
+                          <Space>
+                            <Button
+                              size="small"
+                              theme="solid"
+                              type="primary"
+                              loading={decidingBypassId === bp.id}
+                              onClick={() => handleDecideBypass(bp, 'approved')}
+                            >
+                              批准并自动续跑工作流
+                            </Button>
+                            <Button
+                              size="small"
+                              type="danger"
+                              theme="light"
+                              loading={decidingBypassId === bp.id}
+                              onClick={() => handleDecideBypass(bp, 'rejected')}
+                            >
+                              拒绝
+                            </Button>
+                          </Space>
+                        </div>
+                      }
+                    />
+                  );
+                })}
+              </div>
+            )}
 
             {req.ai_locked && (
               <Banner
@@ -891,61 +1031,109 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
 
               <TabPane tab={`附件 (${detail.attachments.length})`} itemKey="attachments">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12 }}>
-                  <Upload
-                    action=""
-                    customRequest={async ({ fileInstance, onSuccess, onError }) => {
-                      try {
-                        await api.uploadAttachment(fileInstance, req.id);
-                        Toast.success('附件上传成功');
-                        onSuccess({});
-                        load();
-                      } catch (e) {
-                        onError({ status: 400 });
-                      }
-                    }}
-                    showUploadList={false}
-                  >
-                    <Button icon={<IconUpload />} theme="light">
-                      上传需求附件
-                    </Button>
-                  </Upload>
-
-                  {detail.attachments.map((a) => (
-                    <div
-                      key={a.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '8px 12px',
-                        border: '1px solid var(--app-border)',
-                        borderRadius: 6,
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <Upload
+                      action=""
+                      customRequest={async ({ fileInstance, onSuccess, onError }) => {
+                        try {
+                          await api.uploadAttachment(fileInstance, req.id);
+                          Toast.success('附件上传成功');
+                          onSuccess({});
+                          load();
+                        } catch (e) {
+                          onError({ status: 400 });
+                        }
                       }}
+                      showUploadList={false}
                     >
-                      <div>
-                        <b>{a.file_name}</b>
-                        <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
-                          {(a.size_bytes / 1024).toFixed(1)} KB · {a.kind}
-                        </Typography.Text>
+                      <Button icon={<IconUpload />} theme="light">
+                        上传需求附件
+                      </Button>
+                    </Upload>
+                    {detail.attachments.length > 0 && (
+                      <Button
+                        icon={<IconDownload />}
+                        theme="solid"
+                        type="primary"
+                        loading={downloadingZip}
+                        onClick={handleDownloadBundle}
+                      >
+                        分阶段打包下载全部 ({detail.attachments.length} 份 .zip)
+                      </Button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const groups = [
+                      {
+                        key: 'req',
+                        title: '01 · 需求阶段附件',
+                        color: 'blue' as const,
+                        items: detail.attachments.filter((a) => !a.kind || a.kind === 'requirement' || a.kind === 'supplement'),
+                      },
+                      {
+                        key: 'dev',
+                        title: '02 · 开发与验收资料',
+                        color: 'green' as const,
+                        items: detail.attachments.filter((a) => a.kind === 'dev' || a.kind === 'test' || a.kind === 'qa' || a.kind === 'delivery'),
+                      },
+                      {
+                        key: 'inline',
+                        title: '03 · 正文插图与其它',
+                        color: 'purple' as const,
+                        items: detail.attachments.filter(
+                          (a) =>
+                            a.kind &&
+                            !['requirement', 'supplement', 'dev', 'test', 'qa', 'delivery'].includes(a.kind)
+                        ),
+                      },
+                    ].filter((g) => g.items.length > 0);
+
+                    if (groups.length === 0) {
+                      return <Typography.Text type="tertiary">暂无上传附件</Typography.Text>;
+                    }
+
+                    return groups.map((grp) => (
+                      <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <Space spacing={6}>
+                          <Tag size="small" color={grp.color} type="light">{grp.title}</Tag>
+                          <Typography.Text type="tertiary" size="small">{grp.items.length} 份</Typography.Text>
+                        </Space>
+                        {grp.items.map((a) => (
+                          <div
+                            key={a.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '8px 12px',
+                              border: '1px solid var(--app-border)',
+                              borderRadius: 6,
+                            }}
+                          >
+                            <div>
+                              <b>{a.file_name}</b>
+                              <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
+                                {(a.size_bytes / 1024).toFixed(1)} KB · {a.kind || 'requirement'}
+                              </Typography.Text>
+                            </div>
+                            <Space>
+                              <Button size="small" icon={<IconEyeOpened />} onClick={() => setPreviewAtt(a)}>
+                                预览
+                              </Button>
+                              <Button
+                                size="small"
+                                icon={<IconDownload />}
+                                onClick={() => window.open(`/api/v1/files/${a.file_key}?download=1`, '_blank')}
+                              >
+                                下载
+                              </Button>
+                            </Space>
+                          </div>
+                        ))}
                       </div>
-                      <Space>
-                        <Button
-                          size="small"
-                          icon={<IconEyeOpened />}
-                          onClick={() => setPreviewAtt(a)}
-                        >
-                          预览
-                        </Button>
-                        <Button
-                          size="small"
-                          icon={<IconDownload />}
-                          onClick={() => window.open(`/api/v1/files/${a.file_key}?download=1`, '_blank')}
-                        >
-                          下载
-                        </Button>
-                      </Space>
-                    </div>
-                  ))}
+                    ));
+                  })()}
                 </div>
               </TabPane>
 
@@ -1086,6 +1274,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
           )
         )}
       </Modal>
+      <SmartChatPreviewModal chatId={previewChatId} onClose={() => setPreviewChatId(null)} />
     </>
   );
 };

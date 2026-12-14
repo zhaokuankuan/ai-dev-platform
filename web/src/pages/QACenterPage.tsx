@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -19,6 +19,7 @@ import {
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
 import {
@@ -90,7 +91,15 @@ const DEFAULT_CONFIG_BY_TYPE: Record<string, string> = {
   manual: JSON.stringify({ checklist: ['检查核心页面正常渲染', '检查无控制台报错'] }, null, 2),
 };
 
+const GATE_DECISION_META: Record<string, { label: string; color: 'green' | 'orange' | 'red' | 'grey' }> = {
+  passed: { label: '闸门通过', color: 'green' },
+  observed: { label: '观察期放行', color: 'orange' },
+  blocked: { label: '闸门拦截', color: 'red' },
+  skipped: { label: '闸门关闭', color: 'grey' },
+};
+
 export const QACenterPage: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const { hasPerm } = useAuthStore();
@@ -153,6 +162,7 @@ export const QACenterPage: React.FC = () => {
   // Run Detail SideSheet & Screenshot Preview
   const [detailRun, setDetailRun] = useState<QATestRun | null>(null);
   const [detailItems, setDetailItems] = useState<QATestRunItem[]>([]);
+  const [detailFilter, setDetailFilter] = useState<'all' | 'new' | 'existing' | 'passed'>('all');
   const [previewImg, setPreviewImg] = useState<string>('');
 
   const currentProject = projects.find((p) => p.id === projectId) || null;
@@ -250,6 +260,19 @@ export const QACenterPage: React.FC = () => {
     const res = await api.qaGetRunDetail(runId);
     setDetailRun(res.run);
     setDetailItems(res.items || []);
+    setDetailFilter('all');
+  };
+
+  const changeQAGateMode = async (mode: string) => {
+    if (!currentProject) return;
+    await api.updateProject(currentProject.id, { qa_gate_mode: mode });
+    setProjects((prev) => prev.map((p) => (p.id === currentProject.id ? { ...p, qa_gate_mode: mode } : p)));
+    const labels: Record<string, string> = {
+      off: '已关闭三档质量闸门',
+      observe: '已切换为「观察期」：记录新增/存量失败但不拦截流转',
+      block: '已切换为「强拦截」：出现新增失败时将阻断验收通过',
+    };
+    Toast.success(labels[mode] || '质量闸门档位已更新');
   };
 
   const triggerRun = async (opts: { suite_id?: number; case_ids?: number[]; smoke_only?: boolean }) => {
@@ -493,6 +516,20 @@ export const QACenterPage: React.FC = () => {
                 <Typography.Text size="small" type="secondary">
                   新需求进待测试自动长用例
                 </Typography.Text>
+              </Space>
+              <Space spacing={6}>
+                <Typography.Text size="small" type="secondary">质量闸门</Typography.Text>
+                <Select
+                  size="small"
+                  style={{ width: 155 }}
+                  value={currentProject.qa_gate_mode || 'observe'}
+                  onChange={(v) => changeQAGateMode(String(v))}
+                  optionList={[
+                    { value: 'off', label: '关闭（不判定）' },
+                    { value: 'observe', label: '观察期（记录放行）' },
+                    { value: 'block', label: '强拦截（阻断新失败）' },
+                  ]}
+                />
               </Space>
             </Space>
           )}
@@ -770,9 +807,17 @@ export const QACenterPage: React.FC = () => {
                             </Tag>
                           )}
                           {r.source_req_id > 0 && (
-                            <Tag size="small" color="violet" type="light">
-                              需求 #{r.source_req_id}
-                            </Tag>
+                            <Tooltip content={r.source_req_title ? `来源需求：#${r.source_req_id} ${r.source_req_title}（点击跳转）` : `点击查看来源需求 #${r.source_req_id}`}>
+                              <Tag
+                                size="small"
+                                color="violet"
+                                type="light"
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => navigate(`/?req_id=${r.source_req_id}`)}
+                              >
+                                来源需求 #{r.source_req_id}
+                              </Tag>
+                            </Tooltip>
                           )}
                         </Space>
                         {r.description && (
@@ -782,16 +827,24 @@ export const QACenterPage: React.FC = () => {
                     ),
                   },
                   {
-                    title: '最近结果',
-                    width: 96,
-                    render: (_, r) =>
-                      r.last_status === 'passed' ? (
-                        <Tag size="small" color="green">通过</Tag>
-                      ) : r.last_status === 'failed' ? (
-                        <Tag size="small" color="red">失败</Tag>
-                      ) : (
-                        <Tag size="small" color="grey" type="light">未测</Tag>
-                      ),
+                    title: '最近结果 / 历史通过率',
+                    width: 145,
+                    render: (_, r) => (
+                      <Space spacing={4} wrap>
+                        {r.last_status === 'passed' ? (
+                          <Tag size="small" color="green">通过</Tag>
+                        ) : r.last_status === 'failed' ? (
+                          <Tag size="small" color="red">失败</Tag>
+                        ) : (
+                          <Tag size="small" color="grey" type="light">未测</Tag>
+                        )}
+                        {(r.run_count || 0) > 0 && (
+                          <Typography.Text type="tertiary" size="small">
+                            {r.pass_count || 0}/{r.run_count} ({Math.round(((r.pass_count || 0) * 100) / (r.run_count || 1))}%)
+                          </Typography.Text>
+                        )}
+                      </Space>
+                    ),
                   },
                   {
                     title: '操作',
@@ -939,18 +992,33 @@ export const QACenterPage: React.FC = () => {
                   ),
                 },
                 {
-                  title: '结果',
-                  width: 135,
-                  render: (_, r) => (
-                    <Space spacing={4}>
-                      <Tag size="small" color={r.status === 'passed' ? 'green' : 'red'} type="solid">
-                        {r.status === 'passed' ? '通过' : '失败'}
-                      </Tag>
-                      <span style={{ fontSize: 12 }}>
-                        {r.passed_count}/{r.total_count}
-                      </span>
-                    </Space>
-                  ),
+                  title: '结果（新增 / 存量失败）',
+                  width: 230,
+                  render: (_, r) => {
+                    const gMeta = r.gate_decision ? GATE_DECISION_META[r.gate_decision] : null;
+                    return (
+                      <Space spacing={4} wrap>
+                        <Tag size="small" color={r.status === 'passed' ? 'green' : 'red'} type="solid">
+                          {r.status === 'passed' ? '通过' : '失败'} {r.passed_count}/{r.total_count}
+                        </Tag>
+                        {(r.new_failed_count || 0) > 0 && (
+                          <Tag size="small" color="red" type="light">
+                            新增失败 {r.new_failed_count}
+                          </Tag>
+                        )}
+                        {(r.existing_failed_count || 0) > 0 && (
+                          <Tag size="small" color="grey" type="light">
+                            存量失败 {r.existing_failed_count}
+                          </Tag>
+                        )}
+                        {gMeta && (
+                          <Tag size="small" color={gMeta.color} type="light">
+                            {gMeta.label}
+                          </Tag>
+                        )}
+                      </Space>
+                    );
+                  },
                 },
                 {
                   title: 'E2E 截图',
@@ -1220,10 +1288,21 @@ export const QACenterPage: React.FC = () => {
               }}
             >
               <div>
-                <Space spacing={6}>
+                <Space spacing={6} wrap>
                   <Tag color={detailRun.status === 'passed' ? 'green' : 'red'} type="solid">
                     {detailRun.status === 'passed' ? '全部通过' : '存在失败'}
                   </Tag>
+                  {detailRun.gate_decision && GATE_DECISION_META[detailRun.gate_decision] && (
+                    <Tag color={GATE_DECISION_META[detailRun.gate_decision].color} type="light">
+                      {GATE_DECISION_META[detailRun.gate_decision].label}
+                    </Tag>
+                  )}
+                  {(detailRun.new_failed_count || 0) > 0 && (
+                    <Tag color="red" type="solid">新增失败 {detailRun.new_failed_count}</Tag>
+                  )}
+                  {(detailRun.existing_failed_count || 0) > 0 && (
+                    <Tag color="grey" type="light">存量失败 {detailRun.existing_failed_count}</Tag>
+                  )}
                   <b>{detailRun.summary}</b>
                 </Space>
                 <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
@@ -1272,8 +1351,34 @@ export const QACenterPage: React.FC = () => {
               </Card>
             )}
 
+            <Space wrap spacing={6}>
+              {[
+                { key: 'all' as const, label: `全部 (${detailItems.length})` },
+                { key: 'new' as const, label: `新增失败 (${detailItems.filter((x) => x.status === 'failed' && x.failure_kind !== 'existing').length})` },
+                { key: 'existing' as const, label: `存量失败 (${detailItems.filter((x) => x.status === 'failed' && x.failure_kind === 'existing').length})` },
+                { key: 'passed' as const, label: `通过 (${detailItems.filter((x) => x.status === 'passed').length})` },
+              ].map((f) => (
+                <Button
+                  key={f.key}
+                  size="small"
+                  theme={detailFilter === f.key ? 'solid' : 'light'}
+                  type={f.key === 'new' && detailFilter === f.key ? 'danger' : 'primary'}
+                  onClick={() => setDetailFilter(f.key)}
+                >
+                  {f.label}
+                </Button>
+              ))}
+            </Space>
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {detailItems.map((it) => {
+              {detailItems
+                .filter((it) => {
+                  if (detailFilter === 'new') return it.status === 'failed' && it.failure_kind !== 'existing';
+                  if (detailFilter === 'existing') return it.status === 'failed' && it.failure_kind === 'existing';
+                  if (detailFilter === 'passed') return it.status === 'passed';
+                  return true;
+                })
+                .map((it) => {
                 let parsedList: { type?: string; target?: string; expected?: string; actual?: string; passed?: boolean; action?: string; name?: string; detail?: string }[] = [];
                 try {
                   if (it.assertions_json) parsedList = JSON.parse(it.assertions_json);
@@ -1291,6 +1396,11 @@ export const QACenterPage: React.FC = () => {
                         >
                           {it.status === 'passed' ? '通过' : it.status === 'failed' ? '失败' : '跳过'}
                         </Tag>
+                        {it.status === 'failed' && (
+                          <Tag size="small" color={it.failure_kind === 'existing' ? 'grey' : 'red'} type="light">
+                            {it.failure_kind === 'existing' ? '存量失败' : '新增失败'}
+                          </Tag>
+                        )}
                         <Tag size="small" color={CASE_TYPE_META[it.case_type]?.color || 'grey'} type="light">
                           {CASE_TYPE_META[it.case_type]?.label || it.case_type}
                         </Tag>

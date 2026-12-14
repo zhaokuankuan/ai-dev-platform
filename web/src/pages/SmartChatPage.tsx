@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Banner,
   Button,
@@ -20,17 +21,21 @@ import {
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
 import {
   IconBolt,
+  IconBranch,
   IconCopy,
   IconDelete,
   IconFile,
   IconLink,
   IconPlus,
   IconRefresh,
+  IconSearch,
   IconSend,
+  IconShield,
   IconStop,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
@@ -40,6 +45,7 @@ import {
   notifyJobStarted,
   ProjectDoc,
   ProjectItem,
+  RequirementItem,
   SmartMergeProposal,
 } from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
@@ -56,16 +62,39 @@ import {
   v1Api,
 } from '../api/v1';
 
+const CHAT_STATE_META: Record<string, { label: string; color: 'green' | 'blue' | 'grey' | 'orange' }> = {
+  answering: { label: '回答中', color: 'green' },
+  querying: { label: '查询中', color: 'blue' },
+  idle: { label: '待回复', color: 'orange' },
+  ended: { label: '已结束', color: 'grey' },
+};
+
 export const SmartChatPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [channels, setChannels] = useState<ModelChannel[]>([]);
   const [agents, setAgents] = useState<AgentNode[]>([]);
   const [toolModes, setToolModes] = useState<ToolModeDef[]>([]);
 
   const [tab, setTab] = useState('mine');
+  const [stateFilter, setStateFilter] = useState<string>('all');
   const [keyword, setKeyword] = useState('');
+  const [msgSearch, setMsgSearch] = useState('');
+  const [rightTab, setRightTab] = useState<'drafts' | 'edits'>('drafts');
+  const [vaultNoticeKeys, setVaultNoticeKeys] = useState<string[]>([]);
   const [chats, setChats] = useState<SmartChatItem[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [activeId, setActiveId] = useState<number | null>(() => {
+    const raw = Number(searchParams.get('chat_id') || 0);
+    return raw > 0 ? raw : null;
+  });
+
+  // Manual req-edit patch modal
+  const [reqEditModalOpen, setReqEditModalOpen] = useState(false);
+  const [patchReqs, setPatchReqs] = useState<RequirementItem[]>([]);
+  const [patchReqId, setPatchReqId] = useState<number | undefined>(undefined);
+  const [patchKind, setPatchKind] = useState<string>('supplement');
+  const [patchSummary, setPatchSummary] = useState('');
+  const [patchContentMd, setPatchContentMd] = useState('');
 
   const [chat, setChat] = useState<SmartChatItem | null>(null);
   const [chatProjIds, setChatProjIds] = useState<number[]>([]);
@@ -298,6 +327,75 @@ export const SmartChatPage: React.FC = () => {
     loadList();
   };
 
+  useEffect(() => {
+    const qCid = Number(searchParams.get('chat_id') || 0);
+    if (qCid > 0 && qCid !== activeId) {
+      setActiveId(qCid);
+      const next = new URLSearchParams(searchParams);
+      next.delete('chat_id');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const filteredChats = useMemo(() => {
+    if (stateFilter === 'all') return chats;
+    return chats.filter((c) => (c.state || 'idle') === stateFilter);
+  }, [chats, stateFilter]);
+
+  const filteredMessages = useMemo(() => {
+    const q = msgSearch.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter(
+      (m) =>
+        (m.content_md || '').toLowerCase().includes(q) ||
+        (m.author_name || '').toLowerCase().includes(q)
+    );
+  }, [messages, msgSearch]);
+
+  const handleForkAtMessage = async (m: SmartChatMessage) => {
+    if (!chat) return;
+    try {
+      const forked = await v1Api.copySmartChat(chat.id, { up_to_message_id: m.id, up_to_seq: m.seq });
+      Toast.success(`已从第 #${m.seq} 条消息分叉出新会话「${forked.title}」`);
+      setActiveId(forked.id);
+      loadList();
+    } catch {
+      // handled
+    }
+  };
+
+  const openCreateReqEditModal = async () => {
+    const pid = chatProjIds[0] || projects[0]?.id;
+    setPatchReqId(undefined);
+    setPatchKind('supplement');
+    setPatchSummary('');
+    setPatchContentMd('');
+    setReqEditModalOpen(true);
+    try {
+      const res = await api.listRequirements({ project_id: pid, page_size: 100 });
+      setPatchReqs(res.items || []);
+    } catch {
+      setPatchReqs([]);
+    }
+  };
+
+  const handleCreateReqEdit = async () => {
+    if (!chat || !patchReqId || !patchSummary.trim()) {
+      Toast.warning('请选择目标已有需求并填写修改摘要');
+      return;
+    }
+    await v1Api.createReqEdit(chat.id, {
+      requirement_id: patchReqId,
+      kind: patchKind,
+      summary: patchSummary.trim(),
+      content_md: patchContentMd.trim() || patchSummary.trim(),
+    });
+    Toast.success('已生成已有需求修改补丁卡');
+    setReqEditModalOpen(false);
+    setRightTab('edits');
+    loadDetail(chat.id);
+  };
+
   const handleSend = async () => {
     if (!chat || !inputVal.trim()) return;
     const text = inputVal.trim();
@@ -305,8 +403,16 @@ export const SmartChatPage: React.FC = () => {
     setSending(true);
     setStreamDelta('');
     setLiveSteps([]);
+    setVaultNoticeKeys([]);
     try {
-      await v1Api.sendSmartChatMessage(chat.id, text, chat.tool_mode);
+      const res = await v1Api.sendSmartChatMessage(chat.id, text, chat.tool_mode);
+      if (res?.vaulted_env_keys && res.vaulted_env_keys.length > 0) {
+        setVaultNoticeKeys(res.vaulted_env_keys);
+        Toast.warning({
+          content: `检测到明文凭据，已自动脱敏并入库至环境变量：${res.vaulted_env_keys.join(', ')}`,
+          duration: 6,
+        });
+      }
     } catch {
       setSending(false);
     }
@@ -503,46 +609,74 @@ export const SmartChatPage: React.FC = () => {
             <TabPane tab="共享" itemKey="shared" />
             <TabPane tab="存档" itemKey="archived" />
           </Tabs>
+          {/* P0.2: 4-State Filter Pills */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+            {[
+              { key: 'all', label: `全部 ${chats.length}` },
+              { key: 'answering', label: `回答中 ${chats.filter((c) => c.state === 'answering').length}` },
+              { key: 'querying', label: `查询中 ${chats.filter((c) => c.state === 'querying').length}` },
+              { key: 'idle', label: `待回复 ${chats.filter((c) => !c.state || c.state === 'idle').length}` },
+              { key: 'ended', label: `已结束 ${chats.filter((c) => c.state === 'ended').length}` },
+            ].map((pill) => (
+              <Tag
+                key={pill.key}
+                size="small"
+                color={stateFilter === pill.key ? 'blue' : 'grey'}
+                type={stateFilter === pill.key ? 'solid' : 'light'}
+                style={{ cursor: 'pointer', fontSize: 11 }}
+                onClick={() => setStateFilter(pill.key)}
+              >
+                {pill.label}
+              </Tag>
+            ))}
+          </div>
         </div>
         <div style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
-          {chats.length === 0 ? (
-            <Empty description="暂无会话，点击上方新建" style={{ marginTop: 32 }} />
+          {filteredChats.length === 0 ? (
+            <Empty description="暂无匹配会话，点击上方新建或切换状态筛选" style={{ marginTop: 32 }} />
           ) : (
-            chats.map((c) => (
-              <div
-                key={c.id}
-                onClick={() => setActiveId(c.id)}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                  marginBottom: 4,
-                  background: c.id === activeId ? 'var(--semi-color-primary-light-default)' : 'transparent',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                  <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                    {c.title}
+            filteredChats.map((c) => {
+              const stInfo = CHAT_STATE_META[c.state || 'idle'];
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => {
+                    setActiveId(c.id);
+                    setMsgSearch('');
+                    setVaultNoticeKeys([]);
+                  }}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    cursor: 'pointer',
+                    marginBottom: 4,
+                    background: c.id === activeId ? 'var(--semi-color-primary-light-default)' : 'transparent',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                    <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      {c.title}
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <Popconfirm
+                        title={`确认永久删除会话「${c.title}」？`}
+                        content="删除后该会话的消息、草稿与分享链接将一并清除，无法恢复。"
+                        onConfirm={() => handleDeleteChat(c.id)}
+                      >
+                        <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} />
+                      </Popconfirm>
+                    </div>
                   </div>
-                  <div onClick={(e) => e.stopPropagation()}>
-                    <Popconfirm
-                      title={`确认永久删除会话「${c.title}」？`}
-                      content="删除后该会话的消息、草稿与分享链接将一并清除，无法恢复。"
-                      onConfirm={() => handleDeleteChat(c.id)}
-                    >
-                      <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} />
-                    </Popconfirm>
-                  </div>
+                  <Space style={{ marginTop: 4 }} spacing={4} wrap>
+                    <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
+                      {c.mode === 'cli' ? 'CLI节点' : '内置API'}
+                    </Tag>
+                    {stInfo && <Tag size="small" color={stInfo.color} type="light">{stInfo.label}</Tag>}
+                    {c.tool_mode && <Tag size="small" type="light">{c.tool_mode}</Tag>}
+                  </Space>
                 </div>
-                <Space style={{ marginTop: 4 }} spacing={4}>
-                  <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
-                    {c.mode === 'cli' ? 'CLI节点' : '内置API'}
-                  </Tag>
-                  {c.state === 'answering' && <Tag size="small" color="green">回答中</Tag>}
-                  {c.tool_mode && <Tag size="small" type="light">{c.tool_mode}</Tag>}
-                </Space>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -669,9 +803,53 @@ export const SmartChatPage: React.FC = () => {
               </Space>
             </div>
 
+            {/* P0.2: In-Chat Message Search & Secret Auto-Vault Notice */}
+            <div
+              style={{
+                padding: '6px 14px',
+                borderBottom: '1px solid var(--semi-color-border)',
+                background: 'var(--app-subtle-bg)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <Space spacing={8}>
+                <Input
+                  size="small"
+                  prefix={<IconSearch />}
+                  style={{ width: 240 }}
+                  placeholder="会话内搜索消息关键词..."
+                  showClear
+                  value={msgSearch}
+                  onChange={setMsgSearch}
+                />
+                {msgSearch.trim() && (
+                  <Tag size="small" color="blue" type="light">
+                    命中 {filteredMessages.length} / {messages.length} 条
+                  </Tag>
+                )}
+              </Space>
+              <Typography.Text type="tertiary" size="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <IconShield size="small" />
+                明文密码/API Key 发送时自动脱敏并入库托管环境变量
+              </Typography.Text>
+            </div>
+
+            {vaultNoticeKeys.length > 0 && (
+              <Banner
+                type="success"
+                fullMode={false}
+                onClose={() => setVaultNoticeKeys([])}
+                description={`敏感凭据已自动脱敏替换为 {{ENV:...}} 并加密入库节点托管环境变量：${vaultNoticeKeys.join('、')}`}
+              />
+            )}
+
             {/* Messages Area */}
             <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-              {messages.map((m) => (
+              {filteredMessages.map((m) => (
                 <div
                   key={m.id}
                   style={{
@@ -682,9 +860,20 @@ export const SmartChatPage: React.FC = () => {
                   }}
                 >
                   <Space spacing={6} style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>
-                    <span>{m.author_name || (m.role === 1 ? '我' : 'AI 助手')}</span>
+                    <span>#{m.seq} · {m.author_name || (m.role === 1 ? '我' : 'AI 助手')}</span>
                     {m.via && m.via !== 'web' && <Tag size="small" color="cyan">来自 {m.via}</Tag>}
                     {m.tokens_used > 0 && <span>{m.tokens_used} tokens / ¥{m.cost_cny}</span>}
+                    <Tooltip content="保留到本条消息为止的完整上下文，分叉出一条新会话并行探索">
+                      <Button
+                        size="small"
+                        theme="borderless"
+                        icon={<IconBranch />}
+                        style={{ padding: '0 4px', height: 20, fontSize: 11.5 }}
+                        onClick={() => handleForkAtMessage(m)}
+                      >
+                        从这里 Fork
+                      </Button>
+                    </Tooltip>
                   </Space>
                   <div
                     style={{
@@ -771,10 +960,10 @@ export const SmartChatPage: React.FC = () => {
         )}
       </div>
 
-      {/* Right Panel: Structured Requirement Drafts & Req-Edit Cards */}
+      {/* Right Panel: Structured Requirement Drafts & Existing-Req Patch Cards */}
       <div
         style={{
-          width: 340,
+          width: 350,
           border: '1px solid var(--semi-color-border)',
           borderRadius: 8,
           display: 'flex',
@@ -783,162 +972,204 @@ export const SmartChatPage: React.FC = () => {
           overflow: 'hidden',
         }}
       >
-        <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--semi-color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-          <div style={{ minWidth: 0 }}>
-            <strong style={{ fontSize: 13.5 }}>结构化可开发需求 ({drafts.length})</strong>
-            <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>按规范需求格式实时提炼 · 可直接进开发</div>
+        <div style={{ padding: '8px 12px 0', borderBottom: '1px solid var(--semi-color-border)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+            <strong style={{ fontSize: 13.5 }}>需求沉淀与修改补丁</strong>
+            {chat && rightTab === 'drafts' && (
+              <Space spacing={4}>
+                <Button
+                  size="small"
+                  theme="light"
+                  type="primary"
+                  icon={<IconBolt />}
+                  loading={draftsSyncing}
+                  disabled={messages.filter((m) => m.role === 1 || m.role === 2).length === 0}
+                  onClick={handleTriggerExtractDrafts}
+                >
+                  提炼
+                </Button>
+                <Button
+                  size="small"
+                  icon={<IconPlus />}
+                  onClick={() =>
+                    v1Api
+                      .createDraft(chat.id, {
+                        project_id: chatProjIds[0] || projects[0]?.id || 0,
+                        title: '新开发需求',
+                        body_md:
+                          '## 1. 需求背景与业务目标\n\n## 2. 功能范围与交互逻辑\n-\n\n## 3. 数据模型与接口约定\n-\n\n## 4. 边界条件与异常处理\n-\n\n## 5. 验收标准（DoD）\n- [ ] ',
+                        billing_points: 2,
+                        estimated_days: 1,
+                      })
+                      .then(() => loadDetail(chat.id))
+                  }
+                >
+                  新建
+                </Button>
+              </Space>
+            )}
+            {chat && rightTab === 'edits' && (
+              <Button size="small" theme="light" icon={<IconPlus />} onClick={openCreateReqEditModal}>
+                新建补丁
+              </Button>
+            )}
           </div>
-          {chat && (
-            <Space spacing={4}>
-              <Button
-                size="small"
-                theme="light"
-                type="primary"
-                icon={<IconBolt />}
-                loading={draftsSyncing}
-                disabled={messages.filter((m) => m.role === 1 || m.role === 2).length === 0}
-                onClick={handleTriggerExtractDrafts}
-              >
-                提炼
-              </Button>
-              <Button
-                size="small"
-                icon={<IconPlus />}
-                onClick={() =>
-                  v1Api
-                    .createDraft(chat.id, {
-                      project_id: chatProjIds[0] || projects[0]?.id || 0,
-                      title: '新开发需求',
-                      body_md:
-                        '## 1. 需求背景与业务目标\n\n## 2. 功能范围与交互逻辑\n-\n\n## 3. 数据模型与接口约定\n-\n\n## 4. 边界条件与异常处理\n-\n\n## 5. 验收标准（DoD）\n- [ ] ',
-                      billing_points: 2,
-                      estimated_days: 1,
-                    })
-                    .then(() => loadDetail(chat.id))
-                }
-              >
-                新建
-              </Button>
-            </Space>
-          )}
+          <Tabs size="small" activeKey={rightTab} onChange={(k) => setRightTab(k === 'edits' ? 'edits' : 'drafts')}>
+            <TabPane tab={`新需求草稿 (${drafts.length})`} itemKey="drafts" />
+            <TabPane tab={`修改已有需求 (${reqEdits.length})`} itemKey="edits" />
+          </Tabs>
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
-          {draftsSyncing && (
-            <div
-              style={{
-                marginBottom: 10,
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'var(--semi-color-primary-light-default)',
-                border: '1px solid var(--semi-color-primary-light-active)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 12,
-              }}
-            >
-              <Spin size="small" />
-              <span>AI 正在实时分析左侧对话，提炼规范的可开发需求...</span>
-            </div>
-          )}
-          {dupResult && dupResult.list.length > 0 && (
-            <Banner
-              type="warning"
-              fullMode={false}
-              closeIcon={null}
-              style={{ marginBottom: 10 }}
-              description={
-                <div>
-                  <div>草稿 #{dupResult.no} 检测到相似需求：</div>
-                  {dupResult.list.map((x) => (
-                    <div key={x.id} style={{ fontSize: 12 }}>
-                      • #{x.id} {x.title}（相似度 {Math.round(x.similarity * 100)}%）
-                    </div>
-                  ))}
-                </div>
-              }
-            />
-          )}
-
-          {drafts.length === 0 ? (
-            <Empty description="随左侧对话收敛出明确方案后，AI 将实时提炼出规范格式的可开发需求（也可点击右上角「提炼」）" style={{ marginTop: 28 }} />
-          ) : (
-            drafts.map((d) => (
-              <Card key={d.id} shadows="hover" style={{ marginBottom: 10 }} bodyStyle={{ padding: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <Space spacing={4}>
-                    <Tag size="small" color={d.status === 2 ? 'green' : d.status === 3 ? 'grey' : 'blue'}>
-                      #{d.no} {d.status === 2 ? `已入库 #${d.entered_req_id}` : d.status === 3 ? '已放弃' : '可进入开发'}
-                    </Tag>
-                    <Tag size="small" color={d.category === 2 ? 'red' : d.category === 4 ? 'teal' : 'indigo'} type="light">
-                      {d.category === 2 ? 'Bug修复' : d.category === 4 ? '自动化测试' : '功能开发'}
-                    </Tag>
-                  </Space>
-                  <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
-                    {d.billing_points}点 / {d.estimated_days}天
-                  </span>
-                </div>
-                <div style={{ fontWeight: 600, marginBottom: 6 }}>{d.title}</div>
-                <div style={{ maxHeight: 130, overflow: 'auto', marginTop: 4, padding: '6px 8px', borderRadius: 6, background: 'var(--app-subtle-bg)', border: '1px solid var(--app-border)' }}>
-                  <MarkdownView content={d.body_md} compact emptyText="（暂无规格正文）" />
-                </div>
-                {d.status === 1 && (
-                  <Space style={{ marginTop: 10 }} wrap>
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        setEditDraftPreview(true);
-                        setEditDraft(d);
-                      }}
-                    >
-                      查看规格 / 编辑
-                    </Button>
-                    <Button size="small" onClick={() => handleCheckDup(d)}>查重</Button>
-                    <Button size="small" theme="solid" icon={<IconTickCircle />} onClick={() => handleEnterDraft(d)}>
-                      正式入库
-                    </Button>
-                    <Button size="small" type="danger" theme="borderless" onClick={() => chat && v1Api.abandonDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
-                      放弃
-                    </Button>
-                  </Space>
-                )}
-                {d.status === 3 && (
-                  <Button size="small" style={{ marginTop: 8 }} onClick={() => chat && v1Api.restoreDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
-                    恢复草稿
-                  </Button>
-                )}
-              </Card>
-            ))
-          )}
-
-          {reqEdits.length > 0 && (
+          {rightTab === 'drafts' ? (
             <>
-              <Typography.Title heading={6} style={{ marginTop: 14 }}>
-                已有需求修改建议卡 ({reqEdits.length})
-              </Typography.Title>
-              {reqEdits.map((ed) => (
-                <Card key={ed.id} style={{ marginBottom: 8 }} bodyStyle={{ padding: 10 }}>
-                  <Space style={{ marginBottom: 4 }}>
-                    <Tag size="small" color="orange">需求 #{ed.requirement_id}</Tag>
-                    <Tag size="small">{ed.kind}</Tag>
-                    <Tag size="small" color={ed.status === 2 ? 'green' : 'blue'}>
-                      {ed.status === 2 ? '已应用' : ed.status === 3 ? '已放弃' : '待确认'}
-                    </Tag>
-                  </Space>
-                  <div style={{ fontSize: 13 }}>{ed.summary}</div>
-                  {ed.status === 1 && chat && (
-                    <Space style={{ marginTop: 8 }}>
-                      <Button size="small" theme="solid" onClick={() => v1Api.applyReqEdit(chat.id, ed.no).then(() => loadDetail(chat.id))}>
-                        应用变更
+              {draftsSyncing && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--semi-color-primary-light-default)',
+                    border: '1px solid var(--semi-color-primary-light-active)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <Spin size="small" />
+                  <span>AI 正在实时分析左侧对话，提炼规范的可开发需求...</span>
+                </div>
+              )}
+              {dupResult && dupResult.list.length > 0 && (
+                <Banner
+                  type="warning"
+                  fullMode={false}
+                  closeIcon={null}
+                  style={{ marginBottom: 10 }}
+                  description={
+                    <div>
+                      <div>草稿 #{dupResult.no} 检测到相似需求：</div>
+                      {dupResult.list.map((x) => (
+                        <div key={x.id} style={{ fontSize: 12 }}>
+                          • #{x.id} {x.title}（相似度 {Math.round(x.similarity * 100)}%）
+                        </div>
+                      ))}
+                    </div>
+                  }
+                />
+              )}
+
+              {drafts.length === 0 ? (
+                <Empty description="随左侧对话收敛出明确方案后，AI 将实时提炼出规范格式的可开发需求（也可点击右上角「提炼」）" style={{ marginTop: 28 }} />
+              ) : (
+                drafts.map((d) => (
+                  <Card key={d.id} shadows="hover" style={{ marginBottom: 10 }} bodyStyle={{ padding: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <Space spacing={4}>
+                        <Tag size="small" color={d.status === 2 ? 'green' : d.status === 3 ? 'grey' : 'blue'}>
+                          #{d.no} {d.status === 2 ? `已入库 #${d.entered_req_id}` : d.status === 3 ? '已放弃' : '可进入开发'}
+                        </Tag>
+                        <Tag size="small" color={d.category === 2 ? 'red' : d.category === 4 ? 'teal' : 'indigo'} type="light">
+                          {d.category === 2 ? 'Bug修复' : d.category === 4 ? '自动化测试' : '功能开发'}
+                        </Tag>
+                      </Space>
+                      <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                        {d.billing_points}点 / {d.estimated_days}天
+                      </span>
+                    </div>
+                    <div style={{ fontWeight: 600, marginBottom: 6 }}>{d.title}</div>
+                    <div style={{ maxHeight: 130, overflow: 'auto', marginTop: 4, padding: '6px 8px', borderRadius: 6, background: 'var(--app-subtle-bg)', border: '1px solid var(--app-border)' }}>
+                      <MarkdownView content={d.body_md} compact emptyText="（暂无规格正文）" />
+                    </div>
+                    {d.status === 1 && (
+                      <Space style={{ marginTop: 10 }} wrap>
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setEditDraftPreview(true);
+                            setEditDraft(d);
+                          }}
+                        >
+                          查看规格 / 编辑
+                        </Button>
+                        <Button size="small" onClick={() => handleCheckDup(d)}>查重</Button>
+                        <Button size="small" theme="solid" icon={<IconTickCircle />} onClick={() => handleEnterDraft(d)}>
+                          正式入库
+                        </Button>
+                        <Button size="small" type="danger" theme="borderless" onClick={() => chat && v1Api.abandonDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
+                          放弃
+                        </Button>
+                      </Space>
+                    )}
+                    {d.status === 3 && (
+                      <Button size="small" style={{ marginTop: 8 }} onClick={() => chat && v1Api.restoreDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
+                        恢复草稿
                       </Button>
-                      <Button size="small" onClick={() => v1Api.abandonReqEdit(chat.id, ed.no).then(() => loadDetail(chat.id))}>
-                        忽略
-                      </Button>
+                    )}
+                  </Card>
+                ))
+              )}
+            </>
+          ) : (
+            <>
+              <Banner
+                type="info"
+                fullMode={false}
+                closeIcon={null}
+                style={{ marginBottom: 10 }}
+                description="讨论对已有需求的变更时，可生成「需求补丁卡」，确认后一键追加到目标需求的补充信息或正文。"
+              />
+              {reqEdits.length === 0 ? (
+                <Empty description="暂无已有需求修改补丁，点击右上角「新建补丁」可把当前会话结论补充到已有需求" style={{ marginTop: 24 }} />
+              ) : (
+                reqEdits.map((ed) => (
+                  <Card key={ed.id} shadows="hover" style={{ marginBottom: 10 }} bodyStyle={{ padding: 12 }}>
+                    <Space style={{ marginBottom: 6 }} wrap spacing={4}>
+                      <Tag size="small" color="orange">需求 #{ed.requirement_id}</Tag>
+                      <Tag size="small" type="light">
+                        {ed.kind === 'supplement' ? '追加补充' : ed.kind === 'update_body' ? '更新正文' : ed.kind}
+                      </Tag>
+                      <Tag size="small" color={ed.status === 2 ? 'green' : ed.status === 3 ? 'grey' : 'blue'}>
+                        {ed.status === 2 ? '已应用' : ed.status === 3 ? '已忽略' : '待确认'}
+                      </Tag>
                     </Space>
-                  )}
-                </Card>
-              ))}
+                    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>{ed.summary}</div>
+                    {ed.payload_json && (
+                      <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', maxHeight: 110, overflow: 'auto', padding: '6px 8px', borderRadius: 6, background: 'var(--app-subtle-bg)' }}>
+                        {(() => {
+                          try {
+                            const parsed = JSON.parse(ed.payload_json);
+                            return <MarkdownView content={parsed.content_md || parsed.body_md || ed.payload_json} compact />;
+                          } catch {
+                            return ed.payload_json;
+                          }
+                        })()}
+                      </div>
+                    )}
+                    {ed.status === 1 && chat && (
+                      <Space style={{ marginTop: 8 }}>
+                        <Button
+                          size="small"
+                          theme="solid"
+                          icon={<IconTickCircle />}
+                          onClick={() =>
+                            v1Api.applyReqEdit(chat.id, ed.no).then(() => {
+                              Toast.success(`已将变更应用到需求 #${ed.requirement_id}`);
+                              loadDetail(chat.id);
+                            })
+                          }
+                        >
+                          一键应用补丁
+                        </Button>
+                        <Button size="small" onClick={() => v1Api.abandonReqEdit(chat.id, ed.no).then(() => loadDetail(chat.id))}>
+                          忽略
+                        </Button>
+                      </Space>
+                    )}
+                  </Card>
+                ))
+              )}
             </>
           )}
         </div>
@@ -1431,6 +1662,54 @@ export const SmartChatPage: React.FC = () => {
           )}
         </div>
       </SideSheet>
+
+      {/* Manual Create Existing-Req Patch Modal */}
+      <Modal
+        title="新建已有需求补充/修改补丁"
+        visible={reqEditModalOpen}
+        onOk={handleCreateReqEdit}
+        onCancel={() => setReqEditModalOpen(false)}
+        width={560}
+      >
+        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>目标已有需求 *</div>
+            <Select
+              style={{ width: '100%' }}
+              filter
+              placeholder="选择要补充或修改的已有需求"
+              value={patchReqId}
+              onChange={(v) => setPatchReqId(Number(v))}
+              optionList={patchReqs.map((r) => ({ value: r.id, label: `#${r.id} ${r.title}` }))}
+            />
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>变更方式</div>
+            <Select
+              style={{ width: '100%' }}
+              value={patchKind}
+              onChange={(v) => setPatchKind(String(v))}
+              optionList={[
+                { value: 'supplement', label: '追加为「补充信息」（推荐，AI 开发时优先遵循）' },
+                { value: 'update_body', label: '更新需求正文（未锁定需求适用）' },
+              ]}
+            />
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>变更摘要 *</div>
+            <Input value={patchSummary} onChange={setPatchSummary} placeholder="例如：补充手机号验证码错误 5 次锁定 15 分钟规则" />
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>补充详细内容（Markdown）</div>
+            <TextArea
+              rows={5}
+              value={patchContentMd}
+              onChange={setPatchContentMd}
+              placeholder="输入具体的接口变更、边界约束或验收口径..."
+            />
+          </div>
+        </Space>
+      </Modal>
 
       {/* Share & Co-Chat Modal */}
       <Modal title="共聊邀请与副本分享" visible={shareOpen} onCancel={() => setShareOpen(false)} footer={null} width={560}>

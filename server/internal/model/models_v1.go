@@ -336,9 +336,11 @@ type WorkflowRun struct {
 	SessionName   string     `gorm:"size:128" json:"session_name"`
 	Status        int        `gorm:"index;not null;default:1" json:"status"`
 	TempMCPKeyID  uint64     `gorm:"not null;default:0" json:"temp_mcp_key_id"`
-	LaneNo        int        `gorm:"not null;default:1" json:"lane_no"`
-	SegmentNo     int        `gorm:"not null;default:1" json:"segment_no"`
-	BlockKind     int        `gorm:"not null;default:0" json:"block_kind"` // 0 none, 1 auth, 2 env, 3 defect
+	LaneNo           int        `gorm:"not null;default:1" json:"lane_no"`
+	SegmentNo        int        `gorm:"not null;default:1" json:"segment_no"`
+	ContextPct       int        `gorm:"not null;default:0" json:"context_pct"`
+	IsClosingLane    bool       `gorm:"not null;default:false" json:"is_closing_lane"`
+	BlockKind        int        `gorm:"not null;default:0" json:"block_kind"` // 0 none, 1 auth, 2 env, 3 defect
 	BlockReason   string     `gorm:"type:text" json:"block_reason"`
 	ErrorMsg      string     `gorm:"type:text" json:"error_msg"`
 	ResumeAfter   *time.Time `json:"resume_after"`
@@ -527,29 +529,38 @@ type AgentEnvState struct {
 	LastScannedAt   *time.Time `json:"last_scanned_at"`
 }
 
+type IMMentionRule struct {
+	FromUserName string `json:"from_user_name"`
+	ToMention    string `json:"to_mention"`
+	Note         string `json:"note,omitempty"`
+}
+
 type IMChannel struct {
-	ID                   uint64     `gorm:"primaryKey" json:"id"`
-	TenantID             uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
-	Name                 string     `gorm:"size:128;not null" json:"name"`
-	Platform             string     `gorm:"size:24;not null" json:"platform"` // feishu | dingtalk
-	Mode                 string     `gorm:"size:24;not null;default:'webhook'" json:"mode"` // webhook | bot_ws
-	WebhookURL           string     `gorm:"size:512" json:"webhook_url"`
-	WebhookSecret        string     `gorm:"size:256" json:"-"`
-	Keyword              string     `gorm:"size:64" json:"keyword"`
-	AppID                string     `gorm:"size:128" json:"app_id"`
-	AppSecret            string     `gorm:"size:256" json:"-"`
-	Enabled              bool       `gorm:"not null;default:true" json:"enabled"`
-	ProjectIDsJSON       string     `gorm:"type:text" json:"-"`
-	ProjectIDs           []uint64   `gorm:"-" json:"project_ids"`
-	EventsJSON           string     `gorm:"type:text" json:"-"`
-	Events               []string   `gorm:"-" json:"events"`
-	DefaultChatProjectID uint64     `gorm:"not null;default:0" json:"default_chat_project_id"`
-	LastStatus           string     `gorm:"size:32;default:'idle'" json:"last_status"`
-	LastError            string     `gorm:"size:500" json:"last_error"`
-	LastActiveAt         *time.Time `json:"last_active_at"`
-	CreatedBy            uint64     `gorm:"not null;default:0" json:"created_by"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	ID                   uint64          `gorm:"primaryKey" json:"id"`
+	TenantID             uint64          `gorm:"index;not null;default:1" json:"tenant_id"`
+	OwnerUserID          uint64          `gorm:"index;not null;default:0" json:"owner_user_id"` // 0 = global/project channel, >0 = personal channel
+	Name                 string          `gorm:"size:128;not null" json:"name"`
+	Platform             string          `gorm:"size:24;not null" json:"platform"` // feishu | dingtalk
+	Mode                 string          `gorm:"size:24;not null;default:'webhook'" json:"mode"` // webhook | bot_ws
+	WebhookURL           string          `gorm:"size:512" json:"webhook_url"`
+	WebhookSecret        string          `gorm:"size:256" json:"-"`
+	Keyword              string          `gorm:"size:64" json:"keyword"`
+	AppID                string          `gorm:"size:128" json:"app_id"`
+	AppSecret            string          `gorm:"size:256" json:"-"`
+	Enabled              bool            `gorm:"not null;default:true" json:"enabled"`
+	ProjectIDsJSON       string          `gorm:"type:text" json:"-"`
+	ProjectIDs           []uint64        `gorm:"-" json:"project_ids"`
+	EventsJSON           string          `gorm:"type:text" json:"-"`
+	Events               []string        `gorm:"-" json:"events"`
+	MentionRulesJSON     string          `gorm:"type:text" json:"-"`
+	MentionRules         []IMMentionRule `gorm:"-" json:"mention_rules"`
+	DefaultChatProjectID uint64          `gorm:"not null;default:0" json:"default_chat_project_id"`
+	LastStatus           string          `gorm:"size:32;default:'idle'" json:"last_status"`
+	LastError            string          `gorm:"size:500" json:"last_error"`
+	LastActiveAt         *time.Time      `json:"last_active_at"`
+	CreatedBy            uint64          `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
 type AgentPlanQuota struct {
@@ -731,10 +742,13 @@ type TestRun struct {
 	AgentID         string     `gorm:"size:64" json:"agent_id"`
 	BaseURL         string     `gorm:"size:512" json:"base_url"`
 	Status          string     `gorm:"size:24;not null;default:'running'" json:"status"` // running | passed | failed
-	TotalCount      int        `gorm:"not null;default:0" json:"total_count"`
-	PassedCount     int        `gorm:"not null;default:0" json:"passed_count"`
-	FailedCount     int        `gorm:"not null;default:0" json:"failed_count"`
-	SkippedCount    int        `gorm:"not null;default:0" json:"skipped_count"`
+	TotalCount          int        `gorm:"not null;default:0" json:"total_count"`
+	PassedCount         int        `gorm:"not null;default:0" json:"passed_count"`
+	FailedCount         int        `gorm:"not null;default:0" json:"failed_count"`
+	NewFailedCount      int        `gorm:"not null;default:0" json:"new_failed_count"`
+	ExistingFailedCount int        `gorm:"not null;default:0" json:"existing_failed_count"`
+	SkippedCount        int        `gorm:"not null;default:0" json:"skipped_count"`
+	GateDecision        string     `gorm:"size:24;default:''" json:"gate_decision"` // passed | observed | blocked | skipped
 	DurationMs      int64      `gorm:"not null;default:0" json:"duration_ms"`
 	ScreenshotsJSON string     `gorm:"type:text" json:"-"`
 	Screenshots     []string   `gorm:"-" json:"screenshots"`
@@ -752,6 +766,7 @@ type TestRunItem struct {
 	CaseName        string    `gorm:"size:200" json:"case_name"`
 	CaseType        string    `gorm:"size:24" json:"case_type"`
 	Status          string    `gorm:"size:24" json:"status"`
+	FailureKind     string    `gorm:"size:24;default:''" json:"failure_kind"` // "" | new | existing
 	DurationMs      int64     `gorm:"not null;default:0" json:"duration_ms"`
 	StatusCode      int       `gorm:"not null;default:0" json:"status_code"`
 	RequestInfo     string    `gorm:"size:512" json:"request_info"`
@@ -838,4 +853,17 @@ type AsyncJob struct {
 	FinishedAt    *time.Time `json:"finished_at"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// UserFilterPreset persists per-user saved filter presets on Kanban/List views.
+type UserFilterPreset struct {
+	ID         uint64    `gorm:"primaryKey" json:"id"`
+	TenantID   uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	UserID     uint64    `gorm:"index;not null" json:"user_id"`
+	Scope      string    `gorm:"size:24;index;not null;default:'board'" json:"scope"` // board | list
+	Name       string    `gorm:"size:64;not null" json:"name"`
+	ConfigJSON string    `gorm:"type:text;not null" json:"config_json"`
+	IsDefault  bool      `gorm:"not null;default:false" json:"is_default"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }

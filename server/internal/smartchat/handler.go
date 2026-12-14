@@ -37,6 +37,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/smart-chats", h.ListChats)
 	rg.POST("/smart-chats", h.CreateChat)
 	rg.GET("/smart-chats/:id", h.GetChat)
+	rg.GET("/smart-chats/:id/preview", h.PreviewChat)
 	rg.DELETE("/smart-chats/:id", h.DeleteChat)
 	rg.GET("/smart-chats/:id/events", h.ChatEventsSSE)
 	rg.POST("/smart-chats/:id/messages", h.SendMessage)
@@ -348,6 +349,25 @@ func (h *Handler) GetChat(c *gin.Context) {
 	})
 }
 
+func (h *Handler) PreviewChat(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var chat model.SmartChat
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, id).First(&chat).Error; err != nil {
+		httpx.NotFound(c, "来源会话不存在或已被删除")
+		return
+	}
+	var msgs []model.SmartChatMessage
+	_ = h.db.Where("chat_id = ?", chat.ID).Order("seq ASC, id ASC").Limit(80).Find(&msgs).Error
+	var drafts []model.SmartChatDraft
+	_ = h.db.Where("chat_id = ?", chat.ID).Order("draft_no ASC").Find(&drafts).Error
+	httpx.OK(c, gin.H{
+		"chat":     chat,
+		"messages": msgs,
+		"drafts":   drafts,
+	})
+}
+
 func (h *Handler) SendMessage(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	chat, ok := h.mustLoadChat(c, p)
@@ -370,12 +390,29 @@ func (h *Handler) SendMessage(c *gin.Context) {
 		httpx.BadRequest(c, "消息内容不能为空")
 		return
 	}
-	msg, err := h.svc.SendUserMessage(p.User.TenantID, chat, p.User.ID, p.User.Nickname, req.Content, "web", req.ToolMode)
+	var primaryProjID uint64
+	var pLink model.SmartChatProject
+	if h.db.Where("chat_id = ?", chat.ID).Order("id ASC").First(&pLink).Error == nil {
+		primaryProjID = pLink.ProjectID
+	}
+	redactedContent, vaultedKeys := RedactAndVaultSecrets(h.db, p.User.TenantID, p.User.ID, primaryProjID, req.Content)
+	msg, err := h.svc.SendUserMessage(p.User.TenantID, chat, p.User.ID, p.User.Nickname, redactedContent, "web", req.ToolMode)
 	if err != nil {
 		httpx.InternalError(c, "发送失败")
 		return
 	}
-	httpx.OK(c, msg)
+	if len(vaultedKeys) > 0 {
+		h.audit.Record(c, "SmartChat", "敏感凭据自动脱敏入库", fmt.Sprintf("会话 #%d 自动剥离 %d 个凭据至环境变量：%s", chat.ID, len(vaultedKeys), strings.Join(vaultedKeys, ", ")), auth.SensitiveConfig)
+	}
+	httpx.OK(c, gin.H{
+		"id":               msg.ID,
+		"chat_id":          msg.ChatID,
+		"seq":              msg.Seq,
+		"role":             msg.Role,
+		"content_md":       msg.ContentMD,
+		"created_at":       msg.CreatedAt,
+		"vaulted_env_keys": vaultedKeys,
+	})
 }
 
 func (h *Handler) Stop(c *gin.Context) {
@@ -559,7 +596,19 @@ func (h *Handler) CopyChat(c *gin.Context) {
 	if !ok {
 		return
 	}
-	copied, err := h.cloneChat(p, src)
+	var body struct {
+		UpToMessageID uint64 `json:"up_to_message_id"`
+		UpToSeq       int    `json:"up_to_seq"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	maxSeq := body.UpToSeq
+	if body.UpToMessageID > 0 {
+		var m model.SmartChatMessage
+		if h.db.Where("chat_id = ? AND id = ?", src.ID, body.UpToMessageID).First(&m).Error == nil {
+			maxSeq = m.Seq
+		}
+	}
+	copied, err := h.cloneChatUpTo(p, src, maxSeq)
 	if err != nil {
 		httpx.InternalError(c, "复制会话失败")
 		return
@@ -568,9 +617,17 @@ func (h *Handler) CopyChat(c *gin.Context) {
 }
 
 func (h *Handler) cloneChat(p *auth.Principal, src *model.SmartChat) (*model.SmartChat, error) {
+	return h.cloneChatUpTo(p, src, 0)
+}
+
+func (h *Handler) cloneChatUpTo(p *auth.Principal, src *model.SmartChat, upToSeq int) (*model.SmartChat, error) {
+	suffix := "（副本）"
+	if upToSeq > 0 {
+		suffix = fmt.Sprintf("（从第 %d 条分叉）", upToSeq)
+	}
 	dst := &model.SmartChat{
 		TenantID:      p.User.TenantID,
-		Title:         src.Title + "（副本）",
+		Title:         src.Title + suffix,
 		CreatorID:     p.User.ID,
 		Mode:          src.Mode,
 		State:         model.SmartChatStateIdle,
@@ -588,8 +645,12 @@ func (h *Handler) cloneChat(p *auth.Principal, src *model.SmartChat) (*model.Sma
 	for _, pl := range pLinks {
 		_ = h.db.Create(&model.SmartChatProject{TenantID: p.User.TenantID, ChatID: dst.ID, ProjectID: pl.ProjectID}).Error
 	}
+	q := h.db.Where("chat_id = ?", src.ID)
+	if upToSeq > 0 {
+		q = q.Where("seq <= ?", upToSeq)
+	}
 	var msgs []model.SmartChatMessage
-	_ = h.db.Where("chat_id = ?", src.ID).Order("seq ASC").Find(&msgs).Error
+	_ = q.Order("seq ASC").Find(&msgs).Error
 	for _, m := range msgs {
 		m.ID = 0
 		m.ChatID = dst.ID
@@ -854,6 +915,7 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 		Category:        d.Category,
 		Status:          st,
 		ExecMode:        d.ExecMode,
+		SourceChatID:    chat.ID,
 		BillingPoints:   d.BillingPoints,
 		EstimatedDays:   d.EstimatedDays,
 		CreatedBy:       p.User.ID,

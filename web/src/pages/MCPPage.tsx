@@ -21,12 +21,19 @@ import { IconCopy, IconDelete, IconEyeOpened, IconPlus, IconRefresh } from '@dou
 import { MCPKeyItem, MCPToolMeta, v1Api } from '../api/v1';
 import { copyToClipboard } from '../utils/clipboard';
 
+const KEY_TYPE_META: Record<string, { label: string; color: 'blue' | 'purple' | 'teal'; desc: string }> = {
+  normal: { label: '普通研发密钥', color: 'blue', desc: '绑定当前个人身份与项目权限，用于本地 Claude Code / Cursor / Cline 日常开发调用。' },
+  admin: { label: '装机管理密钥', color: 'purple', desc: '具备跨项目统筹、节点安装与规则治理能力，仅建议管理员用于自动化运维脚本。' },
+  node: { label: '节点专用密钥', color: 'teal', desc: '专为执行节点 Agent / 旁路会话签发，支持工作流进度回写、测试报告与交接上传。' },
+};
+
 export const MCPPage: React.FC = () => {
   const [keys, setKeys] = useState<MCPKeyItem[]>([]);
   const [tools, setTools] = useState<MCPToolMeta[]>([]);
   const [protoVer, setProtoVer] = useState('2025-06-18');
   const [manualMD, setManualMD] = useState('');
   const [loading, setLoading] = useState(false);
+  const [clientTpl, setClientTpl] = useState<'claude_code' | 'claude_desktop' | 'cursor' | 'cline' | 'continue'>('claude_code');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({ name: '', key_type: 'normal', writable: true, rate_limit_rpm: 6000 });
@@ -91,20 +98,73 @@ export const MCPPage: React.FC = () => {
   };
 
   const origin = window.location.origin;
-  const sampleConfig = JSON.stringify(
-    {
-      mcpServers: {
-        'ai-dev-platform': {
-          url: `${origin}/mcp/v1`,
-          headers: {
-            Authorization: `Bearer ${newPlainKey || '<YOUR_MCP_KEY>'}`,
+  const effectiveKey = newPlainKey || '<YOUR_MCP_KEY>';
+  const sampleConfig = (() => {
+    switch (clientTpl) {
+      case 'claude_code':
+        return `# Claude Code CLI 一键注册命令\nclaude mcp add --transport http ai-dev-platform "${origin}/mcp/v1" \\\n  --header "Authorization: Bearer ${effectiveKey}"`;
+      case 'cursor':
+        return JSON.stringify(
+          {
+            mcpServers: {
+              'ai-dev-platform': {
+                url: `${origin}/mcp/v1`,
+                headers: { Authorization: `Bearer ${effectiveKey}` },
+              },
+            },
           },
-        },
-      },
-    },
-    null,
-    2
-  );
+          null,
+          2
+        );
+      case 'cline':
+        return JSON.stringify(
+          {
+            mcpServers: {
+              'ai-dev-platform': {
+                transportType: 'streamableHttp',
+                url: `${origin}/mcp/v1`,
+                headers: { Authorization: `Bearer ${effectiveKey}` },
+                disabled: false,
+              },
+            },
+          },
+          null,
+          2
+        );
+      case 'continue':
+        return JSON.stringify(
+          {
+            experimental: {
+              modelContextProtocolServers: [
+                {
+                  name: 'ai-dev-platform',
+                  transport: {
+                    type: 'streamable-http',
+                    url: `${origin}/mcp/v1`,
+                    headers: { Authorization: `Bearer ${effectiveKey}` },
+                  },
+                },
+              ],
+            },
+          },
+          null,
+          2
+        );
+      default:
+        return JSON.stringify(
+          {
+            mcpServers: {
+              'ai-dev-platform': {
+                url: `${origin}/mcp/v1`,
+                headers: { Authorization: `Bearer ${effectiveKey}` },
+              },
+            },
+          },
+          null,
+          2
+        );
+    }
+  })();
 
   return (
     <div>
@@ -144,6 +204,23 @@ export const MCPPage: React.FC = () => {
         />
       )}
 
+      {/* P2.2: 3-Tier MCP Key Security Hierarchy Guide */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12, marginBottom: 14 }}>
+        {(['normal', 'admin', 'node'] as const).map((k) => {
+          const m = KEY_TYPE_META[k];
+          const count = keys.filter((x) => (x.key_type || 'normal') === k).length;
+          return (
+            <Card key={k} bodyStyle={{ padding: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Tag color={m.color} type="solid" size="small">{m.label}</Tag>
+                <Typography.Text type="tertiary" size="small">已签发 {count} 把</Typography.Text>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', lineHeight: 1.5 }}>{m.desc}</div>
+            </Card>
+          );
+        })}
+      </div>
+
       <Tabs type="line">
         <TabPane tab={`我的 MCP Key (${keys.length})`} itemKey="keys">
           <Table
@@ -153,7 +230,14 @@ export const MCPPage: React.FC = () => {
             columns={[
               { title: '名称', dataIndex: 'name', render: (v) => <strong>{v}</strong> },
               { title: '前缀', dataIndex: 'key_prefix', render: (v) => <code>{v}</code> },
-              { title: '类型', dataIndex: 'key_type', render: (v) => <Tag>{v}</Tag> },
+              {
+                title: '3级密钥类型',
+                dataIndex: 'key_type',
+                render: (v) => {
+                  const m = KEY_TYPE_META[v] || KEY_TYPE_META.normal;
+                  return <Tag color={m.color} type="light">{m.label}</Tag>;
+                },
+              },
               { title: '权限', dataIndex: 'writable', render: (v) => <Tag color={v ? 'orange' : 'blue'}>{v ? '读写' : '只读'}</Tag> },
               { title: '限流 (RPM)', dataIndex: 'rate_limit_rpm' },
               { title: '状态', dataIndex: 'enabled', render: (v) => <Tag color={v ? 'green' : 'grey'}>{v ? '启用' : '停用'}</Tag> },
@@ -193,18 +277,35 @@ export const MCPPage: React.FC = () => {
 
         <TabPane tab="客户端接入配置" itemKey="client">
           <Card>
-            <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
-              <Typography.Title heading={6} style={{ margin: 0 }}>
-                Claude Code / Claude Desktop / Cursor / Cline 通用配置
-              </Typography.Title>
+            <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }} wrap>
+              <Space wrap spacing={6}>
+                {(
+                  [
+                    { key: 'claude_code', label: 'Claude Code CLI' },
+                    { key: 'claude_desktop', label: 'Claude Desktop' },
+                    { key: 'cursor', label: 'Cursor' },
+                    { key: 'cline', label: 'Cline / Roo' },
+                    { key: 'continue', label: 'Continue' },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.key}
+                    size="small"
+                    theme={clientTpl === item.key ? 'solid' : 'light'}
+                    onClick={() => setClientTpl(item.key)}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </Space>
               <Button
                 size="small"
                 icon={<IconCopy />}
                 onClick={() => {
-                  void copyToClipboard(sampleConfig, '配置 JSON 已复制');
+                  void copyToClipboard(sampleConfig, '接入配置已复制');
                 }}
               >
-                复制 JSON
+                一键复制配置
               </Button>
             </Space>
             <pre style={{ background: 'var(--app-subtle-bg)', padding: 14, borderRadius: 6, overflowX: 'auto' }}>

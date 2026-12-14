@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Banner,
   Button,
   Card,
+  Collapse,
   Empty,
   Input,
   InputNumber,
@@ -16,9 +18,10 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconBranch, IconPlay, IconPlus, IconRefresh, IconTerminal } from '@douyinfe/semi-icons';
+import { IconBranch, IconCopy, IconPlay, IconPlus, IconRefresh, IconTerminal, IconTickCircle } from '@douyinfe/semi-icons';
 import {
   AgentNode,
+  BypassAuthReq,
   ComplexConfig,
   ComplexHandoff,
   ComplexModuleView,
@@ -28,6 +31,7 @@ import {
   WorkflowRunItem,
 } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
+import { copyToClipboard } from '../utils/clipboard';
 
 const RUN_STATUS_META: Record<number, { label: string; color: 'grey' | 'blue' | 'orange' | 'green' | 'red' }> = {
   1: { label: '排队中', color: 'grey' },
@@ -292,9 +296,12 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
 };
 
 export const RequirementComplexPanel: React.FC<{ reqId: number; onChanged: () => void }> = ({ reqId, onChanged }) => {
+  const navigate = useNavigate();
   const [cfg, setCfg] = useState<ComplexConfig | null>(null);
   const [mods, setMods] = useState<ComplexModuleView[]>([]);
-  const [handoffs, setHandoffs] = useState<ComplexHandoff[]>([]);
+  const [handoffs, setHandoffs] = useState<(ComplexHandoff & { completed?: string[]; todo?: string[] })[]>([]);
+  const [laneRuns, setLaneRuns] = useState<(WorkflowRunItem & { context_pct?: number; is_closing_lane?: boolean })[]>([]);
+  const [bypassReqs, setBypassReqs] = useState<BypassAuthReq[]>([]);
   const [planText, setPlanText] = useState('后端接口与数据层\n前端交互与联调\n自动化测试与文档');
   const [hfSummary, setHfSummary] = useState('');
   const [hfNext, setHfNext] = useState('');
@@ -305,6 +312,8 @@ export const RequirementComplexPanel: React.FC<{ reqId: number; onChanged: () =>
       setCfg(res.config);
       setMods(res.modules || []);
       setHandoffs(res.handoffs || []);
+      setLaneRuns(res.runs || []);
+      setBypassReqs(res.bypass_requests || []);
     } catch {
       // ignore
     }
@@ -363,11 +372,135 @@ export const RequirementComplexPanel: React.FC<{ reqId: number; onChanged: () =>
               size="small"
               theme="solid"
               icon={<IconBranch />}
-              onClick={() => v1Api.startComplexClosing(reqId).then(() => { Toast.success('已进入合入收尾阶段'); load(); })}
+              onClick={() =>
+                v1Api.startComplexClosing(reqId).then(() => {
+                  Toast.success('已启动独立收口线（合入与收尾回归）');
+                  load();
+                  onChanged();
+                })
+              }
             >
-              触发合入收尾
+              启动独立收口线
             </Button>
           </Space>
+        </Card>
+      )}
+
+      {/* P1.1: Bypass Auth Approval Cards inside Complex Panel */}
+      {bypassReqs.filter((b) => b.status === 'pending').length > 0 && (
+        <Card title="待审批高危权限（批准后自动续跑）" bodyStyle={{ padding: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {bypassReqs
+              .filter((b) => b.status === 'pending')
+              .map((bp) => {
+                let items: { key?: string; label?: string; reason?: string }[] = [];
+                try {
+                  const arr = JSON.parse(bp.items_json || '[]');
+                  if (Array.isArray(arr)) items = arr;
+                } catch {
+                  // ignore
+                }
+                return (
+                  <Banner
+                    key={bp.id}
+                    type="warning"
+                    fullMode={false}
+                    closeIcon={null}
+                    title={`权限申请 #${bp.id} · 会话 ${bp.session_name || '-'}`}
+                    description={
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                        {items.map((it, idx) => (
+                          <div key={idx} style={{ fontSize: 12 }}>
+                            • <b>{it.label || it.key}</b>：{it.reason}
+                          </div>
+                        ))}
+                        <Space>
+                          <Button
+                            size="small"
+                            theme="solid"
+                            onClick={async () => {
+                              const keys = items.map((x) => String(x.key || '')).filter(Boolean);
+                              const res = await v1Api.decideBypassRequest(bp.id, 'approved', keys, '批准并自动续跑');
+                              Toast.success(res?.resumed_run_id ? `已批准并续跑 Run #${res.resumed_run_id}` : '已批准');
+                              load();
+                              onChanged();
+                            }}
+                          >
+                            批准并自动续跑
+                          </Button>
+                          <Button
+                            size="small"
+                            type="danger"
+                            theme="light"
+                            onClick={async () => {
+                              await v1Api.decideBypassRequest(bp.id, 'rejected', [], '人工拒绝');
+                              Toast.info('已拒绝');
+                              load();
+                            }}
+                          >
+                            拒绝
+                          </Button>
+                        </Space>
+                      </div>
+                    }
+                  />
+                );
+              })}
+          </div>
+        </Card>
+      )}
+
+      {/* P1.1: Live Parallel Lanes & Dedicated Closing Lane Status */}
+      {laneRuns.length > 0 && (
+        <Card title={`并行泳道 & 独立收口线实时状态 (${laneRuns.length})`} bodyStyle={{ padding: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {laneRuns.map((r) => {
+              const st = RUN_STATUS_META[r.status] || { label: `状态 ${r.status}`, color: 'grey' as const };
+              const ctxPct = r.context_pct || 0;
+              return (
+                <div
+                  key={r.id}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: '1px solid ' + (r.is_closing_lane ? '#7c3aed' : 'var(--semi-color-border)'),
+                    background: r.is_closing_lane ? 'rgba(124, 58, 237, 0.06)' : 'var(--app-subtle-bg)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <Space spacing={6} wrap>
+                      {r.is_closing_lane ? (
+                        <Tag size="small" color="purple" type="solid">独立收口线</Tag>
+                      ) : (
+                        <Tag size="small" color="blue" type="light">L{r.lane_no}-S{r.segment_no}</Tag>
+                      )}
+                      <b>Run #{r.id}</b>
+                      <Tag size="small" color={st.color} type="light">{st.label}</Tag>
+                      <code style={{ fontSize: 11.5 }}>{r.session_name || '-'}</code>
+                    </Space>
+                    {r.agent_id && r.session_name && (
+                      <Button
+                        size="small"
+                        theme="light"
+                        icon={<IconTerminal />}
+                        onClick={() => navigate(`/exec?agent_id=${encodeURIComponent(r.agent_id)}&session=${encodeURIComponent(r.session_name)}`)}
+                      >
+                        看终端
+                      </Button>
+                    )}
+                  </div>
+                  {ctxPct > 0 && (
+                    <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 11.5, color: ctxPct >= 75 ? '#f59e0b' : 'var(--semi-color-text-2)', minWidth: 82 }}>
+                        上下文 {ctxPct}%
+                      </span>
+                      <Progress percent={ctxPct} size="small" showInfo={false} style={{ flex: 1 }} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </Card>
       )}
 
@@ -435,13 +568,72 @@ export const RequirementComplexPanel: React.FC<{ reqId: number; onChanged: () =>
             </Button>
           </Space>
         </Space>
-        {handoffs.map((h) => (
-          <div key={h.id} style={{ padding: '6px 0', borderTop: '1px solid var(--semi-color-border)', fontSize: 12 }}>
-            <Tag size="small">L{h.lane_no}-S{h.segment_no}</Tag>{' '}
-            <strong>{h.summary}</strong>
-            {h.next_step && <div style={{ color: 'var(--semi-color-text-2)' }}>下一步：{h.next_step}</div>}
-          </div>
-        ))}
+        {handoffs.length === 0 ? (
+          <Typography.Text type="tertiary" size="small">暂无分段交接记录</Typography.Text>
+        ) : (
+          <Collapse defaultActiveKey={[String(handoffs[0]?.id || '')]}>
+            {handoffs.map((h) => (
+              <Collapse.Panel
+                key={String(h.id)}
+                itemKey={String(h.id)}
+                header={
+                  <Space spacing={6} wrap>
+                    <Tag size="small" color="blue">L{h.lane_no}-S{h.segment_no}</Tag>
+                    <strong style={{ fontSize: 12.5 }}>{h.summary}</strong>
+                    {h.context_pct > 0 && <Tag size="small" color={h.context_pct >= 80 ? 'orange' : 'grey'}>上下文 {h.context_pct}%</Tag>}
+                    {h.commit_sha && (
+                      <Tag
+                        size="small"
+                        color="cyan"
+                        type="light"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void copyToClipboard(h.commit_sha, `已复制 Commit ${h.commit_sha.slice(0, 8)}`);
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <IconCopy size="extra-small" />
+                          {h.commit_sha.slice(0, 8)}
+                        </span>
+                      </Tag>
+                    )}
+                  </Space>
+                }
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
+                  <div style={{ color: 'var(--semi-color-text-2)' }}>
+                    交接人：{h.created_by_name || '-'} · 时间：{formatDateTime(h.created_at)}
+                    {h.branch_name ? ` · 分支：${h.branch_name}` : ''}
+                  </div>
+                  {h.completed && h.completed.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 600, color: '#059669', marginBottom: 4 }}>本段已完成项：</div>
+                      {h.completed.map((c, idx) => (
+                        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                          <IconTickCircle style={{ color: '#10b981' }} size="small" />
+                          <span>{c}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {h.todo && h.todo.length > 0 && (
+                    <div>
+                      <div style={{ fontWeight: 600, color: '#d97706', marginBottom: 4 }}>待续跑事项：</div>
+                      {h.todo.map((td, idx) => (
+                        <div key={idx} style={{ marginBottom: 2 }}>• {td}</div>
+                      ))}
+                    </div>
+                  )}
+                  {h.next_step && (
+                    <div style={{ padding: '6px 10px', borderRadius: 6, background: 'var(--app-subtle-bg)' }}>
+                      <b>下一段首步指引：</b>{h.next_step}
+                    </div>
+                  )}
+                </div>
+              </Collapse.Panel>
+            ))}
+          </Collapse>
+        )}
       </Card>
     </div>
   );

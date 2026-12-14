@@ -17,8 +17,9 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconDelete, IconEdit, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
+import { IconBolt, IconDelete, IconEdit, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
 import { api, OpLogItem, PermissionNode, RoleItem, UserItem } from '../api/client';
+import { IMChannelItem, v1Api } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
 import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
 import { PLATFORM_LOGO_PRESETS, PlatformLogo } from '../components/PlatformLogo';
@@ -461,7 +462,21 @@ export const SettingsPage: React.FC = () => {
   const [brandVer, setBrandVer] = useState('v1.0');
   const [brandFooter, setBrandFooter] = useState('');
   const [registerEnabled, setRegisterEnabled] = useState(true);
+  const [watermarkEnabled, setWatermarkEnabled] = useState(false);
   const [savingBrand, setSavingBrand] = useState(false);
+
+  // P2.1 Personal Private Push Channels (max 5 per user)
+  const [myChannels, setMyChannels] = useState<(IMChannelItem & { mention_rules?: { from_user_name: string; to_mention: string }[] })[]>([]);
+  const [myEventCatalog, setMyEventCatalog] = useState<{ key: string; label: string; group: string }[]>([]);
+  const [myChModalOpen, setMyChModalOpen] = useState(false);
+  const [myChForm, setMyChForm] = useState({
+    name: '',
+    platform: 'feishu',
+    webhook_url: '',
+    webhook_secret: '',
+    keyword: '',
+    events: [] as string[],
+  });
 
   const [feishuEnabled, setFeishuEnabled] = useState(false);
   const [feishuAppId, setFeishuAppId] = useState('');
@@ -488,7 +503,17 @@ export const SettingsPage: React.FC = () => {
       if (typeof b.register_enabled === 'boolean') {
         setRegisterEnabled(b.register_enabled);
       }
+      if (typeof b.watermark_enabled === 'boolean') {
+        setWatermarkEnabled(b.watermark_enabled);
+      }
     }).catch(() => {});
+    v1Api
+      .listMyIMChannels()
+      .then((res) => {
+        setMyChannels(res.items || []);
+        setMyEventCatalog(res.event_catalog || []);
+      })
+      .catch(() => {});
     if (canSysSettings) {
       api.getOAuthSettings().then((o) => {
         setFeishuEnabled(o.feishu.enabled);
@@ -709,6 +734,24 @@ export const SettingsPage: React.FC = () => {
                     </div>
                     <Switch checked={registerEnabled} onChange={setRegisterEnabled} />
                   </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: 'var(--semi-color-fill-0)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>开启防泄密企业动态水印</div>
+                      <Typography.Text type="tertiary" size="small">
+                        开启后全站叠加低透明度斜向水印（展示当前登录人昵称、账号及日期），不阻塞任何页面交互
+                      </Typography.Text>
+                    </div>
+                    <Switch checked={watermarkEnabled} onChange={setWatermarkEnabled} />
+                  </div>
                   <div>
                     <Button
                       theme="solid"
@@ -728,6 +771,7 @@ export const SettingsPage: React.FC = () => {
                             version_label: brandVer.trim(),
                             footer_text: brandFooter.trim(),
                             register_enabled: registerEnabled,
+                            watermark_enabled: watermarkEnabled,
                           });
                           setBrand(saved);
                           Toast.success('平台信息与品牌图标已保存并全站即时生效');
@@ -796,6 +840,165 @@ export const SettingsPage: React.FC = () => {
                 </Button>
               </div>
             </Card>
+
+            {/* P2.1: Personal Private IM Push Channels */}
+            <Card
+              title={`我的私有推送通道 (${myChannels.length}/5)`}
+              headerExtraContent={
+                <Button
+                  size="small"
+                  theme="solid"
+                  icon={<IconPlus />}
+                  disabled={myChannels.length >= 5}
+                  onClick={() => {
+                    setMyChForm({
+                      name: '',
+                      platform: 'feishu',
+                      webhook_url: '',
+                      webhook_secret: '',
+                      keyword: '',
+                      events: ['req_testing_ready', 'qa_gate_failed', 'wf_attention', 'bypass_auth_pending'],
+                    });
+                    setMyChModalOpen(true);
+                  }}
+                >
+                  新建个人推送
+                </Button>
+              }
+            >
+              <Typography.Text type="secondary" size="small" style={{ display: 'block', marginBottom: 10 }}>
+                独立于团队群机器人，可绑定您的个人飞书/钉钉机器人 Webhook，仅订阅您关心的交付提醒事件（每人最多 5 条）。
+              </Typography.Text>
+              <Table
+                size="small"
+                rowKey="id"
+                pagination={false}
+                dataSource={myChannels}
+                columns={[
+                  { title: '名称', dataIndex: 'name', render: (v) => <b>{v}</b> },
+                  {
+                    title: '平台',
+                    dataIndex: 'platform',
+                    width: 80,
+                    render: (v) => <Tag size="small" color={v === 'feishu' ? 'blue' : 'cyan'}>{v === 'feishu' ? '飞书' : '钉钉'}</Tag>,
+                  },
+                  {
+                    title: '订阅事件',
+                    render: (_, r) => <Tag size="small" color="indigo" type="light">{r.events?.length || 0} 类</Tag>,
+                  },
+                  {
+                    title: '启用',
+                    width: 70,
+                    render: (_, r) => (
+                      <Switch
+                        size="small"
+                        checked={r.enabled}
+                        onChange={async (v) => {
+                          await v1Api.updateMyIMChannel(r.id, { enabled: v });
+                          const res = await v1Api.listMyIMChannels();
+                          setMyChannels(res.items || []);
+                        }}
+                      />
+                    ),
+                  },
+                  {
+                    title: '操作',
+                    width: 140,
+                    render: (_, r) => (
+                      <Space spacing={4}>
+                        <Button
+                          size="small"
+                          icon={<IconBolt />}
+                          onClick={async () => {
+                            const res = await v1Api.testMyIMChannel(r.id);
+                            if (res.ok) Toast.success(res.message || '测试推送已发送');
+                            else Toast.error(res.error || '发送失败');
+                          }}
+                        >
+                          测试
+                        </Button>
+                        <Button
+                          size="small"
+                          type="danger"
+                          theme="borderless"
+                          icon={<IconDelete />}
+                          onClick={async () => {
+                            await v1Api.deleteMyIMChannel(r.id);
+                            Toast.success('已删除私有推送通道');
+                            const res = await v1Api.listMyIMChannels();
+                            setMyChannels(res.items || []);
+                          }}
+                        />
+                      </Space>
+                    ),
+                  },
+                ]}
+              />
+            </Card>
+
+            <Modal
+              title="新建个人私有 IM 推送通道"
+              visible={myChModalOpen}
+              onCancel={() => setMyChModalOpen(false)}
+              width={560}
+              onOk={async () => {
+                if (!myChForm.name.trim() || !myChForm.webhook_url.trim()) {
+                  Toast.warning('请填写通道名称与 Webhook URL');
+                  return;
+                }
+                await v1Api.createMyIMChannel({
+                  name: myChForm.name.trim(),
+                  platform: myChForm.platform,
+                  webhook_url: myChForm.webhook_url.trim(),
+                  webhook_secret: myChForm.webhook_secret.trim(),
+                  keyword: myChForm.keyword.trim(),
+                  events: myChForm.events,
+                });
+                Toast.success('个人私有推送通道已创建');
+                setMyChModalOpen(false);
+                const res = await v1Api.listMyIMChannels();
+                setMyChannels(res.items || []);
+              }}
+            >
+              <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, width: '100%' }}>
+                  <Input placeholder="名称（如：我的飞书待测提醒）*" value={myChForm.name} onChange={(v) => setMyChForm({ ...myChForm, name: v })} />
+                  <Select
+                    style={{ width: '100%' }}
+                    value={myChForm.platform}
+                    onChange={(v) => setMyChForm({ ...myChForm, platform: String(v) })}
+                    optionList={[
+                      { value: 'feishu', label: '飞书' },
+                      { value: 'dingtalk', label: '钉钉' },
+                    ]}
+                  />
+                </div>
+                <Input placeholder="Webhook URL *" value={myChForm.webhook_url} onChange={(v) => setMyChForm({ ...myChForm, webhook_url: v })} />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
+                  <Input mode="password" placeholder="加签密钥 Secret（可选）" value={myChForm.webhook_secret} onChange={(v) => setMyChForm({ ...myChForm, webhook_secret: v })} />
+                  <Input placeholder="安全关键词（可选）" value={myChForm.keyword} onChange={(v) => setMyChForm({ ...myChForm, keyword: v })} />
+                </div>
+                <div style={{ width: '100%' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>订阅事件 ({myChForm.events.length})</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, maxHeight: 200, overflowY: 'auto' }}>
+                    {myEventCatalog.map((ev) => (
+                      <Checkbox
+                        key={ev.key}
+                        checked={myChForm.events.includes(ev.key)}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? Array.from(new Set([...myChForm.events, ev.key]))
+                            : myChForm.events.filter((k) => k !== ev.key);
+                          setMyChForm({ ...myChForm, events: next });
+                        }}
+                      >
+                        <span style={{ fontSize: 12 }}>{ev.label}</span>
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              </Space>
+            </Modal>
           </div>
         </TabPane>
 

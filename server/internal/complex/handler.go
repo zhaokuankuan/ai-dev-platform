@@ -92,11 +92,36 @@ func (h *Handler) getProgress(c *gin.Context) {
 
 	var handoffs []model.ComplexHandoff
 	_ = h.db.Where("requirement_id = ?", reqID).Order("id DESC").Find(&handoffs).Error
+	type handoffView struct {
+		model.ComplexHandoff
+		Completed []string `json:"completed"`
+		Todo      []string `json:"todo"`
+	}
+	hfViews := make([]handoffView, 0, len(handoffs))
+	for _, hf := range handoffs {
+		var comp, todo []string
+		_ = json.Unmarshal([]byte(hf.CompletedJSON), &comp)
+		_ = json.Unmarshal([]byte(hf.TodoJSON), &todo)
+		if comp == nil {
+			comp = []string{}
+		}
+		if todo == nil {
+			todo = []string{}
+		}
+		hfViews = append(hfViews, handoffView{ComplexHandoff: hf, Completed: comp, Todo: todo})
+	}
+
+	var runs []model.WorkflowRun
+	_ = h.db.Where("tenant_id = ? AND requirement_id = ?", p.User.TenantID, reqID).Order("id DESC").Limit(20).Find(&runs).Error
+	var bypassReqs []model.BypassAuthRequest
+	_ = h.db.Where("tenant_id = ? AND requirement_id = ?", p.User.TenantID, reqID).Order("id DESC").Limit(10).Find(&bypassReqs).Error
 
 	httpx.OK(c, gin.H{
-		"config":   cfg,
-		"modules":  views,
-		"handoffs": handoffs,
+		"config":          cfg,
+		"modules":         views,
+		"handoffs":        hfViews,
+		"runs":            runs,
+		"bypass_requests": bypassReqs,
 	})
 }
 
@@ -333,5 +358,37 @@ func (h *Handler) startClosing(c *gin.Context) {
 	cfg := h.ensureConfig(p.User.TenantID, reqID)
 	cfg.PhaseStatus = "landing"
 	_ = h.db.Save(cfg).Error
-	httpx.OK(c, gin.H{"config": cfg, "message": "已触发合入收尾阶段（landing），请复核最终测试与进度"})
+
+	var req model.Requirement
+	_ = h.db.First(&req, reqID).Error
+	var maxLane int
+	h.db.Model(&model.WorkflowRun{}).Where("requirement_id = ?", reqID).Select("COALESCE(MAX(lane_no), 0)").Scan(&maxLane)
+	closingLane := maxLane + 1
+	now := time.Now()
+	closingRun := &model.WorkflowRun{
+		TenantID:      p.User.TenantID,
+		WorkflowID:    0,
+		RequirementID: reqID,
+		ProjectID:     req.ProjectID,
+		SessionName:   fmt.Sprintf("closing-r%d-l%d", reqID, closingLane),
+		Status:        model.WfRunRunning,
+		LaneNo:        closingLane,
+		SegmentNo:     1,
+		IsClosingLane: true,
+		StartedAt:     &now,
+	}
+	_ = h.db.Create(closingRun).Error
+	_ = h.db.Create(&model.RequirementLog{
+		TenantID:      p.User.TenantID,
+		RequirementID: reqID,
+		ProjectID:     req.ProjectID,
+		Action:        "complex_closing",
+		FromStatus:    req.Status,
+		ToStatus:      req.Status,
+		Note:          fmt.Sprintf("启动专属收口线（第 %d 线）：汇总各并行线成果、全量验证并合入主线", closingLane),
+		CreatedBy:     p.User.ID,
+		CreatedByName: p.User.Nickname,
+		CreatedAt:     now,
+	}).Error
+	httpx.OK(c, gin.H{"config": cfg, "closing_run": closingRun, "message": fmt.Sprintf("已启动专属收口线（第 %d 线），进入合入收尾阶段", closingLane)})
 }

@@ -124,9 +124,13 @@ type Project struct {
 	SkipReview         bool       `gorm:"not null;default:false" json:"skip_review"`
 	AutoWorkflow       bool       `gorm:"not null;default:false" json:"auto_workflow"`
 	AutoStartDev       bool       `gorm:"not null;default:false" json:"auto_start_dev"`
-	AutoDeployTest     bool       `gorm:"not null;default:false" json:"auto_deploy_test"`
-	AutoSmokeTest      bool       `gorm:"not null;default:false" json:"auto_smoke_test"`
-	AutoGenTestCases   bool       `gorm:"not null;default:false" json:"auto_gen_test_cases"`
+	AutoDeployTest          bool              `gorm:"not null;default:false" json:"auto_deploy_test"`
+	AutoSmokeTest           bool              `gorm:"not null;default:false" json:"auto_smoke_test"`
+	AutoGenTestCases        bool              `gorm:"not null;default:false" json:"auto_gen_test_cases"`
+	QAGateMode              string            `gorm:"size:24;default:'off'" json:"qa_gate_mode"` // off | observe | block
+	WarnPendingTestOnCreate bool              `gorm:"not null;default:false" json:"warn_pending_test_on_create"`
+	WorkflowBindingsJSON    string            `gorm:"type:text" json:"-"`
+	WorkflowBindings        map[string]uint64 `gorm:"-" json:"workflow_bindings,omitempty"`
 	TestStartCmd       string     `gorm:"type:text" json:"test_start_cmd"`
 	TestStopCmd        string     `gorm:"type:text" json:"test_stop_cmd"`
 	TestEnvURL         string     `gorm:"size:512" json:"test_env_url"`
@@ -193,6 +197,7 @@ type Requirement struct {
 	PrevStatus        int        `gorm:"not null;default:0" json:"prev_status"` // restore target from recycle bin
 	ExecMode          int        `gorm:"not null;default:0" json:"exec_mode"`
 	EpicID            uint64     `gorm:"index;not null;default:0" json:"epic_id"`
+	SourceChatID      uint64     `gorm:"index;not null;default:0" json:"source_chat_id"`
 	FeatureCategoryID uint64     `gorm:"index;not null;default:0" json:"feature_category_id"`
 	FuncAreaID        uint64     `gorm:"index;not null;default:0" json:"func_area_id"`
 	BillingPoints     float64    `gorm:"not null;default:0" json:"billing_points"`
@@ -411,6 +416,7 @@ func AllModels() []any {
 		&ProjectDocRevision{},
 		&ProjectEpic{},
 		&AsyncJob{},
+		&UserFilterPreset{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

@@ -20,6 +20,9 @@ import { useAuthStore } from '../stores/authStore';
 export interface RequirementsPageProps {
   embedded?: boolean;
   externalEpicId?: number;
+  externalFuncAreaId?: number;
+  externalFuncAreaName?: string;
+  onClearFuncArea?: () => void;
   refreshSignal?: number;
   onChanged?: () => void;
 }
@@ -27,6 +30,9 @@ export interface RequirementsPageProps {
 export const RequirementsPage: React.FC<RequirementsPageProps> = ({
   embedded = false,
   externalEpicId,
+  externalFuncAreaId,
+  externalFuncAreaName,
+  onClearFuncArea,
   refreshSignal = 0,
   onChanged,
 }) => {
@@ -79,6 +85,7 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
         api.listRequirements({
           project_id: selectedProjectId,
           epic_id: effectiveEpicId,
+          func_area_id: externalFuncAreaId,
           keyword: keyword.trim() || undefined,
           statuses: statusFilter,
           category: catFilter,
@@ -96,7 +103,7 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [selectedProjectId, effectiveEpicId, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
+  }, [selectedProjectId, effectiveEpicId, externalFuncAreaId, keyword, statusFilter, catFilter, tagFilter, onlyRework]);
 
   useEffect(() => {
     load();
@@ -203,6 +210,11 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
               onChange={(v) => setTagFilter(v !== undefined ? Number(v) : undefined)}
               optionList={tags.map((t) => ({ value: t.id, label: `${t.name} (${t.usage_count || 0})` }))}
             />
+          )}
+          {externalFuncAreaId !== undefined && (
+            <Tag color="violet" closable onClose={() => onClearFuncArea?.()}>
+              功能区：{externalFuncAreaName || `#${externalFuncAreaId}`}
+            </Tag>
           )}
           <Input
             prefix={<IconSearch />}
