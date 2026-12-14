@@ -116,6 +116,8 @@ export const SmartChatPage: React.FC = () => {
   const [newTitle, setNewTitle] = useState('');
   const [newProjIds, setNewProjIds] = useState<number[]>([]);
   const [newMode, setNewMode] = useState('api');
+  const [newChannelId, setNewChannelId] = useState<number | undefined>(undefined);
+  const [newModelName, setNewModelName] = useState('');
   const [newToolMode, setNewToolMode] = useState('');
   const [newAgentId, setNewAgentId] = useState('');
 
@@ -307,11 +309,20 @@ export const SmartChatPage: React.FC = () => {
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamDelta]);
 
+  const openCreateModal = () => {
+    const defCh = channels.find((c) => c.is_default && c.enabled) || channels.find((c) => c.enabled) || channels[0];
+    setNewChannelId(defCh?.id);
+    setNewModelName(defCh?.models?.[0] || '');
+    setNewOpen(true);
+  };
+
   const handleCreateChat = async () => {
     const created = await v1Api.createSmartChat({
       title: newTitle.trim() || '新智能会话',
       project_ids: newProjIds,
       mode: newMode,
+      channel_id: newMode === 'api' ? newChannelId : undefined,
+      model_name: newMode === 'api' ? newModelName.trim() || undefined : undefined,
       tool_mode: newToolMode,
       agent_id: newAgentId,
     });
@@ -595,6 +606,27 @@ export const SmartChatPage: React.FC = () => {
   const hasAnsweringChat = chats.some((c) => c.state === 'answering' || c.state === 'querying');
   const hasDialogueMsgs = messages.some((m) => m.role === 1 || m.role === 2);
 
+  const enabledChannels = useMemo(() => channels.filter((c) => c.enabled !== false), [channels]);
+  const activeChannel = useMemo(() => {
+    if (!chat) return undefined;
+    return (
+      enabledChannels.find((c) => c.id === chat.channel_id) ||
+      enabledChannels.find((c) => c.is_default) ||
+      enabledChannels[0]
+    );
+  }, [chat, enabledChannels]);
+  const activeChannelModels = useMemo(() => {
+    const list = [...(activeChannel?.models || [])];
+    if (chat?.model_name && !list.includes(chat.model_name)) {
+      list.unshift(chat.model_name);
+    }
+    return list;
+  }, [activeChannel, chat?.model_name]);
+  const newModalChannel = useMemo(
+    () => enabledChannels.find((c) => c.id === newChannelId) || enabledChannels.find((c) => c.is_default) || enabledChannels[0],
+    [enabledChannels, newChannelId]
+  );
+
   return (
     <div className="smartchat-layout">
       {/* Left Collapsible Sidebar: Chat List (collapsed by default) */}
@@ -622,7 +654,7 @@ export const SmartChatPage: React.FC = () => {
                 aria-label="新建智能会话"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setNewOpen(true);
+                  openCreateModal();
                 }}
               />
             </Tooltip>
@@ -651,7 +683,7 @@ export const SmartChatPage: React.FC = () => {
               </Tooltip>
             </div>
             <div style={{ padding: 10, borderBottom: '1px solid var(--semi-color-border)' }}>
-              <Button block theme="solid" icon={<IconPlus />} onClick={() => setNewOpen(true)} style={{ marginBottom: 8 }}>
+              <Button block theme="solid" icon={<IconPlus />} onClick={openCreateModal} style={{ marginBottom: 8 }}>
                 新建智能会话
               </Button>
               <Input size="small" placeholder="搜索会话标题" value={keyword} onChange={setKeyword} showClear />
@@ -722,6 +754,9 @@ export const SmartChatPage: React.FC = () => {
                         <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
                           {c.mode === 'cli' ? 'CLI节点' : '内置API'}
                         </Tag>
+                        {c.mode !== 'cli' && c.model_name && (
+                          <Tag size="small" color="cyan" type="light">{c.model_name}</Tag>
+                        )}
                         {stInfo && <Tag size="small" color={stInfo.color} type="light">{stInfo.label}</Tag>}
                         {c.tool_mode && <Tag size="small" type="light">{c.tool_mode}</Tag>}
                       </Space>
@@ -740,7 +775,7 @@ export const SmartChatPage: React.FC = () => {
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14 }}>
             <Empty title="欢迎使用 SmartChat 智能会话" description="可展开左侧会话列表切换历史对话，或直接新建智能会话" />
             <Space>
-              <Button theme="solid" icon={<IconPlus />} onClick={() => setNewOpen(true)}>
+              <Button theme="solid" icon={<IconPlus />} onClick={openCreateModal}>
                 新建智能会话
               </Button>
               {!leftOpen && chats.length > 0 && (
@@ -779,16 +814,52 @@ export const SmartChatPage: React.FC = () => {
                   ]}
                 />
                 {chat.mode === 'api' ? (
-                  <Select
-                    size="small"
-                    style={{ width: 170 }}
-                    placeholder="选择模型渠道"
-                    value={chat.channel_id || undefined}
-                    onChange={(v) =>
-                      v1Api.updateSmartChatModel(chat.id, { channel_id: Number(v) }).then(() => loadDetail(chat.id))
-                    }
-                    optionList={channels.map((ch) => ({ value: ch.id, label: ch.name }))}
-                  />
+                  <>
+                    <Select
+                      size="small"
+                      style={{ width: 170 }}
+                      placeholder="选择模型渠道"
+                      value={activeChannel?.id}
+                      onChange={(v) => {
+                        const nextId = Number(v);
+                        const nextCh = enabledChannels.find((c) => c.id === nextId);
+                        const nextModels = nextCh?.models || [];
+                        const nextModel =
+                          chat.model_name && nextModels.includes(chat.model_name)
+                            ? chat.model_name
+                            : nextModels[0] || '';
+                        v1Api
+                          .updateSmartChatModel(chat.id, { channel_id: nextId, model_name: nextModel })
+                          .then(() => {
+                            loadDetail(chat.id);
+                            loadList();
+                          });
+                      }}
+                      optionList={enabledChannels.map((ch) => ({ value: ch.id, label: ch.name }))}
+                    />
+                    <Select
+                      size="small"
+                      style={{ width: 185 }}
+                      filter
+                      allowCreate
+                      placeholder="选择具体模型"
+                      value={chat.model_name || activeChannelModels[0] || undefined}
+                      onChange={(v) => {
+                        const model = String(v || '').trim();
+                        v1Api
+                          .updateSmartChatModel(chat.id, {
+                            channel_id: activeChannel?.id || chat.channel_id,
+                            model_name: model,
+                          })
+                          .then(() => {
+                            Toast.success(`已切换模型为 ${model}`);
+                            loadDetail(chat.id);
+                            loadList();
+                          });
+                      }}
+                      optionList={activeChannelModels.map((m) => ({ value: m, label: m }))}
+                    />
+                  </>
                 ) : (
                   <Select
                     size="small"
@@ -1316,6 +1387,37 @@ export const SmartChatPage: React.FC = () => {
               />
             </div>
           </Space>
+          {newMode === 'api' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
+              <div>
+                <div style={{ marginBottom: 4 }}>模型渠道</div>
+                <Select
+                  style={{ width: '100%' }}
+                  placeholder="默认模型渠道"
+                  value={newModalChannel?.id}
+                  onChange={(v) => {
+                    const nextId = Number(v);
+                    const ch = enabledChannels.find((c) => c.id === nextId);
+                    setNewChannelId(nextId);
+                    setNewModelName(ch?.models?.[0] || '');
+                  }}
+                  optionList={enabledChannels.map((ch) => ({ value: ch.id, label: ch.name }))}
+                />
+              </div>
+              <div>
+                <div style={{ marginBottom: 4 }}>具体模型</div>
+                <Select
+                  style={{ width: '100%' }}
+                  filter
+                  allowCreate
+                  placeholder="选择具体模型"
+                  value={newModelName || newModalChannel?.models?.[0] || undefined}
+                  onChange={(v) => setNewModelName(String(v || ''))}
+                  optionList={(newModalChannel?.models || []).map((m) => ({ value: m, label: m }))}
+                />
+              </div>
+            </div>
+          )}
           {newMode === 'cli' && (
             <div style={{ width: '100%' }}>
               <div style={{ marginBottom: 4 }}>绑定执行节点</div>

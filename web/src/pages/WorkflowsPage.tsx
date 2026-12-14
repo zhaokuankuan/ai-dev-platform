@@ -39,6 +39,7 @@ const EFFORT_OPTIONS = [
 ];
 
 const COMMON_LOCAL_MODELS = [
+  'gpt-6.3-astra',
   'gemini-4-neon',
   'gemini-4-neon-high',
   'gemini-4-neon-xhigh',
@@ -556,7 +557,7 @@ export const WorkflowsPage: React.FC = () => {
                     value={form.model_name}
                     onChange={(v) => setForm({ ...form, model_name: String(v || '') })}
                     optionList={modelCandidates.map((m) => ({ value: m, label: m }))}
-                    placeholder="如 claude-sonnet-5-5 / gemini-4-neon / gpt-6.2-sol"
+                    placeholder="如 gpt-6.3-astra / gemini-4-neon / claude-sonnet-5-5"
                   />
                 </div>
                 <div>

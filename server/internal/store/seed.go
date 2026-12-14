@@ -335,6 +335,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		{TenantID: model.DefaultTenantID, ModelName: "gemini-2.5-pro", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.31, CacheWrite5mPerM: 1.6, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gemini-2.5-flash", InputPerM: 0.15, OutputPerM: 0.6, CacheReadPerM: 0.0375, CacheWrite5mPerM: 0.2, CacheWrite1hPerM: 0.3, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		// Codex / GPT 系列
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.3-astra", InputPerM: 2.0, OutputPerM: 16.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.2-sol", InputPerM: 2.5, OutputPerM: 15.0, CacheReadPerM: 0.25, CacheWrite5mPerM: 3.0, CacheWrite1hPerM: 5.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.2-astra", InputPerM: 1.75, OutputPerM: 14.0, CacheReadPerM: 0.175, CacheWrite5mPerM: 2.2, CacheWrite1hPerM: 3.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6.1-sol", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
@@ -412,19 +413,19 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 				ModelName: "gemini-4-neon", Effort: "low", DestroyOnDone: true, Enabled: true, IsDefault: true, Version: 1,
 				PromptTemplate: queryPrompt,
 			},
-			// Suite 2: Codex CLI
+			// Suite 2: Codex CLI (默认走执行节点本机 CLI 配置 channel_id=0)
 			{
-				TenantID: model.DefaultTenantID, Name: "[Codex] 通用研发交付工作流", Kind: "general", CLITool: "codex",
-				Description: "基于 Codex CLI (GPT-6.2-Sol) 接手功能开发、Bug 修复与单会话全自动交付，支持一键切换或项目绑定",
+				TenantID: model.DefaultTenantID, Name: "[Codex] 通用研发交付工作流", Kind: "general", CLITool: "codex", ChannelID: 0,
+				Description: "基于 Codex CLI (GPT-6.3-Astra) 接手功能开发、Bug 修复与单会话全自动交付，默认使用执行节点本机 CLI 配置",
 				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: codexCmd, ReadyPattern: ">",
-				ModelName: "gpt-6.2-sol", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
+				ModelName: "gpt-6.3-astra", Effort: "medium", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
 				PromptTemplate: generalPrompt,
 			},
 			{
-				TenantID: model.DefaultTenantID, Name: "[Codex] 复杂功能分模块并行工作流", Kind: "complex", CLITool: "codex",
-				Description: "基于 Codex CLI (GPT-6.2-Sol) 通过 DAG 依赖 + git worktree 多线并行开发",
+				TenantID: model.DefaultTenantID, Name: "[Codex] 复杂功能分模块并行工作流", Kind: "complex", CLITool: "codex", ChannelID: 0,
+				Description: "基于 Codex CLI (GPT-6.3-Astra) 通过 DAG 依赖 + git worktree 多线并行开发，默认使用执行节点本机 CLI 配置",
 				TriggerStatus: model.ReqStatusInDev, BatchSize: 1, LaunchCmd: codexCmd, ReadyPattern: ">",
-				ModelName: "gpt-6.2-sol", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
+				ModelName: "gpt-6.3-astra", Effort: "high", DestroyOnDone: true, Enabled: true, IsDefault: false, Version: 1,
 				PromptTemplate: complexPrompt,
 			},
 			{
