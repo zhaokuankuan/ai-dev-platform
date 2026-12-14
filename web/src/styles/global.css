@@ -1583,6 +1583,124 @@ body,
   background: rgba(127, 127, 127, 0.035);
 }
 
+/* ==================== SmartChat Collapsible Side Panels ==================== */
+.smartchat-layout {
+  display: flex;
+  gap: 10px;
+  height: calc(100vh - 96px);
+  min-width: 0;
+}
+
+.smartchat-panel {
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-surface-bg);
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.16s ease, background 0.16s ease;
+}
+
+.smartchat-panel-left {
+  width: 268px;
+}
+
+.smartchat-panel-right {
+  width: 360px;
+}
+
+.smartchat-panel.is-collapsed {
+  width: 44px;
+  background: var(--app-subtle-bg);
+}
+
+.smartchat-panel.is-collapsed:hover {
+  border-color: var(--app-primary);
+  background: var(--app-surface-bg);
+}
+
+.smartchat-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--app-border);
+  flex-shrink: 0;
+}
+
+.smartchat-rail {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 4px;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.smartchat-rail-body {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-radius: 6px;
+  color: var(--semi-color-text-2);
+  transition: color 0.15s ease;
+}
+
+.smartchat-panel.is-collapsed:hover .smartchat-rail-body {
+  color: var(--app-primary);
+}
+
+.smartchat-rail-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 3px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.smartchat-rail-badge {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--app-surface-bg);
+  border: 1px solid var(--app-border-strong);
+  color: var(--semi-color-text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.smartchat-rail-badge.is-highlight {
+  background: var(--app-primary);
+  border-color: var(--app-primary);
+  color: #ffffff;
+}
+
+.smartchat-center {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-surface-bg);
+  overflow: hidden;
+}
+
 /* ==================== M10: Compact Board Cards, Ctrl+K Search, Floating Nav & Mobile PWA ==================== */
 .flow-card.flow-card-compact {
   padding: 7px 10px;
