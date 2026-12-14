@@ -35,6 +35,8 @@ export const RequirementGitDiffTab: React.FC<{
   const [push, setPush] = useState(false);
   const [mergeDefault, setMergeDefault] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [activeRepoId, setActiveRepoId] = useState<number | null>(null);
+  const [selectedCommitRepoIds, setSelectedCommitRepoIds] = useState<number[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -42,6 +44,13 @@ export const RequirementGitDiffTab: React.FC<{
     try {
       const res = await api.reqGitDiff(reqId);
       setData(res);
+      if (res.multi_repo && res.repos && res.repos.length > 0) {
+        const dirty = res.repos.filter((r) => !r.clean);
+        setActiveRepoId((prev) =>
+          prev && res.repos?.some((r) => r.repo_id === prev) ? prev : (dirty[0]?.repo_id || res.repos![0].repo_id)
+        );
+        setSelectedCommitRepoIds(dirty.map((r) => r.repo_id));
+      }
     } catch (e: unknown) {
       setErrMsg(e instanceof Error ? e.message : '无法获取仓库变更（请检查执行节点是否在线且已配置本地代码目录）');
     } finally {
@@ -60,10 +69,20 @@ export const RequirementGitDiffTab: React.FC<{
         message: commitMsg.trim() || `feat(req-${reqId}): ${reqTitle}`,
         push,
         merge_to_default: mergeDefault,
+        ...(data?.multi_repo ? { repo_ids: selectedCommitRepoIds } : {}),
       });
-      Toast.success(
-        `已提交（分支 ${res.branch} · ${res.commit_hash}${res.merged ? ' · 已合并主干' : ''}${res.pushed ? ' · 已推送远端' : ''}）`
-      );
+      if (res.multi_repo) {
+        const errs = (res.results || []).filter((x) => x.error);
+        if (errs.length > 0) {
+          Toast.warning(`多仓提交完成：成功 ${res.committed_count || 0} 仓，失败 ${errs.length} 仓（${errs[0].repo_name}: ${errs[0].error}）`);
+        } else {
+          Toast.success(`多仓联动提交成功（共 ${res.committed_count || 0} 个仓库）`);
+        }
+      } else {
+        Toast.success(
+          `已提交（分支 ${res.branch} · ${res.commit_hash}${res.merged ? ' · 已合并主干' : ''}${res.pushed ? ' · 已推送远端' : ''}）`
+        );
+      }
       load();
       onCommitted?.();
     } finally {
@@ -75,6 +94,154 @@ export const RequirementGitDiffTab: React.FC<{
     return (
       <div style={{ textAlign: 'center', padding: 36 }}>
         <Spin />
+      </div>
+    );
+  }
+
+  // Multi-Repo Grouped Diff & Synchronized Commit View
+  if (data?.multi_repo) {
+    const repoList = data.repos || [];
+    const dirtyRepos = repoList.filter((r) => !r.clean);
+    const activeRepo = repoList.find((r) => r.repo_id === activeRepoId) || repoList[0] || null;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <Space wrap>
+            <Tag color="indigo" type="solid">多仓库联动视图 ({repoList.length} 仓)</Tag>
+            <Tag color={dirtyRepos.length > 0 ? 'orange' : 'green'}>
+              {dirtyRepos.length > 0 ? `${dirtyRepos.length} 个仓库有待提交变更` : '所有涉及仓库均干净'}
+            </Tag>
+          </Space>
+          <Button size="small" icon={<IconRefresh />} onClick={load} loading={loading}>
+            刷新全部仓库 Diff
+          </Button>
+        </div>
+
+        {data.message && <Banner type="info" description={data.message} />}
+        {errMsg && <Banner type="warning" description={errMsg} />}
+
+        {/* Dirty Repos Synchronized Multi-Commit Card */}
+        {dirtyRepos.length > 0 && (
+          <Card bodyStyle={{ padding: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12, fontWeight: 600 }}>多仓库联动一键提交（自动按各自默认分支 main / master 合并）</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {dirtyRepos.map((rp) => (
+                  <Checkbox
+                    key={rp.repo_id}
+                    checked={selectedCommitRepoIds.includes(rp.repo_id)}
+                    onChange={(e) => {
+                      if (e.target.checked) setSelectedCommitRepoIds((p) => Array.from(new Set([...p, rp.repo_id])));
+                      else setSelectedCommitRepoIds((p) => p.filter((x) => x !== rp.repo_id));
+                    }}
+                  >
+                    <Space spacing={4}>
+                      <b>{rp.repo_name}</b>
+                      <Tag size="small" color="orange">{rp.files?.length || 0} 文件</Tag>
+                      <Tag size="small" color="cyan" type="light">{rp.branch} → {rp.default_branch}</Tag>
+                    </Space>
+                  </Checkbox>
+                ))}
+              </div>
+              <Input value={commitMsg} onChange={setCommitMsg} placeholder="输入统一 Git Commit 说明" />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <Space spacing={14}>
+                  <Checkbox checked={push} onChange={(e) => setPush(!!e.target.checked)}>
+                    提交后同步 git push
+                  </Checkbox>
+                  <Checkbox checked={mergeDefault} onChange={(e) => setMergeDefault(!!e.target.checked)}>
+                    分别合并回各仓默认分支 (main/master)
+                  </Checkbox>
+                </Space>
+                <Button
+                  theme="solid"
+                  icon={<IconUpload />}
+                  loading={committing}
+                  disabled={selectedCommitRepoIds.length === 0}
+                  onClick={handleCommit}
+                >
+                  联动提交选中的 {selectedCommitRepoIds.length} 个仓库
+                </Button>
+              </div>
+            </div>
+          </Card>
+        )}
+
+        {/* Repo Selector Pills */}
+        {repoList.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {repoList.map((rp) => {
+              const isAct = activeRepo?.repo_id === rp.repo_id;
+              return (
+                <Tag
+                  key={rp.repo_id}
+                  size="large"
+                  color={isAct ? 'blue' : !rp.clean ? 'orange' : 'grey'}
+                  type={isAct ? 'solid' : 'light'}
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setActiveRepoId(rp.repo_id)}
+                >
+                  {rp.repo_name} ({rp.branch || rp.default_branch}) {!rp.clean ? `· ${rp.files?.length || 0}改` : '· 干净'}
+                </Tag>
+              );
+            })}
+          </div>
+        )}
+
+        {activeRepo ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <Space wrap>
+              <Tag color="blue" type="light">仓库：{activeRepo.repo_name}</Tag>
+              <Tag color="cyan" type="light">当前分支：{activeRepo.branch || '-'}</Tag>
+              <Tag color="grey" type="light">默认分支：{activeRepo.default_branch || 'main'}</Tag>
+              <Tag color="grey" type="light">HEAD: {activeRepo.head_commit || '-'}</Tag>
+            </Space>
+            {activeRepo.error && <Banner type="warning" description={activeRepo.error} />}
+            {activeRepo.files && activeRepo.files.length > 0 && (
+              <Card title={`${activeRepo.repo_name} 变更文件 (${activeRepo.files.length})`} bodyStyle={{ padding: 10 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 160, overflowY: 'auto' }}>
+                  {activeRepo.files.map((f, idx) => (
+                    <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'monospace', fontSize: 12 }}>
+                      <Tag size="small" color={f.status.includes('D') ? 'red' : f.status.includes('A') || f.status === '??' ? 'green' : 'amber'}>
+                        {f.status}
+                      </Tag>
+                      <span>{f.path}</span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+            {activeRepo.diff ? (
+              <pre
+                style={{
+                  background: '#11161d',
+                  color: '#d8dee9',
+                  padding: 12,
+                  borderRadius: 8,
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  maxHeight: 360,
+                  overflow: 'auto',
+                  margin: 0,
+                }}
+              >
+                {activeRepo.diff.split('\n').map((line, i) => {
+                  let color = '#d8dee9';
+                  let bg = 'transparent';
+                  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) color = '#88c0d0';
+                  else if (line.startsWith('@@')) color = '#b48ead';
+                  else if (line.startsWith('+')) { color = '#a3be8c'; bg = 'rgba(163, 190, 140, 0.10)'; }
+                  else if (line.startsWith('-')) { color = '#bf616a'; bg = 'rgba(191, 97, 106, 0.12)'; }
+                  return <div key={i} style={{ color, background: bg, padding: '0 4px', whiteSpace: 'pre' }}>{line}</div>;
+                })}
+              </pre>
+            ) : (
+              <Empty description={`仓库「${activeRepo.repo_name}」当前工作区无未提交变更`} />
+            )}
+          </div>
+        ) : (
+          <Empty description="暂无可展示的仓库变更" />
+        )}
       </div>
     );
   }

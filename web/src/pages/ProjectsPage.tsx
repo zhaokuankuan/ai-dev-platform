@@ -54,6 +54,7 @@ import { v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime, REQ_STATUS } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
 import { ProjectBaselineTab } from '../components/ProjectBaselineTab';
+import { ProjectReposTab } from '../components/ProjectReposTab';
 import { useAuthStore } from '../stores/authStore';
 import { useUIStore } from '../stores/uiStore';
 
@@ -79,6 +80,7 @@ export const ProjectsPage: React.FC = () => {
   const { setSelectedProjectId } = useUIStore();
   const canCreateProj = hasPerm('project:create');
   const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
+  const canManageRow = (r: ProjectItem) => canEditProj || (!!user && r.created_by === user.id);
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [allProjects, setAllProjects] = useState<ProjectItem[]>([]);
   const [summary, setSummary] = useState<ProjectsSummary | null>(null);
@@ -101,6 +103,7 @@ export const ProjectsPage: React.FC = () => {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [desc, setDesc] = useState('');
+  const [repoMode, setRepoMode] = useState<'single' | 'multi'>('single');
   const [gitUrl, setGitUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [workdir, setWorkdir] = useState('');
@@ -140,6 +143,8 @@ export const ProjectsPage: React.FC = () => {
 
   // Project config & members drawer
   const [manageProj, setManageProj] = useState<ProjectItem | null>(null);
+  const [manageTab, setManageTab] = useState<string>('repos');
+  const [baselineRepoId, setBaselineRepoId] = useState<number | undefined>(undefined);
   const [members, setMembers] = useState<ProjectMemberView[]>([]);
   const [candidates, setCandidates] = useState<{ id: number; username: string; nickname: string }[]>([]);
   const [projectRoles, setProjectRoles] = useState<{ id: number; name: string }[]>([]);
@@ -237,6 +242,7 @@ export const ProjectsPage: React.FC = () => {
     setName('');
     setCode('');
     setDesc('');
+    setRepoMode('single');
     setGitUrl('');
     setBranch('main');
     setWorkdir('');
@@ -272,6 +278,7 @@ export const ProjectsPage: React.FC = () => {
     setName(p.name);
     setCode(p.code);
     setDesc(p.description);
+    setRepoMode(p.repo_mode === 'multi' || (p.repo_count || 0) > 0 ? 'multi' : 'single');
     setGitUrl(p.git_url);
     setBranch(p.default_branch || 'main');
     setWorkdir(p.local_workdir || '');
@@ -311,6 +318,7 @@ export const ProjectsPage: React.FC = () => {
       name: name.trim(),
       code: code.trim(),
       description: desc.trim(),
+      repo_mode: repoMode,
       git_url: gitUrl.trim(),
       default_branch: branch.trim() || 'main',
       local_workdir: workdir.trim(),
@@ -371,8 +379,10 @@ export const ProjectsPage: React.FC = () => {
     api.assignableUsers(pid).then(setCandidates).catch(() => setCandidates([]));
   }, []);
 
-  const openManage = (p: ProjectItem) => {
+  const openManage = (p: ProjectItem, defaultTab?: string) => {
     setManageProj(p);
+    setBaselineRepoId(undefined);
+    setManageTab(defaultTab || (p.repo_mode === 'multi' || (p.repo_count || 0) > 0 ? 'repos' : 'members'));
     loadManageData(p.id);
   };
 
@@ -752,6 +762,17 @@ export const ProjectsPage: React.FC = () => {
                           {r.code}
                         </Tag>
                       )}
+                      {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
+                        <Tag
+                          size="small"
+                          type="solid"
+                          color="indigo"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => openManage(r, 'repos')}
+                        >
+                          多仓库 · {r.repo_count || 0} 仓
+                        </Tag>
+                      )}
                     </div>
                     <Space spacing={5} style={{ flexShrink: 0 }}>
                       <Tag size="small" color={r.status === 1 ? 'green' : 'grey'} type="light">
@@ -898,7 +919,12 @@ export const ProjectsPage: React.FC = () => {
                       )}
                     </Space>
                     <Space spacing={4}>
-                      {canEditProj && (
+                      {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
+                        <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
+                          仓库 ({r.repo_count || 0})
+                        </Button>
+                      )}
+                      {canManageRow(r) && (
                         <>
                           <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                             治理与发布
@@ -1038,7 +1064,12 @@ export const ProjectsPage: React.FC = () => {
                   <Button size="small" icon={<IconFile />} theme="light" type="primary" onClick={() => navigate(`/planning?project_id=${r.id}`)}>
                     全景规划
                   </Button>
-                  {canEditProj && (
+                  {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
+                    <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
+                      仓库 ({r.repo_count || 0})
+                    </Button>
+                  )}
+                  {canManageRow(r) && (
                     <>
                       <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                         治理与发布
@@ -1093,45 +1124,65 @@ export const ProjectsPage: React.FC = () => {
             <div style={{ fontSize: 12, marginBottom: 4 }}>项目描述</div>
             <TextArea rows={2} value={desc} onChange={setDesc} />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>Git 仓库地址（支持 GitLab/GitHub/Gitee）</div>
-              <Input value={gitUrl} onChange={setGitUrl} placeholder="https://git.example.com/group/repo.git" />
+              <div style={{ fontSize: 12, marginBottom: 4 }}>代码仓库组织模式</div>
+              <Select
+                style={{ width: '100%' }}
+                value={repoMode}
+                onChange={(v) => setRepoMode(v === 'multi' ? 'multi' : 'single')}
+                optionList={[
+                  { value: 'single', label: '单代码仓库 / Monorepo' },
+                  { value: 'multi', label: '多独立仓库 (Multi-Repo 集群)' },
+                ]}
+              />
             </div>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>默认分支</div>
-              <Input value={branch} onChange={setBranch} placeholder="main" />
+              <div style={{ fontSize: 12, marginBottom: 4 }}>
+                {repoMode === 'multi' ? '总工作区说明 / 主仓库地址（可选）' : 'Git 仓库地址（支持 GitLab/GitHub/Gitee）'}
+              </div>
+              <Input
+                value={gitUrl}
+                onChange={setGitUrl}
+                placeholder={repoMode === 'multi' ? '多仓库模式下在「治理与发布 → 代码仓库」一键扫描导入全部子仓' : 'https://git.example.com/group/repo.git'}
+              />
             </div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>节点默认代码目录（可选）</div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>
+                {repoMode === 'multi' ? '多仓库工作区总父目录（如 E:\\git\\rayall）' : '节点默认代码目录（可选）'}
+              </div>
               <Input
                 value={workdir}
                 onChange={(v) => {
                   setWorkdir(v);
                   setRepoInitMsg('');
                 }}
-                placeholder="如：/data/projects/smart-cs 或 E:\git\smart-cs"
+                placeholder={repoMode === 'multi' ? '如：E:\\git\\rayall（扫描时自动识别底下全部 .git 子仓库）' : '如：/data/projects/smart-cs 或 E:\\git\\smart-cs'}
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>绑定执行节点（多机防漂移，离线则严格报错）</div>
-              <Select
-                style={{ width: '100%' }}
-                value={preferredAgentId}
-                onChange={(v) => setPreferredAgentId(String(v || ''))}
-                optionList={[
-                  { value: '', label: '自动调度（任选在线节点）' },
-                  ...agentOptions.map((a) => ({
-                    value: a.agent_id,
-                    label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
-                  })),
-                ]}
-              />
+              <div style={{ fontSize: 12, marginBottom: 4 }}>默认分支（单仓生效）</div>
+              <Input value={branch} onChange={setBranch} placeholder="main" />
             </div>
           </div>
-          {workdir.trim() && (
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>绑定执行节点（多机防漂移，离线则严格报错）</div>
+            <Select
+              style={{ width: '100%' }}
+              value={preferredAgentId}
+              onChange={(v) => setPreferredAgentId(String(v || ''))}
+              optionList={[
+                { value: '', label: '自动调度（任选在线节点）' },
+                ...agentOptions.map((a) => ({
+                  value: a.agent_id,
+                  label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
+                })),
+              ]}
+            />
+          </div>
+          {repoMode === 'single' && workdir.trim() && (
             <div
               style={{
                 display: 'flex',
@@ -1363,10 +1414,20 @@ export const ProjectsPage: React.FC = () => {
         title={manageProj ? `项目治理：${manageProj.name}` : '项目治理'}
         visible={!!manageProj}
         onCancel={() => setManageProj(null)}
-        width={760}
+        width={840}
       >
         {manageProj && (
-          <Tabs type="line">
+          <Tabs type="line" activeKey={manageTab} onChange={setManageTab}>
+            <TabPane tab={`多仓库 / 模块 (${manageProj.repo_count || 0})`} itemKey="repos">
+              <ProjectReposTab
+                project={manageProj}
+                onChanged={load}
+                onInspectBaseline={(rid) => {
+                  setBaselineRepoId(rid);
+                  setManageTab('baseline');
+                }}
+              />
+            </TabPane>
             <TabPane tab={`成员与双层权限 (${members.length})`} itemKey="members">
               <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -1585,7 +1646,7 @@ export const ProjectsPage: React.FC = () => {
               <ProjectEnvironmentsPanel projectId={manageProj.id} />
             </TabPane>
             <TabPane tab="开发基准 (CLAUDE.md)" itemKey="baseline">
-              <ProjectBaselineTab projectId={manageProj.id} />
+              <ProjectBaselineTab projectId={manageProj.id} initialRepoId={baselineRepoId} />
             </TabPane>
           </Tabs>
         )}

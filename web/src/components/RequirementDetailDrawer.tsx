@@ -27,7 +27,7 @@ import { RequirementComplexPanel, RequirementWorkflowPanel } from './Requirement
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
 import { MarkdownView } from './MarkdownView';
 import { SmartChatPreviewModal } from './SmartChatPreviewModal';
-import { api, getStoredToken, notifyJobStarted, RequirementDetailResp, RequirementItem } from '../api/client';
+import { api, getStoredToken, notifyJobStarted, ProjectRepo, RequirementDetailResp, RequirementItem } from '../api/client';
 import { BypassAuthReq, v1Api } from '../api/v1';
 import {
   ACTION_LABELS,
@@ -77,6 +77,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [modPts, setModPts] = useState<number>(2);
   const [modDays, setModDays] = useState<number>(1);
   const [projectReqs, setProjectReqs] = useState<RequirementItem[]>([]);
+  const [projectRepos, setProjectRepos] = useState<ProjectRepo[]>([]);
   const [prereqVal, setPrereqVal] = useState<number[]>([]);
   const [tagInput, setTagInput] = useState('');
   const [previewAtt, setPreviewAtt] = useState<{ file_name: string; file_key: string; mime_type: string } | null>(null);
@@ -111,6 +112,12 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
         setProjectReqs((list.items || []).filter((i) => i.id !== reqId));
       } catch {
         setProjectReqs([]);
+      }
+      try {
+        const rpRes = await api.listProjectRepos(d.requirement.project_id);
+        setProjectRepos((rpRes.items || []).filter((x) => x.enabled));
+      } catch {
+        setProjectRepos([]);
       }
       try {
         const bpRes = await v1Api.listBypassRequests();
@@ -820,6 +827,28 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
               <div>开发完成：{formatDateTime(req.dev_done_at)}</div>
               <div>验收时间：{formatDateTime(req.tested_at)}</div>
             </div>
+
+            {projectRepos.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Typography.Text type="tertiary" size="small">涉及代码仓库：</Typography.Text>
+                <Select
+                  multiple
+                  filter
+                  size="small"
+                  style={{ flex: 1, minWidth: 260 }}
+                  placeholder="勾选本需求涉及的子仓库（支持跨仓同步分支与联动提交）"
+                  value={req.repo_ids || []}
+                  onChange={async (v) => {
+                    const nextIds = (v as number[]) || [];
+                    await runDirectAction(() => api.updateRequirement(req.id, { repo_ids: nextIds }), '已更新涉及代码仓库');
+                  }}
+                  optionList={projectRepos.map((r) => ({
+                    value: r.id,
+                    label: `${r.name} [${r.group_name || 'default'} · ${r.default_branch}]`,
+                  }))}
+                />
+              </div>
+            )}
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>

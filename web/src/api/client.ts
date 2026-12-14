@@ -145,6 +145,8 @@ export interface ProjectItem {
   code: string;
   description: string;
   status: number;
+  repo_mode?: 'single' | 'multi' | string;
+  repo_count?: number;
   git_url: string;
   default_branch: string;
   local_workdir: string;
@@ -186,6 +188,29 @@ export interface ProjectItem {
   active_epic_version?: string;
   active_epic_progress?: number;
   created_at: string;
+}
+
+export interface ProjectRepo {
+  id: number;
+  project_id: number;
+  name: string;
+  code: string;
+  group_name: string;
+  role_tag: 'gateway' | 'service' | 'frontend' | 'sdk' | 'infra' | string;
+  git_url: string;
+  default_branch: string;
+  local_workdir: string;
+  tech_stack: string;
+  build_cmd?: string;
+  deploy_cmd?: string;
+  restart_cmd?: string;
+  coding_rules?: string;
+  has_claude_md: boolean;
+  has_tools: boolean;
+  sort: number;
+  enabled: boolean;
+  already_imported?: boolean;
+  created_at?: string;
 }
 
 export interface ProjectMemberView {
@@ -236,6 +261,8 @@ export interface RequirementItem {
   epic_id?: number;
   epic_title?: string;
   epic_version_tag?: string;
+  repo_ids?: number[];
+  repo_names?: string[];
   source_chat_id?: number;
   feature_category_id: number;
   feature_category_name: string;
@@ -344,7 +371,31 @@ export interface RequirementTestReport {
   created_at: string;
 }
 
+export interface RepoGitDiffItem {
+  repo_id: number;
+  repo_name: string;
+  group_name: string;
+  role_tag: string;
+  default_branch: string;
+  repo_dir: string;
+  branch: string;
+  head_commit: string;
+  clean: boolean;
+  files: { status: string; path: string }[];
+  diff_stat: string;
+  diff: string;
+  truncated: boolean;
+  recent_commits: string;
+  error?: string;
+}
+
 export interface GitDiffResp {
+  multi_repo?: boolean;
+  bound_repo_ids?: number[];
+  total_repos?: number;
+  dirty_count?: number;
+  repos?: RepoGitDiffItem[];
+  message?: string;
   repo_dir: string;
   agent_id: string;
   branch: string;
@@ -553,6 +604,8 @@ export interface FlowCard {
   epic_id?: number;
   epic_title?: string;
   epic_version_tag?: string;
+  repo_ids?: number[];
+  repo_names?: string[];
   source_chat_id?: number;
   func_area_name?: string;
   dev_seconds?: number;
@@ -882,20 +935,54 @@ export const api = {
       count: number;
       items: { id: number; title: string; status_changed_at: string }[];
     }>(`/projects/${pid}/pending-test-summary`, { silent: true } as any),
-  projectBaseline: (pid: number) =>
+  projectBaseline: (pid: number, repoId?: number) =>
     http.get<never, {
       project_id: number;
       project_name: string;
+      active_repo_id?: number;
+      active_repo_name?: string;
+      repos?: ProjectRepo[];
       source: string;
       content_md: string;
       coding_rules: string;
       commits: BaselineCommit[];
       global_versions: { id: number; version_no: number; note: string; created_by_name: string; created_at: string; content: string }[];
-    }>(`/projects/${pid}/baseline`),
-  projectBaselineDiff: (pid: number, from: string, to?: string) =>
+    }>(`/projects/${pid}/baseline`, { params: repoId ? { repo_id: repoId } : undefined }),
+  projectBaselineDiff: (pid: number, from: string, to?: string, repoId?: number) =>
     http.get<never, { from: string; to: string; diff: string }>(`/projects/${pid}/baseline/diff`, {
-      params: { from, ...(to ? { to } : {}) },
+      params: { from, ...(to ? { to } : {}), ...(repoId ? { repo_id: repoId } : {}) },
     }),
+  // Multi-Repo / Microservice Modules per Project
+  listProjectRepos: (pid: number, params?: { group?: string; keyword?: string }) =>
+    http.get<never, {
+      project_id: number;
+      repo_mode: string;
+      parent_dir: string;
+      items: ProjectRepo[];
+      total: number;
+      group_counts: { name: string; count: number }[];
+    }>(`/projects/${pid}/repos`, { params }),
+  createProjectRepo: (pid: number, data: Partial<ProjectRepo>) =>
+    http.post<never, ProjectRepo>(`/projects/${pid}/repos`, data),
+  updateProjectRepo: (pid: number, rid: number, data: Partial<ProjectRepo>) =>
+    http.put<never, ProjectRepo>(`/projects/${pid}/repos/${rid}`, data),
+  deleteProjectRepo: (pid: number, rid: number) =>
+    http.delete(`/projects/${pid}/repos/${rid}`),
+  scanProjectParentRepos: (pid: number, data: { parent_dir?: string; preferred_agent_id?: string }) =>
+    http.post<never, { parent_dir: string; agent_id: string; items: ProjectRepo[]; total: number }>(
+      `/projects/${pid}/repos/scan`,
+      data
+    ),
+  batchImportProjectRepos: (pid: number, data: { parent_dir?: string; repos: Partial<ProjectRepo>[] }) =>
+    http.post<never, { created: number; updated: number; total: number; items: ProjectRepo[] }>(
+      `/projects/${pid}/repos/batch-import`,
+      data
+    ),
+  execProjectRepoCmd: (pid: number, rid: number, data: { action: string; command?: string }) =>
+    http.post<never, { exit_code: number; output_log: string; duration_ms: number; repo_name: string; command: string }>(
+      `/projects/${pid}/repos/${rid}/exec`,
+      data
+    ),
   reqQATimeline: (reqId: number) =>
     http.get<never, {
       gate_mode: 'off' | 'observe' | 'block' | string;
@@ -945,12 +1032,33 @@ export const api = {
     http.post<never, { record: DeploymentRecord; error?: string }>(`/projects/${pid}/environments/${envId}/stop`, { requirement_id }),
   listProjectDeployments: (pid: number) =>
     http.get<never, { items: DeploymentRecord[] }>(`/projects/${pid}/deployments`),
-  reqGitDiff: (reqId: number) => http.get<never, GitDiffResp>(`/requirements/${reqId}/git-diff`),
-  reqGitCommit: (reqId: number, data: { message?: string; push?: boolean; merge_to_default?: boolean }) =>
-    http.post<never, { committed: boolean; merged: boolean; pushed: boolean; branch: string; commit_hash: string; output: string }>(
-      `/requirements/${reqId}/git-commit`,
-      data
-    ),
+  reqGitDiff: (reqId: number, repoId?: number) =>
+    http.get<never, GitDiffResp>(`/requirements/${reqId}/git-diff`, { params: repoId ? { repo_id: repoId } : undefined }),
+  reqGitCommit: (reqId: number, data: { message?: string; push?: boolean; merge_to_default?: boolean; repo_ids?: number[] }) =>
+    http.post<
+      never,
+      {
+        multi_repo?: boolean;
+        committed_count?: number;
+        results?: {
+          repo_id: number;
+          repo_name: string;
+          branch: string;
+          commit_hash: string;
+          merged: boolean;
+          merge_to?: string;
+          pushed: boolean;
+          skipped: boolean;
+          error?: string;
+        }[];
+        committed?: boolean;
+        merged?: boolean;
+        pushed?: boolean;
+        branch?: string;
+        commit_hash?: string;
+        output?: string;
+      }
+    >(`/requirements/${reqId}/git-commit`, data),
   fixTestError: (reqId: number, note?: string) =>
     http.post<never, { requirement: RequirementItem; run?: { id: number }; workflow_error?: string }>(
       `/requirements/${reqId}/fix-test-error`,

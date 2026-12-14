@@ -22,6 +22,8 @@ type Handler struct {
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
 	OnInitLocalRepo   func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
+	OnScanParentRepos func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepoInfo, string, error)
+	OnExecRepoCmd     func(tenantID, userID uint64, userName string, projectID, repoID uint64, action, customCmd string) (map[string]any, error)
 	OnProjectCreated  func(tenantID, projectID uint64, userName string)
 	IsAgentOnline     func(agentID string) bool
 }
@@ -65,6 +67,15 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/projects/:id/func-areas", h.CreateFuncArea)
 	rg.PUT("/projects/:id/func-areas/:aid", h.UpdateFuncArea)
 	rg.DELETE("/projects/:id/func-areas/:aid", h.DeleteFuncArea)
+
+	// Multi-Repo / Microservice Modules per Project
+	rg.GET("/projects/:id/repos", h.ListRepos)
+	rg.POST("/projects/:id/repos", h.CreateRepo)
+	rg.PUT("/projects/:id/repos/:rid", h.UpdateRepo)
+	rg.DELETE("/projects/:id/repos/:rid", h.DeleteRepo)
+	rg.POST("/projects/:id/repos/scan", h.ScanParentRepos)
+	rg.POST("/projects/:id/repos/batch-import", h.BatchImportRepos)
+	rg.POST("/projects/:id/repos/:rid/exec", h.ExecRepoCmd)
 }
 
 func (h *Handler) MyProjects(c *gin.Context) {
@@ -214,6 +225,7 @@ func (h *Handler) ListProjects(c *gin.Context) {
 	type projectRow struct {
 		model.Project
 		MemberCount          int64  `json:"member_count"`
+		RepoCount            int64  `json:"repo_count"`
 		ReqCount             int64  `json:"req_count"`
 		ActiveReqs           int64  `json:"active_reqs"`
 		DocCount             int64  `json:"doc_count"`
@@ -241,8 +253,9 @@ func (h *Handler) ListProjects(c *gin.Context) {
 	}
 	items := make([]projectRow, 0, len(projects))
 	for _, proj := range projects {
-		var mc, rc, ac, dc, ec int64
+		var mc, repoCnt, rc, ac, dc, ec int64
 		h.db.Model(&model.ProjectMember{}).Where("project_id = ?", proj.ID).Count(&mc)
+		h.db.Model(&model.ProjectRepo{}).Where("project_id = ? AND enabled = ?", proj.ID, true).Count(&repoCnt)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status != ?", proj.ID, model.ReqStatusDeleted).Count(&rc)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status IN ?", proj.ID, []int{
 			model.ReqStatusReviewPending, model.ReqStatusDevPending, model.ReqStatusInDev, model.ReqStatusPendingRelease, model.ReqStatusTesting,
@@ -282,9 +295,11 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			agentOnline = h.IsAgentOnline(proj.PreferredAgentID)
 		}
 		hydrateProjectFields(&proj)
+		proj.RepoMode = normalizeRepoMode(proj.RepoMode, int(repoCnt))
 		items = append(items, projectRow{
 			Project:              proj,
 			MemberCount:          mc,
+			RepoCount:            repoCnt,
 			ReqCount:             rc,
 			ActiveReqs:           ac,
 			DocCount:             dc,
@@ -306,6 +321,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		Name               string `json:"name"`
 		Code               string `json:"code"`
 		Description        string `json:"description"`
+		RepoMode           string `json:"repo_mode"`
 		GitURL             string `json:"git_url"`
 		DefaultBranch      string `json:"default_branch"`
 		LocalWorkdir       string `json:"local_workdir"`
@@ -373,6 +389,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		Code:                    strings.TrimSpace(req.Code),
 		Description:             strings.TrimSpace(req.Description),
 		Status:                  model.ProjectStatusActive,
+		RepoMode:                normalizeRepoMode(req.RepoMode, 0),
 		GitURL:                  strings.TrimSpace(req.GitURL),
 		DefaultBranch:           branch,
 		LocalWorkdir:            strings.TrimSpace(req.LocalWorkdir),
@@ -554,6 +571,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		Name               *string `json:"name"`
 		Code               *string `json:"code"`
 		Description        *string `json:"description"`
+		RepoMode           *string `json:"repo_mode"`
 		GitURL             *string `json:"git_url"`
 		DefaultBranch      *string `json:"default_branch"`
 		LocalWorkdir       *string `json:"local_workdir"`
@@ -592,6 +610,9 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.Description != nil {
 		proj.Description = strings.TrimSpace(*req.Description)
+	}
+	if req.RepoMode != nil && (strings.TrimSpace(*req.RepoMode) == "single" || strings.TrimSpace(*req.RepoMode) == "multi") {
+		proj.RepoMode = strings.TrimSpace(*req.RepoMode)
 	}
 	if req.GitURL != nil {
 		proj.GitURL = strings.TrimSpace(*req.GitURL)

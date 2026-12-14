@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
 	"strconv"
@@ -332,7 +333,7 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		}
 		var tRows []tokenCostAgg
 		_ = h.db.Model(&model.TokenUsageRecord{}).
-			Select("requirement_id, COALESCE(SUM(input_tokens + output_tokens + cache_read + cache_write_5m + cache_write_1h), 0) AS tokens, COALESCE(SUM(cost_cny), 0) AS cost_cny").
+			Select("requirement_id, COALESCE(SUM(input_tokens + output_tokens + cache_read + cache_write5m + cache_write1h), 0) AS tokens, COALESCE(SUM(cost_cny), 0) AS cost_cny").
 			Where("tenant_id = ? AND requirement_id IN ?", p.User.TenantID, idsAll).
 			Group("requirement_id").Scan(&tRows).Error
 		for _, tr := range tRows {
@@ -425,6 +426,8 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		EpicID             uint64    `json:"epic_id"`
 		EpicTitle          string    `json:"epic_title"`
 		EpicVersionTag     string    `json:"epic_version_tag"`
+		RepoIDs            []uint64  `json:"repo_ids,omitempty"`
+		RepoNames          []string  `json:"repo_names,omitempty"`
 		SourceChatID       uint64    `json:"source_chat_id"`
 		FuncAreaName       string    `json:"func_area_name"`
 		DevSeconds         int64     `json:"dev_seconds"`
@@ -436,9 +439,27 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 		PendingBypassCount int       `json:"pending_bypass_count"`
 	}
 
+	var projRepos []model.ProjectRepo
+	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&projRepos).Error
+	repoNameMap := map[uint64]string{}
+	for _, rp := range projRepos {
+		repoNameMap[rp.ID] = rp.Name
+	}
+
 	byStatus := map[int][]cardDTO{}
 	now := time.Now()
 	for _, r := range reqs {
+		var cardRepoIDs []uint64
+		var cardRepoNames []string
+		if strings.TrimSpace(r.RepoIDsJSON) != "" {
+			if json.Unmarshal([]byte(r.RepoIDsJSON), &cardRepoIDs) == nil {
+				for _, rid := range cardRepoIDs {
+					if rn := repoNameMap[rid]; rn != "" {
+						cardRepoNames = append(cardRepoNames, rn)
+					}
+				}
+			}
+		}
 		ref := r.StatusChangedAt
 		if ref.IsZero() {
 			ref = r.UpdatedAt
@@ -498,6 +519,8 @@ func (h *Handler) FlowBoard(c *gin.Context) {
 			EpicID:             r.EpicID,
 			EpicTitle:          eMap[r.EpicID].Title,
 			EpicVersionTag:     eMap[r.EpicID].VersionTag,
+			RepoIDs:            cardRepoIDs,
+			RepoNames:          cardRepoNames,
 			SourceChatID:       r.SourceChatID,
 			FuncAreaName:       faMap[r.FuncAreaID],
 			DevSeconds:         devSecs,
@@ -728,7 +751,7 @@ func (h *Handler) Analytics(c *gin.Context) {
 	}
 	var tokSum tokenSummary
 	tokQ := h.db.Model(&model.TokenUsageRecord{}).
-		Select("COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cache_write_5m + cache_write_1h),0) AS cache_write, COALESCE(SUM(cost_cny),0) AS cost_cny").
+		Select("COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cache_read),0) AS cache_read, COALESCE(SUM(cache_write5m + cache_write1h),0) AS cache_write, COALESCE(SUM(cost_cny),0) AS cost_cny").
 		Where("tenant_id = ?", p.User.TenantID)
 	if !all && len(ids) > 0 {
 		tokQ = tokQ.Where("project_id IN ?", ids)

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Banner, Button, Checkbox, Input, InputNumber, Modal, Select, Space, Tag, TextArea, Toast } from '@douyinfe/semi-ui';
-import { api, FeatureCategory, FuncArea, ProjectEpic, ProjectItem, RequirementItem } from '../api/client';
+import { api, FeatureCategory, FuncArea, ProjectEpic, ProjectItem, ProjectRepo, RequirementItem } from '../api/client';
 import { CREATE_CATEGORIES, EXEC_MODE_META, REQ_CATEGORY_META } from '../constants/requirement';
 
 interface Props {
@@ -30,12 +30,14 @@ export const RequirementFormModal: React.FC<Props> = ({
   const [featureCatId, setFeatureCatId] = useState<number | undefined>(undefined);
   const [funcAreaId, setFuncAreaId] = useState<number | undefined>(undefined);
   const [epicId, setEpicId] = useState<number | undefined>(undefined);
+  const [repoIds, setRepoIds] = useState<number[]>([]);
   const [points, setPoints] = useState<number>(2);
   const [days, setDays] = useState<number>(1);
   const [saveAsDraft, setSaveAsDraft] = useState(false);
   const [featureCats, setFeatureCats] = useState<FeatureCategory[]>([]);
   const [funcAreas, setFuncAreas] = useState<FuncArea[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
+  const [projectRepos, setProjectRepos] = useState<ProjectRepo[]>([]);
   const [pendingTestWarn, setPendingTestWarn] = useState<{
     count: number;
     items: { id: number; title: string; status_changed_at: string }[];
@@ -53,6 +55,7 @@ export const RequirementFormModal: React.FC<Props> = ({
       setFeatureCatId(editTarget.feature_category_id || undefined);
       setFuncAreaId(editTarget.func_area_id || undefined);
       setEpicId(editTarget.epic_id || undefined);
+      setRepoIds(editTarget.repo_ids || []);
       setPoints(editTarget.billing_points);
       setDays(editTarget.estimated_days);
       setSaveAsDraft(false);
@@ -65,6 +68,7 @@ export const RequirementFormModal: React.FC<Props> = ({
       setFeatureCatId(undefined);
       setFuncAreaId(undefined);
       setEpicId(undefined);
+      setRepoIds([]);
       setPoints(2);
       setDays(1);
       setSaveAsDraft(false);
@@ -79,6 +83,7 @@ export const RequirementFormModal: React.FC<Props> = ({
     api.listFeatureCategories(projectId).then(setFeatureCats).catch(() => setFeatureCats([]));
     api.listFuncAreas(projectId).then(setFuncAreas).catch(() => setFuncAreas([]));
     api.planListEpics(projectId).then((r) => setEpics(r.items || [])).catch(() => setEpics([]));
+    api.listProjectRepos(projectId).then((r) => setProjectRepos((r.items || []).filter((x) => x.enabled))).catch(() => setProjectRepos([]));
     if (!editTarget) {
       api
         .projectPendingTestSummary(projectId)
@@ -115,6 +120,7 @@ export const RequirementFormModal: React.FC<Props> = ({
         feature_category_id: featureCatId || 0,
         func_area_id: funcAreaId || 0,
         epic_id: epicId || 0,
+        repo_ids: repoIds,
         billing_points: points || 0,
         estimated_days: days || 0,
         save_as_draft: saveAsDraft,
@@ -244,6 +250,48 @@ export const RequirementFormModal: React.FC<Props> = ({
             />
           </div>
         </div>
+
+        {projectRepos.length > 0 && (
+          <div style={{ padding: 10, borderRadius: 8, background: 'var(--app-subtle-bg)', border: '1px solid var(--app-border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                涉及代码仓库 / 微服务模块（多选，自动切同名分支、注入对应 CLAUDE.md 并启用仓库级真并行）
+              </span>
+              <Space spacing={4} wrap>
+                {projectRepos
+                  .filter((r) => r.role_tag === 'gateway')
+                  .sort((a, b) => (a.name === 'webapps' ? -1 : b.name === 'webapps' ? 1 : a.name.localeCompare(b.name)))
+                  .slice(0, 6)
+                  .map((gw) => (
+                    <Tag
+                      key={gw.id}
+                      size="small"
+                      color={repoIds.includes(gw.id) ? 'purple' : 'blue'}
+                      type={repoIds.includes(gw.id) ? 'solid' : 'light'}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() =>
+                        setRepoIds((prev) => (prev.includes(gw.id) ? prev.filter((id) => id !== gw.id) : [...prev, gw.id]))
+                      }
+                    >
+                      {repoIds.includes(gw.id) ? `✓ ${gw.name}` : `+ 联动网关 ${gw.name}`}
+                    </Tag>
+                  ))}
+              </Space>
+            </div>
+            <Select
+              multiple
+              filter
+              style={{ width: '100%' }}
+              placeholder={`从 ${projectRepos.length} 个模块仓库中勾选涉及的 1~N 个仓库...`}
+              value={repoIds}
+              onChange={(v) => setRepoIds((v as number[]) || [])}
+              optionList={projectRepos.map((r) => ({
+                value: r.id,
+                label: `${r.name} [${r.group_name || 'default'} · ${r.tech_stack || 'repo'} · ${r.default_branch}]`,
+              }))}
+            />
+          </div>
+        )}
 
         <div>
           <div style={{ fontSize: 12, marginBottom: 4, color: 'var(--semi-color-text-2)' }}>所属史诗 / 里程碑（Epic，可选）</div>

@@ -655,6 +655,18 @@ export const DashboardPage: React.FC = () => {
                                         {card.epic_version_tag || card.epic_title}
                                       </Tag>
                                     )}
+                                    {!compactView && card.repo_names && card.repo_names.length > 0 && (
+                                      <>
+                                        {card.repo_names.slice(0, 3).map((rn) => (
+                                          <Tag key={rn} size="small" color="cyan" type="light">
+                                            {rn}
+                                          </Tag>
+                                        ))}
+                                        {card.repo_names.length > 3 && (
+                                          <Tag size="small" color="grey" type="light">+{card.repo_names.length - 3}仓</Tag>
+                                        )}
+                                      </>
+                                    )}
                                     {card.exec_mode === 2 && (
                                       <Tag size="small" color="indigo" type="light">
                                         {EXEC_MODE_META[2].name}

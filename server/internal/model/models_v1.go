@@ -338,6 +338,7 @@ type WorkflowRun struct {
 	TempMCPKeyID  uint64     `gorm:"not null;default:0" json:"temp_mcp_key_id"`
 	LaneNo           int        `gorm:"not null;default:1" json:"lane_no"`
 	SegmentNo        int        `gorm:"not null;default:1" json:"segment_no"`
+	RepoIDsJSON      string     `gorm:"type:text" json:"-"`
 	ContextPct       int        `gorm:"not null;default:0" json:"context_pct"`
 	IsClosingLane    bool       `gorm:"not null;default:false" json:"is_closing_lane"`
 	BlockKind        int        `gorm:"not null;default:0" json:"block_kind"` // 0 none, 1 auth, 2 env, 3 defect

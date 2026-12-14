@@ -27,8 +27,8 @@ type baselineCommit struct {
 
 var reValidGitRef = regexp.MustCompile(`^[A-Za-z0-9._/^~-]{1,64}$`)
 
-func (h *Handler) runBaselineAgentCmd(tenantID uint64, proj *model.Project, cmd string) (string, bool) {
-	if h.termHub == nil || strings.TrimSpace(proj.LocalWorkdir) == "" {
+func (h *Handler) runBaselineAgentCmdInDir(tenantID uint64, proj *model.Project, workdir, cmd string) (string, bool) {
+	if h.termHub == nil || strings.TrimSpace(workdir) == "" {
 		return "", false
 	}
 	agentID, _, err := h.svc.ResolveOnlineAgentForProject(tenantID, proj, "", proj.TestSessionName)
@@ -38,7 +38,7 @@ func (h *Handler) runBaselineAgentCmd(tenantID uint64, proj *model.Project, cmd 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	raw, err := h.termHub.CallAgentRPC(ctx, agentID, "run_test_cmd", "", map[string]any{
-		"workdir":     proj.LocalWorkdir,
+		"workdir":     workdir,
 		"command":     cmd,
 		"timeout_sec": 12,
 	})
@@ -55,32 +55,66 @@ func (h *Handler) runBaselineAgentCmd(tenantID uint64, proj *model.Project, cmd 
 	return strings.TrimSpace(res.OutputLog), res.ExitCode == 0
 }
 
+func (h *Handler) resolveBaselineTarget(tenantID uint64, proj *model.Project, reqRepoID uint64) (string, *model.ProjectRepo, []model.ProjectRepo) {
+	var repos []model.ProjectRepo
+	_ = h.db.Where("tenant_id = ? AND project_id = ? AND enabled = ?", tenantID, proj.ID, true).
+		Order("has_claude_md DESC, group_name ASC, sort ASC, name ASC").Find(&repos).Error
+	if len(repos) == 0 {
+		return strings.TrimSpace(proj.LocalWorkdir), nil, repos
+	}
+	if reqRepoID > 0 {
+		for i := range repos {
+			if repos[i].ID == reqRepoID {
+				return strings.TrimSpace(repos[i].LocalWorkdir), &repos[i], repos
+			}
+		}
+	}
+	return strings.TrimSpace(repos[0].LocalWorkdir), &repos[0], repos
+}
+
 func (h *Handler) getProjectBaseline(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	repoID, _ := strconv.ParseUint(c.Query("repo_id"), 10, 64)
 	var proj model.Project
 	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
 		httpx.NotFound(c, "项目不存在")
 		return
 	}
 
+	targetDir, activeRepo, allRepos := h.resolveBaselineTarget(p.User.TenantID, &proj, repoID)
 	source := "coding_rules"
 	content := strings.TrimSpace(proj.CodingRules)
+	if activeRepo != nil && strings.TrimSpace(activeRepo.CodingRules) != "" {
+		content = strings.TrimSpace(activeRepo.CodingRules)
+	}
 	commits := make([]baselineCommit, 0)
 
 	// 1. Try reading CLAUDE.md + git log from online Agent node
-	if strings.TrimSpace(proj.LocalWorkdir) != "" {
-		if out, ok := h.runBaselineAgentCmd(p.User.TenantID, &proj, `git show HEAD:CLAUDE.md`); ok && out != "" {
-			content = out
-			source = "repo_claude_md"
-		} else if rawFile, err := os.ReadFile(filepath.Join(proj.LocalWorkdir, "CLAUDE.md")); err == nil && len(rawFile) > 0 {
-			content = strings.TrimSpace(string(rawFile))
-			source = "repo_claude_md"
+	if targetDir != "" {
+		if agentID, _, err := h.svc.ResolveOnlineAgentForProject(p.User.TenantID, &proj, "", proj.TestSessionName); err == nil && agentID != "" {
+			sep := "/"
+			if strings.Contains(targetDir, "\\") {
+				sep = "\\"
+			}
+			if fileTxt := h.svc.ReadAgentFileText(agentID, strings.TrimRight(targetDir, `/\`)+sep+"CLAUDE.md"); fileTxt != "" {
+				content = fileTxt
+				source = "repo_claude_md"
+			}
+		}
+		if source != "repo_claude_md" {
+			if out, ok := h.runBaselineAgentCmdInDir(p.User.TenantID, &proj, targetDir, `git show HEAD:CLAUDE.md`); ok && out != "" {
+				content = out
+				source = "repo_claude_md"
+			} else if rawFile, err := os.ReadFile(filepath.Join(targetDir, "CLAUDE.md")); err == nil && len(rawFile) > 0 {
+				content = strings.TrimSpace(string(rawFile))
+				source = "repo_claude_md"
+			}
 		}
 
-		if logOut, ok := h.runBaselineAgentCmd(p.User.TenantID, &proj, `git log -n 15 --pretty=format:%H|%h|%ad|%an|%s --date=short -- CLAUDE.md`); ok && logOut != "" {
+		if logOut, ok := h.runBaselineAgentCmdInDir(p.User.TenantID, &proj, targetDir, `git log -n 15 --pretty=format:%H%x09%h%x09%ad%x09%an%x09%s --date=short -- CLAUDE.md`); ok && logOut != "" {
 			for _, line := range strings.Split(logOut, "\n") {
-				parts := strings.SplitN(strings.TrimSpace(line), "|", 5)
+				parts := strings.SplitN(strings.TrimSpace(line), "\t", 5)
 				if len(parts) == 5 && parts[0] != "" {
 					commits = append(commits, baselineCommit{
 						SHA:     parts[0],
@@ -94,24 +128,34 @@ func (h *Handler) getProjectBaseline(c *gin.Context) {
 		}
 	}
 
-	// Also surface GlobalRuleVersion history as fallback versions when repo has no CLAUDE.md git commits yet
 	var ruleVersions []model.GlobalRuleVersion
 	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("version_no DESC").Limit(10).Find(&ruleVersions).Error
 
+	var activeRepoID uint64
+	activeRepoName := ""
+	if activeRepo != nil {
+		activeRepoID = activeRepo.ID
+		activeRepoName = activeRepo.Name
+	}
+
 	httpx.OK(c, gin.H{
-		"project_id":      proj.ID,
-		"project_name":    proj.Name,
-		"source":          source,
-		"content_md":      content,
-		"coding_rules":    proj.CodingRules,
-		"commits":         commits,
-		"global_versions": ruleVersions,
+		"project_id":       proj.ID,
+		"project_name":     proj.Name,
+		"active_repo_id":   activeRepoID,
+		"active_repo_name": activeRepoName,
+		"repos":            allRepos,
+		"source":           source,
+		"content_md":       content,
+		"coding_rules":     proj.CodingRules,
+		"commits":          commits,
+		"global_versions":  ruleVersions,
 	})
 }
 
 func (h *Handler) getProjectBaselineDiff(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	repoID, _ := strconv.ParseUint(c.Query("repo_id"), 10, 64)
 	var proj model.Project
 	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
 		httpx.NotFound(c, "项目不存在")
@@ -119,26 +163,27 @@ func (h *Handler) getProjectBaselineDiff(c *gin.Context) {
 	}
 	fromRef := strings.TrimSpace(c.Query("from"))
 	toRef := strings.TrimSpace(c.Query("to"))
-	if fromRef == "" || !reValidGitRef.MatchString(fromRef) {
-		httpx.BadRequest(c, "无效的起始提交标识 (from)")
+	if fromRef == "" {
+		httpx.BadRequest(c, "请提供 from 提交号")
 		return
 	}
-	if toRef != "" && !reValidGitRef.MatchString(toRef) {
-		httpx.BadRequest(c, "无效的目标提交标识 (to)")
+	if !reValidGitRef.MatchString(fromRef) || (toRef != "" && !reValidGitRef.MatchString(toRef)) {
+		httpx.BadRequest(c, "非法 Git 引用格式")
 		return
 	}
+	targetDir, _, _ := h.resolveBaselineTarget(p.User.TenantID, &proj, repoID)
 	cmd := fmt.Sprintf("git diff %s -- CLAUDE.md", fromRef)
 	if toRef != "" {
 		cmd = fmt.Sprintf("git diff %s %s -- CLAUDE.md", fromRef, toRef)
 	}
-	diffText, ok := h.runBaselineAgentCmd(p.User.TenantID, &proj, cmd)
-	if !ok && diffText == "" {
-		httpx.BadRequest(c, "无法从执行节点读取 CLAUDE.md 的 Git Diff（请确认节点在线且目录包含 CLAUDE.md 提交记录）")
+	diffOut, ok := h.runBaselineAgentCmdInDir(p.User.TenantID, &proj, targetDir, cmd)
+	if !ok {
+		httpx.BadRequest(c, "无法从在线节点获取 CLAUDE.md Diff，请确认节点在线且仓库已提交 CLAUDE.md")
 		return
 	}
 	httpx.OK(c, gin.H{
 		"from": fromRef,
 		"to":   toRef,
-		"diff": diffText,
+		"diff": diffOut,
 	})
 }

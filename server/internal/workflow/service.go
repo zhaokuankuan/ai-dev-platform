@@ -370,6 +370,51 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 	if testFixturesStr != "" && !strings.Contains(tpl, "test_fixtures") {
 		rendered += "\n\n【项目测试资料与账号夹具（可供自测参考）】\n" + testFixturesStr
 	}
+	// Multi-Repo: inject targeted repos manifest & per-repo CLAUDE.md excerpts
+	targetRepos := s.ResolveRequirementRepos(proj.TenantID, req)
+	if len(targetRepos) > 0 {
+		agentIDForRead, _, _ := s.ResolveOnlineAgentForProject(proj.TenantID, proj, "", proj.TestSessionName)
+		var rb strings.Builder
+		rb.WriteString(fmt.Sprintf("\n\n【本次需求涉及的多仓库 / 微服务模块清单（共 %d 个独立 Git 仓库，请严格按各自目录与分支规范改动）】\n", len(targetRepos)))
+		if strings.TrimSpace(proj.LocalWorkdir) != "" {
+			rb.WriteString(fmt.Sprintf("- 工作区总父目录：%s\n", proj.LocalWorkdir))
+		}
+		for idx, rp := range targetRepos {
+			rb.WriteString(fmt.Sprintf("%d. **%s**（分组:%s · 角色:%s · 技术栈:%s · 默认分支:%s）\n   - 本地仓库路径：`%s`\n",
+				idx+1, rp.Name, fallbackStr(rp.GroupName, "default"), fallbackStr(rp.RoleTag, "service"),
+				fallbackStr(rp.TechStack, "custom"), fallbackStr(rp.DefaultBranch, "main"), rp.LocalWorkdir))
+			if rp.BuildCmd != "" {
+				rb.WriteString(fmt.Sprintf("   - 构建命令：`%s`\n", rp.BuildCmd))
+			}
+			if rp.DeployCmd != "" {
+				rb.WriteString(fmt.Sprintf("   - 部署命令：`%s`\n", rp.DeployCmd))
+			}
+			if rp.RestartCmd != "" {
+				rb.WriteString(fmt.Sprintf("   - 重启命令：`%s`\n", rp.RestartCmd))
+			}
+			if rp.CodingRules != "" {
+				rb.WriteString(fmt.Sprintf("   - 模块规范：%s\n", rp.CodingRules))
+			}
+			if rp.HasClaudeMD && agentIDForRead != "" && idx < 4 {
+				sep := "/"
+				if strings.Contains(rp.LocalWorkdir, "\\") {
+					sep = "\\"
+				}
+				doc := s.ReadAgentFileText(agentIDForRead, strings.TrimRight(rp.LocalWorkdir, `/\`)+sep+"CLAUDE.md")
+				if doc != "" {
+					runes := []rune(doc)
+					if len(runes) > 3200 {
+						doc = string(runes[:3200]) + "\n...(完整内容请查阅该仓库根目录 CLAUDE.md)"
+					}
+					rb.WriteString(fmt.Sprintf("   - [%s/CLAUDE.md 摘录]：\n%s\n", rp.Name, doc))
+				}
+			}
+		}
+		if len(targetRepos) > 1 {
+			rb.WriteString("- 跨仓协同提醒：如涉及下游微服务 `.proto` 变更，请务必同步更新上游网关仓的 `.proto` / 生成代码 / 路由装配，并在各仓库目录下分别检查 `git status`。\n")
+		}
+		rendered += rb.String()
+	}
 	if req.BackCount > 0 && !strings.Contains(tpl, "rework_history") {
 		reworkBlock := fmt.Sprintf("【⚠️ 重要：本需求当前为第 %d 次返工修复，请务必优先针对以下打回原因/报错进行定位与修复】\n%s", req.BackCount, reworkHist)
 		if recentDiff != "" {
@@ -442,13 +487,55 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		laneNo = 1
 	}
 
-	// Item 5: Project-level concurrency guard (serial queue or max concurrent limit)
+	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, project-level for single-repo)
 	concMode, concLimit := s.projectConcurrencyLimit(&proj)
-	var otherActiveCnt int64
-	s.db.Model(&model.WorkflowRun{}).
-		Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
-		Count(&otherActiveCnt)
-	if int(otherActiveCnt) >= concLimit {
+	targetRepos := s.ResolveRequirementRepos(tenantID, &req)
+	reqRepoIDs := ParseRepoIDs(req.RepoIDsJSON)
+	var otherActiveRuns []model.WorkflowRun
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&otherActiveRuns).Error
+
+	shouldQueue := false
+	queueReason := ""
+	if proj.RepoMode == "multi" && len(reqRepoIDs) > 0 && concMode == "serial" {
+		reqRepoSet := map[uint64]bool{}
+		for _, rid := range reqRepoIDs {
+			reqRepoSet[rid] = true
+		}
+		repoNameByID := map[uint64]string{}
+		for _, rp := range targetRepos {
+			repoNameByID[rp.ID] = rp.Name
+		}
+		for _, act := range otherActiveRuns {
+			actIDs := ParseRepoIDs(act.RepoIDsJSON)
+			if len(actIDs) == 0 {
+				// Active run holds whole workspace
+				shouldQueue = true
+				queueReason = fmt.Sprintf("需求 #%d 正在占用整个工作区，当前需求已进入等待队列", act.RequirementID)
+				break
+			}
+			overlap := make([]string, 0)
+			for _, aid := range actIDs {
+				if reqRepoSet[aid] {
+					nm := repoNameByID[aid]
+					if nm == "" {
+						nm = fmt.Sprintf("repo#%d", aid)
+					}
+					overlap = append(overlap, nm)
+				}
+			}
+			if len(overlap) > 0 {
+				shouldQueue = true
+				queueReason = fmt.Sprintf("涉及共享仓库 [%s] 正被需求 #%d 占用，已进入仓库级串行队列（不同仓库需求仍可并行执行）", strings.Join(overlap, ", "), act.RequirementID)
+				break
+			}
+		}
+	} else if len(otherActiveRuns) >= concLimit {
+		shouldQueue = true
+		queueReason = fmt.Sprintf("项目并发策略为「%s」（上限 %d），当前已有 %d 个需求正在开发，已进入串行等待队列，前序完成后将自动启动", concMode, concLimit, len(otherActiveRuns))
+	}
+
+	if shouldQueue {
 		nowQ := time.Now()
 		sessNameQ := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
 		// Avoid duplicate queued runs for the same requirement
@@ -464,9 +551,10 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 			AgentID:       preferAgentID,
 			SessionName:   sessNameQ,
 			Status:        model.WfRunPending,
-			BlockReason:   fmt.Sprintf("项目并发策略为「%s」（上限 %d），当前已有 %d 个需求正在开发，已进入串行等待队列，前序完成后将自动启动", concMode, concLimit, otherActiveCnt),
+			BlockReason:   queueReason,
 			LaneNo:        laneNo,
 			SegmentNo:     1,
+			RepoIDsJSON:   req.RepoIDsJSON,
 		}
 		if err := s.db.Create(queuedRun).Error; err != nil {
 			return nil, "", err
@@ -535,6 +623,7 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		TempMCPKeyID:  tempKey.ID,
 		LaneNo:        laneNo,
 		SegmentNo:     1,
+		RepoIDsJSON:   req.RepoIDsJSON,
 		StartedAt:     &now,
 	}
 	if err := s.db.Create(run).Error; err != nil {
@@ -587,33 +676,60 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 
 	if agentID != "" && s.termHub != nil {
 		execWorkdir := proj.LocalWorkdir
-		if s.termHub.IsAgentOnline(agentID) && strings.TrimSpace(proj.LocalWorkdir) != "" {
-			if concMode == "worktree" {
-				if wtDir, wtBranch, err := s.PrepareWorktree(tenantID, &proj, req.ID, agentID); err == nil && wtDir != "" {
-					execWorkdir = wtDir
-					_ = s.db.Create(&model.RequirementLog{
-						TenantID:      tenantID,
-						RequirementID: req.ID,
-						ProjectID:     proj.ID,
-						Action:        "git_branch",
-						Note:          fmt.Sprintf("已为需求 #%d 创建隔离 Worktree（分支 %s · 目录 %s）", req.ID, wtBranch, wtDir),
-						CreatedBy:     userID,
-						CreatedByName: userName,
-						CreatedAt:     time.Now(),
-					}).Error
+		if len(targetRepos) == 1 && strings.TrimSpace(targetRepos[0].LocalWorkdir) != "" {
+			execWorkdir = targetRepos[0].LocalWorkdir
+		}
+		if s.termHub.IsAgentOnline(agentID) {
+			if len(targetRepos) > 0 {
+				if proj.GitBranchIsolate {
+					br := fmt.Sprintf("feat/req-%d", req.ID)
+					switched := make([]string, 0, len(targetRepos))
+					for _, rp := range targetRepos {
+						if err := s.EnsureDirBranch(agentID, rp.LocalWorkdir, br); err == nil {
+							switched = append(switched, rp.Name)
+						}
+					}
+					if len(switched) > 0 {
+						_ = s.db.Create(&model.RequirementLog{
+							TenantID:      tenantID,
+							RequirementID: req.ID,
+							ProjectID:     proj.ID,
+							Action:        "git_branch",
+							Note:          fmt.Sprintf("已为涉及仓库 [%s] 自动切换同名需求分支 %s", strings.Join(switched, "、"), br),
+							CreatedBy:     userID,
+							CreatedByName: userName,
+							CreatedAt:     time.Now(),
+						}).Error
+					}
 				}
-			} else if proj.GitBranchIsolate {
-				if br, err := s.EnsureReqBranch(tenantID, &proj, req.ID, agentID); err == nil && br != "" {
-					_ = s.db.Create(&model.RequirementLog{
-						TenantID:      tenantID,
-						RequirementID: req.ID,
-						ProjectID:     proj.ID,
-						Action:        "git_branch",
-						Note:          fmt.Sprintf("已自动切换至需求隔离分支 %s", br),
-						CreatedBy:     userID,
-						CreatedByName: userName,
-						CreatedAt:     time.Now(),
-					}).Error
+			} else if strings.TrimSpace(proj.LocalWorkdir) != "" {
+				if concMode == "worktree" {
+					if wtDir, wtBranch, err := s.PrepareWorktree(tenantID, &proj, req.ID, agentID); err == nil && wtDir != "" {
+						execWorkdir = wtDir
+						_ = s.db.Create(&model.RequirementLog{
+							TenantID:      tenantID,
+							RequirementID: req.ID,
+							ProjectID:     proj.ID,
+							Action:        "git_branch",
+							Note:          fmt.Sprintf("已为需求 #%d 创建隔离 Worktree（分支 %s · 目录 %s）", req.ID, wtBranch, wtDir),
+							CreatedBy:     userID,
+							CreatedByName: userName,
+							CreatedAt:     time.Now(),
+						}).Error
+					}
+				} else if proj.GitBranchIsolate {
+					if br, err := s.EnsureReqBranch(tenantID, &proj, req.ID, agentID); err == nil && br != "" {
+						_ = s.db.Create(&model.RequirementLog{
+							TenantID:      tenantID,
+							RequirementID: req.ID,
+							ProjectID:     proj.ID,
+							Action:        "git_branch",
+							Note:          fmt.Sprintf("已自动切换至需求隔离分支 %s", br),
+							CreatedBy:     userID,
+							CreatedByName: userName,
+							CreatedAt:     time.Now(),
+						}).Error
+					}
 				}
 			}
 		}

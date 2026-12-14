@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Banner, Button, Card, Empty, Select, Space, Spin, Tag, Typography } from '@douyinfe/semi-ui';
 import { IconBranch, IconCode, IconRefresh } from '@douyinfe/semi-icons';
-import { api, BaselineCommit } from '../api/client';
+import { api, BaselineCommit, ProjectRepo } from '../api/client';
 import { MarkdownView } from './MarkdownView';
 
 const SOURCE_META: Record<string, { label: string; color: 'green' | 'blue' | 'purple' | 'grey' }> = {
@@ -13,8 +13,10 @@ const SOURCE_META: Record<string, { label: string; color: 'green' | 'blue' | 'pu
   empty: { label: '尚未配置基准', color: 'grey' },
 };
 
-export const ProjectBaselineTab: React.FC<{ projectId: number }> = ({ projectId }) => {
+export const ProjectBaselineTab: React.FC<{ projectId: number; initialRepoId?: number }> = ({ projectId, initialRepoId }) => {
   const [loading, setLoading] = useState(false);
+  const [repos, setRepos] = useState<ProjectRepo[]>([]);
+  const [selectedRepoId, setSelectedRepoId] = useState<number | undefined>(initialRepoId);
   const [source, setSource] = useState('empty');
   const [contentMd, setContentMd] = useState('');
   const [codingRules, setCodingRules] = useState('');
@@ -29,10 +31,18 @@ export const ProjectBaselineTab: React.FC<{ projectId: number }> = ({ projectId 
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffText, setDiffText] = useState('');
 
+  useEffect(() => {
+    if (initialRepoId) setSelectedRepoId(initialRepoId);
+  }, [initialRepoId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.projectBaseline(projectId);
+      const res = await api.projectBaseline(projectId, selectedRepoId);
+      setRepos(res.repos || []);
+      if (!selectedRepoId && res.active_repo_id) {
+        setSelectedRepoId(res.active_repo_id);
+      }
       setSource(res.source || 'empty');
       setContentMd(res.content_md || '');
       setCodingRules(res.coding_rules || '');
@@ -53,7 +63,7 @@ export const ProjectBaselineTab: React.FC<{ projectId: number }> = ({ projectId 
     } finally {
       setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, selectedRepoId]);
 
   useEffect(() => {
     load();
@@ -63,7 +73,7 @@ export const ProjectBaselineTab: React.FC<{ projectId: number }> = ({ projectId 
     if (!fromSha) return;
     setDiffLoading(true);
     try {
-      const res = await api.projectBaselineDiff(projectId, fromSha, toSha || undefined);
+      const res = await api.projectBaselineDiff(projectId, fromSha, toSha || undefined, selectedRepoId);
       setDiffText(res.diff || '（这两个版本之间 CLAUDE.md 无实质内容变化）');
     } finally {
       setDiffLoading(false);
@@ -84,6 +94,20 @@ export const ProjectBaselineTab: React.FC<{ projectId: number }> = ({ projectId 
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <Space wrap>
+          {repos.length > 0 && (
+            <Select
+              size="small"
+              filter
+              style={{ width: 250 }}
+              placeholder="选择要查看基准的子仓库"
+              value={selectedRepoId}
+              onChange={(v) => setSelectedRepoId(Number(v))}
+              optionList={repos.map((r) => ({
+                value: r.id,
+                label: `${r.name} [${r.group_name || 'default'}]${r.has_claude_md ? ' ✓ CLAUDE.md' : ''}`,
+              }))}
+            />
+          )}
           <Tag color={sMeta.color} type="solid">
             基准来源：{sMeta.label}
           </Tag>

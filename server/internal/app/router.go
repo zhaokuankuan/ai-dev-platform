@@ -140,7 +140,16 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	reqHandler.OnEnterTesting = autoDeployTest
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
 	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
-	reqHandler.OnAutoCommit = wfSvc.CommitProjectGit
+	reqHandler.OnAutoCommit = func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error) {
+		if reqID > 0 {
+			var cnt int64
+			db.Model(&model.ProjectRepo{}).Where("tenant_id = ? AND project_id = ? AND enabled = ?", tenantID, projectID, true).Count(&cnt)
+			if cnt > 0 {
+				return wfSvc.CommitRequirementMultiRepo(tenantID, userID, userName, reqID, nil, message, push, mergeTo != "", "")
+			}
+		}
+		return wfSvc.CommitProjectGit(tenantID, userID, userName, projectID, reqID, message, push, mergeTo)
+	}
 	reqHandler.OnCompleted = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
 		wfSvc.AutoDeployEnvsForStatus(tenantID, userID, userName, projectID, reqID, model.ReqStatusCompleted)
 	}
@@ -151,6 +160,29 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
 	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
 	projHandler.OnInitLocalRepo = wfSvc.InitProjectLocalRepo
+	projHandler.OnScanParentRepos = func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]project.ScannedRepoInfo, string, error) {
+		raw, agentID, err := wfSvc.ScanParentDirRepos(tenantID, projectID, parentDir, preferredAgentID)
+		if err != nil {
+			return nil, agentID, err
+		}
+		out := make([]project.ScannedRepoInfo, 0, len(raw))
+		for _, r := range raw {
+			out = append(out, project.ScannedRepoInfo{
+				Name:          r.Name,
+				Code:          r.Code,
+				GroupName:     r.GroupName,
+				RoleTag:       r.RoleTag,
+				GitURL:        r.GitURL,
+				DefaultBranch: r.DefaultBranch,
+				LocalWorkdir:  r.LocalWorkdir,
+				TechStack:     r.TechStack,
+				HasClaudeMD:   r.HasClaudeMD,
+				HasTools:      r.HasTools,
+			})
+		}
+		return out, agentID, nil
+	}
+	projHandler.OnExecRepoCmd = wfSvc.ExecRepoCmd
 	projHandler.IsAgentOnline = termHub.IsAgentOnline
 
 	// Wire SmartChat CLI-mode dispatch into TermHub

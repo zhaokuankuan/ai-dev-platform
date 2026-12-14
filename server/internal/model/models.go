@@ -116,6 +116,7 @@ type Project struct {
 	Code               string     `gorm:"size:64;index" json:"code"`
 	Description        string     `gorm:"type:text" json:"description"`
 	Status             int        `gorm:"not null;default:1" json:"status"` // 1 active, 2 archived
+	RepoMode           string     `gorm:"size:16;default:'single'" json:"repo_mode"` // single | multi
 	GitURL             string     `gorm:"size:512" json:"git_url"`
 	DefaultBranch      string     `gorm:"size:64;default:'main'" json:"default_branch"`
 	LocalWorkdir       string     `gorm:"size:512" json:"local_workdir"`
@@ -149,6 +150,31 @@ type Project struct {
 	ArchivedAt         *time.Time `json:"archived_at"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// ProjectRepo represents one Git repository / service module under a multi-repo project.
+type ProjectRepo struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	TenantID      uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID     uint64    `gorm:"index;not null" json:"project_id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	Code          string    `gorm:"size:64;index" json:"code"`
+	GroupName     string    `gorm:"size:64;index" json:"group_name"`
+	RoleTag       string    `gorm:"size:32;default:'service'" json:"role_tag"` // gateway | service | frontend | sdk | infra
+	GitURL        string    `gorm:"size:512" json:"git_url"`
+	DefaultBranch string    `gorm:"size:64;default:'main'" json:"default_branch"`
+	LocalWorkdir  string    `gorm:"size:512;not null" json:"local_workdir"`
+	TechStack     string    `gorm:"size:64" json:"tech_stack"`
+	BuildCmd      string    `gorm:"type:text" json:"build_cmd"`
+	DeployCmd     string    `gorm:"type:text" json:"deploy_cmd"`
+	RestartCmd    string    `gorm:"type:text" json:"restart_cmd"`
+	CodingRules   string    `gorm:"type:text" json:"coding_rules"`
+	HasClaudeMD   bool      `gorm:"not null;default:false" json:"has_claude_md"`
+	HasTools      bool      `gorm:"not null;default:false" json:"has_tools"`
+	Sort          int       `gorm:"not null;default:0" json:"sort"`
+	Enabled       bool      `gorm:"not null;default:true" json:"enabled"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type ProjectMember struct {
@@ -198,6 +224,8 @@ type Requirement struct {
 	ExecMode          int        `gorm:"not null;default:0" json:"exec_mode"`
 	EpicID            uint64     `gorm:"index;not null;default:0" json:"epic_id"`
 	SourceChatID      uint64     `gorm:"index;not null;default:0" json:"source_chat_id"`
+	RepoIDsJSON       string     `gorm:"type:text" json:"-"`
+	RepoIDs           []uint64   `gorm:"-" json:"repo_ids,omitempty"`
 	FeatureCategoryID uint64     `gorm:"index;not null;default:0" json:"feature_category_id"`
 	FuncAreaID        uint64     `gorm:"index;not null;default:0" json:"func_area_id"`
 	BillingPoints     float64    `gorm:"not null;default:0" json:"billing_points"`
@@ -417,6 +445,7 @@ func AllModels() []any {
 		&ProjectEpic{},
 		&AsyncJob{},
 		&UserFilterPreset{},
+		&ProjectRepo{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

@@ -151,6 +151,16 @@ func (h *Handler) List(c *gin.Context) {
 			q = q.Where("func_area_id = ?", fid)
 		}
 	}
+	if repoStr := strings.TrimSpace(c.Query("repo_id")); repoStr != "" {
+		if rid, err := strconv.ParseUint(repoStr, 10, 64); err == nil && rid > 0 {
+			q = q.Where("repo_ids_json LIKE ? OR repo_ids_json LIKE ? OR repo_ids_json LIKE ? OR repo_ids_json = ?",
+				fmt.Sprintf("%%,%d,%%", rid),
+				fmt.Sprintf("[%d,%%", rid),
+				fmt.Sprintf("%%,%d]", rid),
+				fmt.Sprintf("[%d]", rid),
+			)
+		}
+	}
 	if statusesStr := strings.TrimSpace(c.Query("statuses")); statusesStr != "" {
 		var sts []int
 		for _, part := range strings.Split(statusesStr, ",") {
@@ -238,6 +248,7 @@ func (h *Handler) Create(c *gin.Context) {
 		Category          int      `json:"category"`
 		ExecMode          int      `json:"exec_mode"`
 		EpicID            uint64   `json:"epic_id"`
+		RepoIDs           []uint64 `json:"repo_ids"`
 		FeatureCategoryID uint64   `json:"feature_category_id"`
 		FuncAreaID        uint64   `json:"func_area_id"`
 		BillingPoints     float64  `json:"billing_points"`
@@ -305,6 +316,12 @@ func (h *Handler) Create(c *gin.Context) {
 		submittedAt = &now
 	}
 
+	repoIDsJSON := ""
+	if len(req.RepoIDs) > 0 {
+		if b, err := json.Marshal(req.RepoIDs); err == nil {
+			repoIDsJSON = string(b)
+		}
+	}
 	item := model.Requirement{
 		TenantID:          p.User.TenantID,
 		ProjectID:         req.ProjectID,
@@ -314,6 +331,8 @@ func (h *Handler) Create(c *gin.Context) {
 		Status:            status,
 		ExecMode:          req.ExecMode,
 		EpicID:            req.EpicID,
+		RepoIDsJSON:       repoIDsJSON,
+		RepoIDs:           req.RepoIDs,
 		FeatureCategoryID: req.FeatureCategoryID,
 		FuncAreaID:        req.FuncAreaID,
 		BillingPoints:     req.BillingPoints,
@@ -498,6 +517,7 @@ func (h *Handler) Update(c *gin.Context) {
 		Category          *int     `json:"category"`
 		ExecMode          *int     `json:"exec_mode"`
 		EpicID            *uint64  `json:"epic_id"`
+		RepoIDs           []uint64 `json:"repo_ids"`
 		FeatureCategoryID *uint64  `json:"feature_category_id"`
 		FuncAreaID        *uint64  `json:"func_area_id"`
 		BillingPoints     *float64 `json:"billing_points"`
@@ -522,6 +542,15 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 	if body.EpicID != nil {
 		req.EpicID = *body.EpicID
+	}
+	if body.RepoIDs != nil {
+		if len(body.RepoIDs) == 0 {
+			req.RepoIDsJSON = ""
+			req.RepoIDs = []uint64{}
+		} else if b, err := json.Marshal(body.RepoIDs); err == nil {
+			req.RepoIDsJSON = string(b)
+			req.RepoIDs = body.RepoIDs
+		}
 	}
 	if body.FeatureCategoryID != nil {
 		req.FeatureCategoryID = *body.FeatureCategoryID
@@ -2020,6 +2049,7 @@ type EnrichedRequirement struct {
 	FuncAreaName        string                 `json:"func_area_name"`
 	EpicTitle           string                 `json:"epic_title"`
 	EpicVersionTag      string                 `json:"epic_version_tag"`
+	RepoNames           []string               `json:"repo_names"`
 	ModuleCount         int64                  `json:"module_count"`
 	PrereqIDs           []uint64               `json:"prereq_ids"`
 	UnmetPrereqIDs      []uint64               `json:"unmet_prereq_ids"`
@@ -2061,6 +2091,12 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 	epicMap := map[uint64]model.ProjectEpic{}
 	for _, ep := range epics {
 		epicMap[ep.ID] = ep
+	}
+	var allRepos []model.ProjectRepo
+	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&allRepos).Error
+	repoNameMap := map[uint64]string{}
+	for _, rp := range allRepos {
+		repoNameMap[rp.ID] = rp.Name
 	}
 
 	reqIDs := make([]uint64, 0, len(reqs))
@@ -2133,6 +2169,17 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 		if tg == nil {
 			tg = []model.RequirementTag{}
 		}
+		var rIDs []uint64
+		if strings.TrimSpace(r.RepoIDsJSON) != "" {
+			_ = json.Unmarshal([]byte(r.RepoIDsJSON), &rIDs)
+		}
+		r.RepoIDs = rIDs
+		rNames := make([]string, 0, len(rIDs))
+		for _, rid := range rIDs {
+			if rn, ok := repoNameMap[rid]; ok && rn != "" {
+				rNames = append(rNames, rn)
+			}
+		}
 		out = append(out, EnrichedRequirement{
 			Requirement:         r,
 			ProjectName:         pMap[r.ProjectID],
@@ -2144,6 +2191,7 @@ func (h *Handler) enrichRequirements(p *auth.Principal, reqs []model.Requirement
 			FuncAreaName:        faMap[r.FuncAreaID],
 			EpicTitle:           epicMap[r.EpicID].Title,
 			EpicVersionTag:      epicMap[r.EpicID].VersionTag,
+			RepoNames:           rNames,
 			ModuleCount:         mc,
 			PrereqIDs:           up,
 			UnmetPrereqIDs:      unmetIDs,
@@ -2186,6 +2234,16 @@ func (h *Handler) ExportCSV(c *gin.Context) {
 	if faStr := c.Query("func_area_id"); faStr != "" {
 		if fid, err := strconv.ParseUint(faStr, 10, 64); err == nil {
 			q = q.Where("func_area_id = ?", fid)
+		}
+	}
+	if repoStr := strings.TrimSpace(c.Query("repo_id")); repoStr != "" {
+		if rid, err := strconv.ParseUint(repoStr, 10, 64); err == nil && rid > 0 {
+			q = q.Where("repo_ids_json LIKE ? OR repo_ids_json LIKE ? OR repo_ids_json LIKE ? OR repo_ids_json = ?",
+				fmt.Sprintf("%%,%d,%%", rid),
+				fmt.Sprintf("[%d,%%", rid),
+				fmt.Sprintf("%%,%d]", rid),
+				fmt.Sprintf("[%d]", rid),
+			)
 		}
 	}
 	if stStr := strings.TrimSpace(c.Query("statuses")); stStr != "" {

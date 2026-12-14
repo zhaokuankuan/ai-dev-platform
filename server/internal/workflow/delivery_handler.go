@@ -44,12 +44,8 @@ func (h *Handler) registerDeliveryRoutes(api *gin.RouterGroup) {
 func (h *Handler) getReqGitDiff(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	var req model.Requirement
-	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, reqID).First(&req).Error; err != nil {
-		httpx.NotFound(c, "需求不存在")
-		return
-	}
-	res, err := h.svc.GetProjectGitDiff(p.User.TenantID, req.ProjectID, 120*1024)
+	filterRepoID, _ := strconv.ParseUint(c.Query("repo_id"), 10, 64)
+	res, err := h.svc.GetRequirementGitDiff(p.User.TenantID, reqID, filterRepoID, 120*1024)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return
@@ -60,31 +56,23 @@ func (h *Handler) getReqGitDiff(c *gin.Context) {
 func (h *Handler) commitReqGit(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	var req model.Requirement
-	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, reqID).First(&req).Error; err != nil {
-		httpx.NotFound(c, "需求不存在")
-		return
-	}
 	var body struct {
-		Message        string `json:"message"`
-		Push           bool   `json:"push"`
-		MergeToDefault bool   `json:"merge_to_default"`
-		MergeTo        string `json:"merge_to"`
+		Message        string   `json:"message"`
+		Push           bool     `json:"push"`
+		MergeToDefault bool     `json:"merge_to_default"`
+		MergeTo        string   `json:"merge_to"`
+		RepoIDs        []uint64 `json:"repo_ids"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	mergeTo := strings.TrimSpace(body.MergeTo)
-	if body.MergeToDefault && mergeTo == "" {
-		var proj model.Project
-		if h.db.First(&proj, req.ProjectID).Error == nil {
-			mergeTo = proj.DefaultBranch
-		}
-	}
-	res, err := h.svc.CommitProjectGit(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID, body.Message, body.Push, mergeTo)
+	res, err := h.svc.CommitRequirementMultiRepo(
+		p.User.TenantID, p.User.ID, p.User.Nickname,
+		reqID, body.RepoIDs, body.Message, body.Push, body.MergeToDefault, body.MergeTo,
+	)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return
 	}
-	h.audit.Record(c, "代码交付", "Git 提交", fmt.Sprintf("需求 #%d 提交代码（push=%v, merge=%s）", req.ID, body.Push, mergeTo), "")
+	h.audit.Record(c, "代码交付", "Git 提交", fmt.Sprintf("需求 #%d 提交代码（push=%v, merge_default=%v, repos=%d）", reqID, body.Push, body.MergeToDefault, len(body.RepoIDs)), "")
 	httpx.OK(c, res)
 }
 
