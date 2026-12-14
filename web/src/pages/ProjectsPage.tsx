@@ -51,9 +51,10 @@ import {
   ProjectsSummary,
 } from '../api/client';
 import { v1Api, WorkflowItem } from '../api/v1';
-import { formatDateTime } from '../constants/requirement';
+import { formatDateTime, REQ_STATUS } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
 import { useAuthStore } from '../stores/authStore';
+import { useUIStore } from '../stores/uiStore';
 
 const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
   healthy: { label: '测试运行中', color: 'green' },
@@ -65,12 +66,15 @@ const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' 
 export const ProjectsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, hasPerm } = useAuthStore();
+  const { setSelectedProjectId } = useUIStore();
   const canCreateProj = hasPerm('project:create');
   const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
   const [items, setItems] = useState<ProjectItem[]>([]);
+  const [allProjects, setAllProjects] = useState<ProjectItem[]>([]);
   const [summary, setSummary] = useState<ProjectsSummary | null>(null);
   const [loading, setLoading] = useState(false);
-  const [keyword, setKeyword] = useState('');
+  const [selectedFilterProjectId, setSelectedFilterProjectId] = useState<number | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<number | undefined>(undefined);
   const [viewMode, setViewMode] = useState<'card' | 'list'>(() => {
     const saved = localStorage.getItem('aidev_projects_view_mode');
     return saved === 'card' || saved === 'list' ? saved : 'card';
@@ -143,15 +147,47 @@ export const ProjectsPage: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.listProjects({ keyword: keyword.trim() || undefined });
-      setItems(res.items);
-      if (res.summary) setSummary(res.summary);
+      const [filteredRes, allRes] = await Promise.all([
+        api.listProjects({
+          project_id: selectedFilterProjectId,
+          status: statusFilter,
+        }),
+        selectedFilterProjectId || statusFilter ? api.listProjects() : Promise.resolve(null),
+      ]);
+      setItems(filteredRes.items);
+      if (filteredRes.summary) setSummary(filteredRes.summary);
+      setAllProjects(allRes ? allRes.items : filteredRes.items);
     } catch {
       // handled
     } finally {
       setLoading(false);
     }
-  }, [keyword]);
+  }, [selectedFilterProjectId, statusFilter]);
+
+  const drillToRequirements = (status?: number) => {
+    const params = new URLSearchParams();
+    params.set('tab', 'list');
+    if (selectedFilterProjectId) {
+      setSelectedProjectId(selectedFilterProjectId);
+      params.set('project_id', String(selectedFilterProjectId));
+    } else {
+      setSelectedProjectId(undefined);
+    }
+    if (status !== undefined) {
+      params.set('status', String(status));
+    }
+    navigate(`/?${params.toString()}`);
+  };
+
+  const drillToQA = () => {
+    const targetPid = selectedFilterProjectId || items[0]?.id || allProjects[0]?.id;
+    if (targetPid) {
+      setSelectedProjectId(targetPid);
+      navigate(`/qa?project_id=${targetPid}`);
+    } else {
+      navigate('/qa');
+    }
+  };
 
   useEffect(() => {
     load();
@@ -448,16 +484,30 @@ export const ProjectsPage: React.FC = () => {
           <Typography.Title heading={4} style={{ margin: 0 }}>
             项目管理
           </Typography.Title>
-          <Input
-            style={{ width: 220 }}
-            placeholder="搜索项目名/标识"
+          <Select
+            style={{ width: 250 }}
+            filter
             showClear
-            value={keyword}
-            onChange={setKeyword}
-            onEnterPress={load}
+            placeholder="下拉搜索或选择项目..."
+            value={selectedFilterProjectId}
+            onChange={(v) => setSelectedFilterProjectId(v ? Number(v) : undefined)}
+            optionList={allProjects.map((p) => ({
+              value: p.id,
+              label: `${p.name}${p.code ? ` (${p.code})` : ''}`,
+            }))}
           />
+          {statusFilter !== undefined && (
+            <Tag
+              size="small"
+              color={statusFilter === 1 ? 'green' : 'grey'}
+              closable
+              onClose={() => setStatusFilter(undefined)}
+            >
+              状态：{statusFilter === 1 ? '仅进行中' : '仅已归档'}
+            </Tag>
+          )}
           <Tag size="small" type="light" color="blue">
-            共 {items.length} 个项目
+            当前展示 {items.length} / 共 {allProjects.length} 个项目
           </Tag>
         </Space>
         <Space wrap>
@@ -490,54 +540,162 @@ export const ProjectsPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* Visible Projects Summary Row: Projects / Requirements / Development / Testing */}
+      {/* Visible Projects Summary Row: Clickable & Drill-Down Enabled */}
       {summary && (
         <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', marginBottom: 16 }}>
-          <div className="kpi-card">
-            <div className="kpi-label">可见项目概览</div>
+          <div
+            className="kpi-card kpi-card-clickable"
+            onClick={() => {
+              setSelectedFilterProjectId(undefined);
+              setStatusFilter(undefined);
+            }}
+            title="点击查看全部可见项目"
+          >
+            <div className="kpi-card-head">
+              <div className="kpi-label">可见项目概览</div>
+              <span className="kpi-drill-hint">查看全部 →</span>
+            </div>
             <div className="kpi-value">
               {summary.active_projects}{' '}
               <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>
                 进行中 / 共 {summary.total_projects} 个
               </span>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-              已归档 {summary.archived_projects} 个 · 测试环境在线 {summary.healthy_test_envs} 个
+            <div className="kpi-sub-row">
+              <span
+                className={`kpi-sub-chip ${statusFilter === 1 ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStatusFilter(statusFilter === 1 ? undefined : 1);
+                }}
+              >
+                进行中 {summary.active_projects}
+              </span>
+              <span
+                className={`kpi-sub-chip ${statusFilter === 2 ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStatusFilter(statusFilter === 2 ? undefined : 2);
+                }}
+              >
+                已归档 {summary.archived_projects}
+              </span>
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToQA();
+                }}
+              >
+                测试环境在线 {summary.healthy_test_envs}
+              </span>
             </div>
           </div>
 
-          <div className="kpi-card">
-            <div className="kpi-label">需求整体情况</div>
+          <div
+            className="kpi-card kpi-card-clickable"
+            onClick={() => drillToRequirements()}
+            title="点击进入需求列表查看全部需求"
+          >
+            <div className="kpi-card-head">
+              <div className="kpi-label">需求整体情况</div>
+              <span className="kpi-drill-hint">进入需求列表 →</span>
+            </div>
             <div className="kpi-value" style={{ color: '#2563eb' }}>
               {summary.total_reqs}{' '}
-              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>条需求</span>
+              <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>
+                条需求（完成率 {summary.total_reqs > 0 ? Math.round((summary.completed_reqs * 100) / summary.total_reqs) : 0}%）
+              </span>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-              待审核 {summary.pending_review_reqs} · 已完成 {summary.completed_reqs}（完成率{' '}
-              {summary.total_reqs > 0 ? Math.round((summary.completed_reqs * 100) / summary.total_reqs) : 0}%）
+            <div className="kpi-sub-row">
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToRequirements(REQ_STATUS.REVIEW_PENDING);
+                }}
+              >
+                待审核 {summary.pending_review_reqs}
+              </span>
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToRequirements(REQ_STATUS.COMPLETED);
+                }}
+              >
+                已完成 {summary.completed_reqs}
+              </span>
             </div>
           </div>
 
-          <div className="kpi-card">
-            <div className="kpi-label">开发交付进展</div>
+          <div
+            className="kpi-card kpi-card-clickable"
+            onClick={() => drillToRequirements(REQ_STATUS.IN_DEV)}
+            title="点击下钻查看开发中需求"
+          >
+            <div className="kpi-card-head">
+              <div className="kpi-label">开发交付进展</div>
+              <span className="kpi-drill-hint">查看开发中 →</span>
+            </div>
             <div className="kpi-value" style={{ color: '#7c3aed' }}>
               {summary.in_dev_reqs}{' '}
               <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>开发中</span>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-              开发待审 {summary.dev_pending_reqs} · 待上线 {summary.pending_release_reqs}
+            <div className="kpi-sub-row">
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToRequirements(REQ_STATUS.DEV_PENDING);
+                }}
+              >
+                开发待审 {summary.dev_pending_reqs}
+              </span>
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToRequirements(REQ_STATUS.PENDING_RELEASE);
+                }}
+              >
+                待上线 {summary.pending_release_reqs}
+              </span>
             </div>
           </div>
 
-          <div className="kpi-card">
-            <div className="kpi-label">测试与质量情况</div>
+          <div
+            className="kpi-card kpi-card-clickable"
+            onClick={drillToQA}
+            title="点击进入质量与测试中心"
+          >
+            <div className="kpi-card-head">
+              <div className="kpi-label">测试与质量情况</div>
+              <span className="kpi-drill-hint">进入测试中心 →</span>
+            </div>
             <div className="kpi-value" style={{ color: '#10b981' }}>
               {summary.testing_reqs}{' '}
               <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--semi-color-text-2)' }}>待测试</span>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-              自动化用例 {summary.total_test_cases} 条 · 回归通过率{' '}
-              {summary.total_test_items > 0 ? `${summary.test_pass_rate}%` : '暂无记录'}
+            <div className="kpi-sub-row">
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToRequirements(REQ_STATUS.TESTING);
+                }}
+              >
+                待测需求 {summary.testing_reqs}
+              </span>
+              <span
+                className="kpi-sub-chip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  drillToQA();
+                }}
+              >
+                用例 {summary.total_test_cases} · 通过率 {summary.total_test_items > 0 ? `${summary.test_pass_rate}%` : '暂无'}
+              </span>
             </div>
           </div>
         </div>

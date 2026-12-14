@@ -44,7 +44,10 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
   const [loading, setLoading] = useState(false);
 
   const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<string | undefined>(() => {
+    const raw = searchParams.get('status');
+    return raw && raw.trim() ? raw.trim() : undefined;
+  });
   const [catFilter, setCatFilter] = useState<number | undefined>(undefined);
   const [tagFilter, setTagFilter] = useState<number | undefined>(undefined);
   const [onlyRework, setOnlyRework] = useState(false);
@@ -100,6 +103,10 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
   }, [load, refreshSignal]);
 
   useEffect(() => {
+    const qStatus = searchParams.get('status');
+    if (qStatus && qStatus.trim() && qStatus.trim() !== statusFilter) {
+      setStatusFilter(qStatus.trim());
+    }
     if (embedded) return;
     const pid = Number(searchParams.get('project_id') || 0);
     const rid = Number(searchParams.get('req_id') || 0);
@@ -112,7 +119,7 @@ export const RequirementsPage: React.FC<RequirementsPageProps> = ({
       next.delete('req_id');
       setSearchParams(next, { replace: true });
     }
-  }, [embedded, searchParams, selectedProjectId, setSelectedProjectId, setSearchParams]);
+  }, [embedded, searchParams, selectedProjectId, setSelectedProjectId, setSearchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleBatchStartDev = async () => {
     const ids = selectedRowKeys.map(Number);

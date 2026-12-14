@@ -791,7 +791,7 @@ export const api = {
 
   // Projects
   myProjects: () => http.get<never, ProjectItem[]>('/my/projects'),
-  listProjects: (params?: { keyword?: string; status?: number }) =>
+  listProjects: (params?: { keyword?: string; status?: number; project_id?: number }) =>
     http.get<never, { items: ProjectItem[]; total: number; summary?: ProjectsSummary }>('/projects', { params }),
   createProject: (data: Partial<ProjectItem>) => http.post<never, ProjectItem>('/projects', data),
   updateProject: (id: number, data: Partial<ProjectItem>) => http.put<never, ProjectItem>(`/projects/${id}`, data),

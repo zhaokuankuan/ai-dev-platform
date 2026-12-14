@@ -128,14 +128,24 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			q = q.Where("status = ?", st)
 		}
 	}
+	var filterProjID uint64
+	if pidStr := strings.TrimSpace(c.Query("project_id")); pidStr != "" {
+		if pidVal, err := strconv.ParseUint(pidStr, 10, 64); err == nil && pidVal > 0 {
+			filterProjID = pidVal
+			q = q.Where("id = ?", filterProjID)
+		}
+	}
 
 	var projects []model.Project
 	_ = q.Order("status ASC, id DESC").Find(&projects).Error
 
-	// Compute summary across all projects accessible to the current user (independent of keyword filter)
+	// Compute summary across visible projects (or the specifically selected project if project_id is provided)
 	summaryProjQ := h.db.Model(&model.Project{}).Where("tenant_id = ?", p.User.TenantID)
 	if !all {
 		summaryProjQ = summaryProjQ.Where("id IN ?", ids)
+	}
+	if filterProjID > 0 {
+		summaryProjQ = summaryProjQ.Where("id = ?", filterProjID)
 	}
 	var allVisibleProjs []model.Project
 	_ = summaryProjQ.Select("id, status, test_status").Find(&allVisibleProjs).Error
