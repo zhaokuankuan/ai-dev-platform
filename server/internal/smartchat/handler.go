@@ -254,6 +254,17 @@ func (h *Handler) CreateChat(c *gin.Context) {
 	if effort == "" {
 		effort = "medium"
 	}
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID != "" && !p.IsSystemAdmin {
+		var ownedCnt int64
+		_ = h.db.Model(&model.AgentNode{}).
+			Where("tenant_id = ? AND agent_id = ? AND owner_id = ?", p.User.TenantID, agentID, p.User.ID).
+			Count(&ownedCnt).Error
+		if ownedCnt == 0 {
+			httpx.Forbidden(c, "只能选择自己名下的执行节点")
+			return
+		}
+	}
 	chat := model.SmartChat{
 		TenantID:      p.User.TenantID,
 		Title:         title,
@@ -265,7 +276,7 @@ func (h *Handler) CreateChat(c *gin.Context) {
 		ModelName:     strings.TrimSpace(req.ModelName),
 		Effort:        effort,
 		ReloadLimit:   5,
-		AgentID:       strings.TrimSpace(req.AgentID),
+		AgentID:       agentID,
 		LastMessageAt: time.Now(),
 	}
 	if err := h.db.Create(&chat).Error; err != nil {
@@ -498,7 +509,18 @@ func (h *Handler) UpdateModel(c *gin.Context) {
 		chat.Mode = *req.Mode
 	}
 	if req.AgentID != nil {
-		chat.AgentID = strings.TrimSpace(*req.AgentID)
+		aid := strings.TrimSpace(*req.AgentID)
+		if aid != "" && !p.IsSystemAdmin {
+			var ownedCnt int64
+			_ = h.db.Model(&model.AgentNode{}).
+				Where("tenant_id = ? AND agent_id = ? AND owner_id = ?", p.User.TenantID, aid, p.User.ID).
+				Count(&ownedCnt).Error
+			if ownedCnt == 0 {
+				httpx.Forbidden(c, "只能选择自己名下的执行节点")
+				return
+			}
+		}
+		chat.AgentID = aid
 	}
 	if req.ToolMode != nil {
 		chat.ToolMode = strings.TrimSpace(*req.ToolMode)

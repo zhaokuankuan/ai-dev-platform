@@ -258,14 +258,23 @@ export const ProjectWorkspacePanel: React.FC<PanelProps> = ({ projectId, onChang
               <Select
                 style={{ width: '100%' }}
                 filter
-                placeholder="选择运行在您本机或开发机上的 Agent 节点"
+                placeholder={
+                  data.available_agents.length > 0
+                    ? '选择您名下的执行节点（仅展示本人终端）'
+                    : '您名下暂无接入节点，请先在「执行节点」上线终端'
+                }
                 value={agentId || undefined}
                 onChange={(v) => setAgentId(String(v || ''))}
                 optionList={data.available_agents.map((a) => ({
                   value: a.agent_id,
-                  label: `${a.name}${a.is_mine ? ' [我的节点]' : ''} · ${a.online ? '在线' : '离线'}${a.os ? ` (${a.os})` : ''}`,
+                  label: `${a.name}${a.is_mine ? ' [我的节点]' : a.owner_nickname ? ` [${a.owner_nickname}]` : ''} · ${a.online ? '在线' : '离线'}${a.os ? ` (${a.os})` : ''}`,
                 }))}
               />
+              {data.available_agents.length === 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--semi-color-warning)', marginTop: 4 }}>
+                  您名下尚未接入执行节点（不可选择他人节点），请前往「我的执行节点」下载客户端并使用本人对接码上线
+                </div>
+              )}
               {selectedAgent && !selectedAgent.online && (
                 <div style={{ fontSize: 11.5, color: 'var(--semi-color-danger)', marginTop: 4 }}>
                   该节点当前离线，请先在您的开发机启动 aidev-agent 客户端

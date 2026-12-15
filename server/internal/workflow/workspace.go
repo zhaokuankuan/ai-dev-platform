@@ -13,14 +13,128 @@ import (
 )
 
 // ExecTarget describes the resolved execution node, local code root, and Git sync policy
-// for a specific user/requirement on a project (Plan A distributed workspace with Plan B fallback).
+// for a specific user/requirement on a project (Plan A distributed workspace with per-user node isolation).
 type ExecTarget struct {
 	AgentID           string
 	Workdir           string
 	FromUserWorkspace bool
 	WorkspaceUserID   uint64
+	OwnerUserID       uint64
+	AllowAnyNode      bool
 	AutoSyncGit       bool
 	AutoPushGit       bool
+}
+
+// isUserSystemAdmin returns true if userID is a system admin (or 0 for internal system triggers).
+func (s *Service) isUserSystemAdmin(tenantID, userID uint64) bool {
+	if userID == 0 {
+		return true
+	}
+	var u model.User
+	if err := s.db.Select("id, role_id, is_seed_admin").Where("tenant_id = ? AND id = ?", tenantID, userID).First(&u).Error; err != nil {
+		return false
+	}
+	if u.IsSeedAdmin {
+		return true
+	}
+	if u.RoleID == 0 {
+		return false
+	}
+	var r model.Role
+	if err := s.db.Select("id, code").First(&r, u.RoleID).Error; err != nil {
+		return false
+	}
+	return r.Code == "sys_admin"
+}
+
+// IsAgentOwnedBy checks whether agentID belongs to userID within tenantID.
+func (s *Service) IsAgentOwnedBy(tenantID, userID uint64, agentID string) bool {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" || userID == 0 {
+		return false
+	}
+	var cnt int64
+	_ = s.db.Model(&model.AgentNode{}).
+		Where("tenant_id = ? AND agent_id = ? AND owner_id = ?", tenantID, agentID, userID).
+		Count(&cnt).Error
+	return cnt > 0
+}
+
+// pickEligibleAgentForUser selects an eligible AgentNode respecting per-user ownership isolation.
+// Non-admin users can ONLY execute on their own enrolled terminals (supporting multiple terminals per user).
+func (s *Service) pickEligibleAgentForUser(tenantID, userID uint64, allowAny bool, preferAgentID string) (*model.AgentNode, error) {
+	preferAgentID = strings.TrimSpace(preferAgentID)
+	if preferAgentID != "" {
+		var node model.AgentNode
+		if err := s.db.Where("tenant_id = ? AND agent_id = ?", tenantID, preferAgentID).First(&node).Error; err != nil {
+			return nil, errors.New("指定的执行节点不存在")
+		}
+		if !allowAny && userID > 0 && node.OwnerID != userID {
+			return nil, errors.New("只能选择自己名下的执行节点，禁止使用他人的终端节点")
+		}
+		return &node, nil
+	}
+
+	var nodes []model.AgentNode
+	q := s.db.Where("tenant_id = ? AND enabled = ? AND remote_only = ?", tenantID, true, false)
+	if !allowAny && userID > 0 {
+		q = q.Where("owner_id = ?", userID)
+	}
+	_ = q.Order("pty_count ASC, cpu_percent ASC, id ASC").Find(&nodes).Error
+
+	if !allowAny && userID > 0 {
+		// Regular user: strictly pick from their own 1..N terminals
+		if len(nodes) == 0 {
+			return nil, errors.New("您名下尚未接入可用的执行节点（工作流仅允许在您本人的终端执行），请先前往「执行节点」下载客户端并使用本人对接码上线")
+		}
+		// Pass 1: online & within concurrency/memory capacity
+		for i := range nodes {
+			n := &nodes[i]
+			if s.termHub != nil && s.termHub.IsAgentOnline(n.AgentID) {
+				if n.PTYCount < n.MaxConcurrency && (n.MemFreeGB == 0 || n.MemFreeGB >= n.MinFreeMemGB) {
+					return n, nil
+				}
+			}
+		}
+		// Pass 2: any online node owned by user
+		for i := range nodes {
+			n := &nodes[i]
+			if s.termHub != nil && s.termHub.IsAgentOnline(n.AgentID) {
+				return n, nil
+			}
+		}
+		return nil, errors.New("您名下的执行节点当前均处于离线状态，请先启动您的 aidev-agent 客户端（禁止调度至他人终端）")
+	}
+
+	// Admin / system call: prefer actor's own online terminals first, then any online tenant node
+	if userID > 0 {
+		for i := range nodes {
+			n := &nodes[i]
+			if n.OwnerID == userID && s.termHub != nil && s.termHub.IsAgentOnline(n.AgentID) {
+				if n.PTYCount < n.MaxConcurrency && (n.MemFreeGB == 0 || n.MemFreeGB >= n.MinFreeMemGB) {
+					return n, nil
+				}
+			}
+		}
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if s.termHub != nil && s.termHub.IsAgentOnline(n.AgentID) {
+			if n.PTYCount < n.MaxConcurrency && (n.MemFreeGB == 0 || n.MemFreeGB >= n.MinFreeMemGB) {
+				return n, nil
+			}
+		}
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if s.termHub != nil && s.termHub.IsAgentOnline(n.AgentID) {
+			return n, nil
+		}
+	}
+	if len(nodes) > 0 {
+		return &nodes[0], nil
+	}
+	return nil, nil
 }
 
 func effectiveRepoRelativePath(repo *model.ProjectRepo) string {
@@ -67,13 +181,24 @@ func ResolveRepoDirForTarget(target ExecTarget, repo *model.ProjectRepo) string 
 	return strings.TrimSpace(target.Workdir)
 }
 
-// ResolveWorkspaceForUser picks the best (AgentID, LocalWorkdir, sync policy) for an operation:
-//  1. Explicit preferAgentID -> match workspace bound to that agent (if any), else proj.LocalWorkdir
-//  2. Requirement assigned developer's ProjectWorkspace -> Actor user's ProjectWorkspace
-//  3. Project default PreferredAgentID + LocalWorkdir (Plan B / shared node fallback)
+// ResolveWorkspaceForUser picks the best (AgentID, LocalWorkdir, sync policy) for an operation,
+// strictly honoring per-user node ownership isolation:
+//  1. Effective actor user is actorUserID (or req.DeveloperID only for background triggers with actorUserID==0).
+//  2. Non-admin users ONLY ever resolve to their own enrolled terminals (never another user's node or admin's node).
+//  3. Explicit preferAgentID -> adopt actor's workspace dir (if any), else proj.LocalWorkdir; ownership verified by caller.
+//  4. Actor's personal ProjectWorkspace (if bound to an owned node).
+//  5. For non-admin without personal workspace: only keep proj.PreferredAgentID if actor owns it, else leave AgentID="" for own-node auto-pick.
+//  6. For admin without personal workspace: fall back to proj.PreferredAgentID + proj.LocalWorkdir.
 func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *model.Project, req *model.Requirement, preferAgentID string) ExecTarget {
+	effectiveUID := actorUserID
+	if effectiveUID == 0 && req != nil && req.DeveloperID > 0 {
+		effectiveUID = req.DeveloperID
+	}
+	isAdmin := s.isUserSystemAdmin(tenantID, effectiveUID)
 	target := ExecTarget{
-		AutoSyncGit: proj != nil && strings.TrimSpace(proj.GitURL) != "",
+		OwnerUserID:  effectiveUID,
+		AllowAnyNode: isAdmin,
+		AutoSyncGit:  proj != nil && strings.TrimSpace(proj.GitURL) != "",
 	}
 	if proj == nil {
 		target.AgentID = strings.TrimSpace(preferAgentID)
@@ -84,9 +209,9 @@ func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *mo
 	if preferAgentID != "" {
 		target.AgentID = preferAgentID
 		target.Workdir = strings.TrimSpace(proj.LocalWorkdir)
-		// If a personal workspace is mapped to this exact agent, adopt its local_workdir & sync flags
+		// If actor has a personal workspace mapped to this agent (or this project), adopt its local_workdir & sync flags
 		var ws model.ProjectWorkspace
-		if actorUserID > 0 && s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ? AND agent_id = ?", tenantID, proj.ID, actorUserID, preferAgentID).First(&ws).Error == nil {
+		if effectiveUID > 0 && s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ? AND agent_id = ?", tenantID, proj.ID, effectiveUID, preferAgentID).First(&ws).Error == nil {
 			target.Workdir = strings.TrimSpace(ws.LocalWorkdir)
 			target.FromUserWorkspace = true
 			target.WorkspaceUserID = ws.UserID
@@ -94,7 +219,15 @@ func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *mo
 			target.AutoPushGit = ws.AutoPushGit
 			return target
 		}
-		if s.db.Where("tenant_id = ? AND project_id = ? AND agent_id = ?", tenantID, proj.ID, preferAgentID).Order("updated_at DESC").First(&ws).Error == nil {
+		if effectiveUID > 0 && s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ?", tenantID, proj.ID, effectiveUID).First(&ws).Error == nil && strings.TrimSpace(ws.LocalWorkdir) != "" {
+			target.Workdir = strings.TrimSpace(ws.LocalWorkdir)
+			target.FromUserWorkspace = true
+			target.WorkspaceUserID = ws.UserID
+			target.AutoSyncGit = ws.AutoSyncGit
+			target.AutoPushGit = ws.AutoPushGit
+			return target
+		}
+		if isAdmin && s.db.Where("tenant_id = ? AND project_id = ? AND agent_id = ?", tenantID, proj.ID, preferAgentID).Order("updated_at DESC").First(&ws).Error == nil {
 			target.Workdir = strings.TrimSpace(ws.LocalWorkdir)
 			target.FromUserWorkspace = true
 			target.WorkspaceUserID = ws.UserID
@@ -104,52 +237,82 @@ func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *mo
 		return target
 	}
 
-	// Candidate user lookup order: requirement's developer first (when set), then current actor
-	candUserIDs := make([]uint64, 0, 2)
-	if req != nil && req.DeveloperID > 0 {
-		candUserIDs = append(candUserIDs, req.DeveloperID)
-	}
-	if actorUserID > 0 && (len(candUserIDs) == 0 || candUserIDs[0] != actorUserID) {
-		candUserIDs = append(candUserIDs, actorUserID)
-	}
-	for _, uid := range candUserIDs {
+	// Look up effective user's own personal workspace first
+	if effectiveUID > 0 {
 		var ws model.ProjectWorkspace
-		if s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ?", tenantID, proj.ID, uid).First(&ws).Error == nil {
-			if strings.TrimSpace(ws.AgentID) != "" && strings.TrimSpace(ws.LocalWorkdir) != "" {
-				target.AgentID = strings.TrimSpace(ws.AgentID)
+		if s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ?", tenantID, proj.ID, effectiveUID).First(&ws).Error == nil {
+			if strings.TrimSpace(ws.LocalWorkdir) != "" {
 				target.Workdir = strings.TrimSpace(ws.LocalWorkdir)
 				target.FromUserWorkspace = true
 				target.WorkspaceUserID = ws.UserID
 				target.AutoSyncGit = ws.AutoSyncGit
 				target.AutoPushGit = ws.AutoPushGit
+			}
+			wsAgent := strings.TrimSpace(ws.AgentID)
+			if wsAgent != "" && (isAdmin || s.IsAgentOwnedBy(tenantID, effectiveUID, wsAgent)) {
+				target.AgentID = wsAgent
+				return target
+			}
+			if target.FromUserWorkspace {
+				// Personal workdir exists, leave AgentID empty so own-node selector picks user's own terminal
 				return target
 			}
 		}
 	}
 
-	// Fallback to project-level shared node / default workdir
-	target.AgentID = strings.TrimSpace(proj.PreferredAgentID)
 	target.Workdir = strings.TrimSpace(proj.LocalWorkdir)
+	pref := strings.TrimSpace(proj.PreferredAgentID)
+	if isAdmin {
+		target.AgentID = pref
+	} else if pref != "" && s.IsAgentOwnedBy(tenantID, effectiveUID, pref) {
+		target.AgentID = pref
+	}
 	return target
 }
 
-// ResolveOnlineTargetForUser resolves the ExecTarget AND verifies an online Agent node is available.
+// ResolveOnlineTargetForUser resolves the ExecTarget AND verifies an online, owner-authorized Agent node is available.
 func (s *Service) ResolveOnlineTargetForUser(tenantID, actorUserID uint64, proj *model.Project, req *model.Requirement, preferAgentID, preferSessName string) (ExecTarget, *model.TermSession, error) {
 	target := s.ResolveWorkspaceForUser(tenantID, actorUserID, proj, req, preferAgentID)
-	if target.FromUserWorkspace && target.AgentID != "" {
+	if s.termHub == nil {
+		return target, nil, errors.New("终端调度中心未初始化")
+	}
+
+	// Enforce ownership whenever a specific agent_id is targeted by a non-admin
+	if target.AgentID != "" {
+		if !target.AllowAnyNode && target.OwnerUserID > 0 && !s.IsAgentOwnedBy(tenantID, target.OwnerUserID, target.AgentID) {
+			return target, nil, errors.New("只能使用自己名下的执行节点，禁止访问或调度至他人终端")
+		}
 		agentID, sess, err := s.ResolveOnlineAgentForProject(tenantID, proj, target.AgentID, preferSessName)
 		if err != nil {
-			return target, nil, fmt.Errorf("个人工作区绑定节点不可用：%w", err)
+			if target.FromUserWorkspace {
+				return target, nil, fmt.Errorf("个人工作区绑定节点不可用：%w", err)
+			}
+			return target, nil, err
 		}
 		target.AgentID = agentID
 		return target, sess, nil
 	}
-	agentID, sess, err := s.ResolveOnlineAgentForProject(tenantID, proj, target.AgentID, preferSessName)
+
+	// Auto-pick strictly within user's own online terminals (for non-admin) or any online terminal (for admin)
+	node, err := s.pickEligibleAgentForUser(tenantID, target.OwnerUserID, target.AllowAnyNode, "")
 	if err != nil {
 		return target, nil, err
 	}
-	target.AgentID = agentID
-	return target, sess, nil
+	if node == nil || !s.termHub.IsAgentOnline(node.AgentID) {
+		if !target.AllowAnyNode && target.OwnerUserID > 0 {
+			return target, nil, errors.New("您名下当前无在线执行节点，请先启动您的 aidev-agent 客户端")
+		}
+		return target, nil, errors.New("当前无在线执行节点")
+	}
+	target.AgentID = node.AgentID
+	var existingSess *model.TermSession
+	if strings.TrimSpace(preferSessName) != "" {
+		var es model.TermSession
+		if s.db.Where("tenant_id = ? AND agent_id = ? AND name = ?", tenantID, node.AgentID, strings.TrimSpace(preferSessName)).Order("id DESC").First(&es).Error == nil {
+			existingSess = &es
+		}
+	}
+	return target, existingSess, nil
 }
 
 // SyncUserWorkspace clones or fetches/pulls remote Git repository(ies) into a developer's local workspace
@@ -163,6 +326,7 @@ func (s *Service) SyncUserWorkspace(tenantID, userID uint64, userName string, pr
 	var savedWS model.ProjectWorkspace
 	hasSavedWS := s.db.Where("tenant_id = ? AND project_id = ? AND user_id = ?", tenantID, projectID, userID).First(&savedWS).Error == nil
 
+	isAdmin := s.isUserSystemAdmin(tenantID, userID)
 	agentID := strings.TrimSpace(overrideAgentID)
 	workdir := strings.TrimSpace(overrideWorkdir)
 	if agentID == "" && hasSavedWS {
@@ -171,7 +335,7 @@ func (s *Service) SyncUserWorkspace(tenantID, userID uint64, userName string, pr
 	if workdir == "" && hasSavedWS {
 		workdir = strings.TrimSpace(savedWS.LocalWorkdir)
 	}
-	if agentID == "" {
+	if agentID == "" && isAdmin {
 		agentID = strings.TrimSpace(proj.PreferredAgentID)
 	}
 	if workdir == "" {
@@ -181,12 +345,28 @@ func (s *Service) SyncUserWorkspace(tenantID, userID uint64, userName string, pr
 		return nil, errors.New("请先填写您的本机代码目录")
 	}
 
-	resolvedAgent, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, agentID, "")
-	if err != nil || resolvedAgent == "" {
+	var resolvedAgent string
+	if agentID != "" {
+		if !isAdmin && !s.IsAgentOwnedBy(tenantID, userID, agentID) {
+			return nil, errors.New("只能同步代码到自己名下的执行节点，禁止操作他人终端")
+		}
+		aid, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, agentID, "")
+		if err != nil || aid == "" {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("当前无在线执行节点，无法克隆或同步代码")
+		}
+		resolvedAgent = aid
+	} else {
+		node, err := s.pickEligibleAgentForUser(tenantID, userID, isAdmin, "")
 		if err != nil {
 			return nil, err
 		}
-		return nil, errors.New("当前无在线执行节点，无法克隆或同步代码")
+		if node == nil || s.termHub == nil || !s.termHub.IsAgentOnline(node.AgentID) {
+			return nil, errors.New("您名下当前无在线执行节点，无法克隆或同步代码")
+		}
+		resolvedAgent = node.AgentID
 	}
 
 	var repos []model.ProjectRepo

@@ -263,6 +263,8 @@ export interface ProjectWorkspaceAgentOpt {
   hostname: string;
   os: string;
   owner_id: number;
+  owner_username?: string;
+  owner_nickname?: string;
   is_mine: boolean;
   online: boolean;
 }

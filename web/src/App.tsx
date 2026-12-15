@@ -107,7 +107,7 @@ export const App: React.FC = () => {
           <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />
           <Route path="exec" element={<RequirePerm perm="term:list"><WebTermPage /></RequirePerm>} />
           <Route path="workflows" element={<RequirePerm perm="workflow:view"><WorkflowsPage /></RequirePerm>} />
-          <Route path="nodes" element={<RequirePerm perm={['node:manage', 'node:governance']}><NodesAndGovernancePage /></RequirePerm>} />
+          <Route path="nodes" element={<NodesAndGovernancePage />} />
           <Route path="mcp" element={<RequirePerm perm="mcp:use"><MCPPage /></RequirePerm>} />
           <Route path="im-notify" element={<RequirePerm perm="im:manage"><IMNotifyPage /></RequirePerm>} />
           <Route path="usage" element={<RequirePerm perm="usage:view"><UsagePage /></RequirePerm>} />

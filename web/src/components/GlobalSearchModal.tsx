@@ -24,7 +24,7 @@ const SEARCH_CATALOG: SearchEntry[] = [
   { key: 'qa', title: '质量与测试中心 (三档闸门 / E2E)', group: '项目交付', path: '/qa', keywords: '测试 质量 闸门 观察期 强拦截 新增失败 存量失败 用例 套件 playwright', perm: 'qa:view' },
   { key: 'exec', title: 'WebTerm 终端与流水线', group: 'AI 执行与节点', path: '/exec', keywords: '终端 webterm pty 会话 流水线 定时', perm: 'term:list' },
   { key: 'workflows', title: '工作流引擎与编排', group: 'AI 执行与节点', path: '/workflows', keywords: '工作流 workflow claude codex gemini agy 并行 泳道 收口线', perm: 'workflow:view' },
-  { key: 'nodes', title: '节点与规则中心 (CLAUDE.md / Skill / Env)', group: 'AI 执行与节点', path: '/nodes', keywords: '节点 agent 对接码 全局规则 skill 环境变量', perm: ['node:manage', 'node:governance'] },
+  { key: 'nodes', title: '执行节点接入与 Agent 下载 (Windows / macOS / Linux)', group: 'AI 执行与节点', path: '/nodes', keywords: '节点 agent 下载 对接码 windows macos linux 全局规则 skill 环境变量' },
   { key: 'mcp', title: 'MCP 接入与 3 级密钥管理', group: 'AI 执行与节点', path: '/mcp', keywords: 'mcp key 密钥 工具 claude cursor cline continue', perm: 'mcp:use' },
   { key: 'model-access', title: '模型接入与费率结算', group: '接入与观测', path: '/model-access', keywords: '模型 渠道 api key 费率 价格 gemini claude codex', perm: 'model:manage' },
   { key: 'im-notify', title: '飞书 / 钉钉协同与 16 类事件推送', group: '接入与观测', path: '/im-notify', keywords: '飞书 钉钉 im webhook 机器人 16 事件 提及 替换 规则', perm: 'im:manage' },

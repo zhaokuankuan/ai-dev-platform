@@ -1312,13 +1312,24 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 		Order("priority ASC, id ASC").Find(&projRoles).Error
 
 	var nodes []model.AgentNode
-	_ = h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true).Order("id ASC").Find(&nodes).Error
+	nodeQ := h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true)
+	if !p.IsSystemAdmin {
+		nodeQ = nodeQ.Where("owner_id = ?", p.User.ID)
+	}
+	_ = nodeQ.Order("id ASC").Find(&nodes).Error
+	userMap := make(map[uint64]model.User, len(users))
+	for _, u := range users {
+		userMap[u.ID] = u
+	}
 	type agentOpt struct {
-		AgentID  string `json:"agent_id"`
-		Name     string `json:"name"`
-		Hostname string `json:"hostname"`
-		OS       string `json:"os"`
-		Online   bool   `json:"online"`
+		AgentID       string `json:"agent_id"`
+		Name          string `json:"name"`
+		Hostname      string `json:"hostname"`
+		OS            string `json:"os"`
+		OwnerID       uint64 `json:"owner_id"`
+		OwnerUsername string `json:"owner_username"`
+		OwnerNickname string `json:"owner_nickname"`
+		Online        bool   `json:"online"`
 	}
 	aOpts := make([]agentOpt, 0, len(nodes))
 	for _, n := range nodes {
@@ -1326,12 +1337,16 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 		if h.IsAgentOnline != nil {
 			online = h.IsAgentOnline(n.AgentID)
 		}
+		ou := userMap[n.OwnerID]
 		aOpts = append(aOpts, agentOpt{
-			AgentID:  n.AgentID,
-			Name:     n.Name,
-			Hostname: n.Hostname,
-			OS:       n.OS,
-			Online:   online,
+			AgentID:       n.AgentID,
+			Name:          n.Name,
+			Hostname:      n.Hostname,
+			OS:            n.OS,
+			OwnerID:       n.OwnerID,
+			OwnerUsername: ou.Username,
+			OwnerNickname: ou.Nickname,
+			Online:        online,
 		})
 	}
 

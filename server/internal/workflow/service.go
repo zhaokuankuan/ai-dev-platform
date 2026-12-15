@@ -647,22 +647,43 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		}).Error
 		return queuedRun, "", nil
 	}
-	// Strictly enforce developer's personal workspace node or project-bound PreferredAgentID
+	// Strictly enforce per-user node ownership isolation:
+	// - Non-admin users can ONLY execute on their own enrolled terminals (1..N), never another user's node.
+	// - Admin users can use explicit node, personal workspace, project preferred node, or auto-pick (preferring own nodes).
 	agentID := ""
-	if target.FromUserWorkspace && target.AgentID != "" {
+	if strings.TrimSpace(preferAgentID) != "" {
+		node, err := s.pickEligibleAgentForUser(tenantID, target.OwnerUserID, target.AllowAnyNode, preferAgentID)
+		if err != nil {
+			return nil, "", err
+		}
+		if node != nil {
+			agentID = node.AgentID
+		}
+	} else if target.FromUserWorkspace && target.AgentID != "" {
+		if !target.AllowAnyNode && target.OwnerUserID > 0 && !s.IsAgentOwnedBy(tenantID, target.OwnerUserID, target.AgentID) {
+			return nil, "", errors.New("个人工作区绑定节点不属于当前用户，请重新绑定您自己的终端节点")
+		}
 		resolvedID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, target.AgentID, "")
 		if err != nil {
 			return nil, "", fmt.Errorf("个人工作区绑定节点不可用：%w", err)
 		}
 		agentID = resolvedID
-	} else if strings.TrimSpace(preferAgentID) == "" && strings.TrimSpace(proj.PreferredAgentID) != "" {
+	} else if !target.AllowAnyNode {
+		node, err := s.pickEligibleAgentForUser(tenantID, target.OwnerUserID, false, target.AgentID)
+		if err != nil {
+			return nil, "", err
+		}
+		if node != nil {
+			agentID = node.AgentID
+		}
+	} else if strings.TrimSpace(proj.PreferredAgentID) != "" {
 		resolvedID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", "")
 		if err != nil {
 			return nil, "", err
 		}
 		agentID = resolvedID
 	} else {
-		node, err := s.pickEligibleAgent(tenantID, target.AgentID)
+		node, err := s.pickEligibleAgentForUser(tenantID, target.OwnerUserID, true, target.AgentID)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1085,18 +1106,20 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		}
 	}
 
-	// Prefer project's shared test node/workdir; if project has no shared local_workdir, fall back to developer's workspace.
+	// Prefer project's explicitly configured shared test node; otherwise strictly use the developer's own workspace/node.
 	var agentID string
 	var existingSess *model.TermSession
 	var resolveErr error
 	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
-	if testWorkdir != "" || strings.TrimSpace(proj.PreferredAgentID) != "" {
+	if strings.TrimSpace(proj.PreferredAgentID) != "" {
 		agentID, existingSess, resolveErr = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
 	} else {
 		var target ExecTarget
 		target, existingSess, resolveErr = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", sessName)
 		agentID = target.AgentID
-		testWorkdir = strings.TrimSpace(target.Workdir)
+		if strings.TrimSpace(target.Workdir) != "" {
+			testWorkdir = strings.TrimSpace(target.Workdir)
+		}
 	}
 	hasExistingSess := existingSess != nil && existingSess.Status == "active"
 	if resolveErr != nil || agentID == "" {

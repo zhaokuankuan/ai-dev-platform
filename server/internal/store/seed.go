@@ -43,7 +43,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress, auth.PermDevBackToPending,
 		auth.PermProjectView,
 		auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse,
-		auth.PermTermList, auth.PermTermConnect, auth.PermNodeManage, auth.PermUsageView,
+		auth.PermTermList, auth.PermTermConnect, auth.PermUsageView,
 	}
 	pmQAGlobalPerms := []string{
 		auth.PermDashboardView,
@@ -123,7 +123,6 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermQAManage:       true,
 		auth.PermUsageView:      true,
 		auth.PermTermConnect:    true,
-		auth.PermNodeManage:     true,
 	}
 
 	roleByCode := map[string]model.Role{}
@@ -194,6 +193,36 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		}
 		_ = db.Create(&model.SystemSetting{
 			Key:       revokeRDCreateKey,
+			TenantID:  model.DefaultTenantID,
+			ValueJSON: `{"done":true}`,
+			UpdatedAt: time.Now(),
+		}).Error
+	}
+
+	// One-time migration: revoke node:manage from builtin rd_member on existing installs
+	// so regular developers only see/manage their own enrolled terminals while admins see all nodes.
+	const revokeRDNodeManageKey = "migration_revoke_rd_node_manage_v1"
+	var migNodeRec model.SystemSetting
+	if err := db.Where("key = ? AND tenant_id = ?", revokeRDNodeManageKey, model.DefaultTenantID).First(&migNodeRec).Error; err == gorm.ErrRecordNotFound {
+		var rdRole model.Role
+		if db.Where("tenant_id = ? AND code = ?", model.DefaultTenantID, "rd_member").First(&rdRole).Error == nil {
+			existing := auth.DecodeStringSlice(rdRole.PermissionsJSON)
+			filtered := make([]string, 0, len(existing))
+			removed := false
+			for _, k := range existing {
+				if k == auth.PermNodeManage {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, k)
+			}
+			if removed {
+				pb, _ := json.Marshal(filtered)
+				_ = db.Model(&model.Role{}).Where("id = ?", rdRole.ID).Update("permissions_json", string(pb)).Error
+			}
+		}
+		_ = db.Create(&model.SystemSetting{
+			Key:       revokeRDNodeManageKey,
 			TenantID:  model.DefaultTenantID,
 			ValueJSON: `{"done":true}`,
 			UpdatedAt: time.Now(),

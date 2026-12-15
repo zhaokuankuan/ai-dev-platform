@@ -115,12 +115,15 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
           />
           <Select
             size="small"
-            style={{ width: 170 }}
-            placeholder="自动调度最佳节点"
+            style={{ width: 200 }}
+            placeholder="自动选择我的在线节点"
             showClear
             value={selAgent}
             onChange={(v) => setSelAgent(v ? String(v) : undefined)}
-            optionList={agents.map((a) => ({ value: a.agent_id, label: `${a.name} (${a.online ? '在线' : '离线'})` }))}
+            optionList={agents.map((a) => ({
+              value: a.agent_id,
+              label: `${a.name}${a.owner_nickname && !a.is_mine ? ` [${a.owner_nickname}]` : ''} (${a.online ? '在线' : '离线'})`,
+            }))}
           />
           <Button
             size="small"

@@ -135,15 +135,34 @@ export interface EnrollmentCode {
   remark: string;
   max_bind: number;
   bound_count: number;
+  created_by?: number;
+  creator_username?: string;
+  creator_nickname?: string;
   expires_at?: string;
   last_used_at?: string;
   created_at: string;
+}
+
+export interface AgentDownloadItem {
+  target: string;
+  os: string;
+  arch: string;
+  label: string;
+  file_name: string;
+  available: boolean;
+  size_bytes: number;
+  updated_at?: string;
+  download_url: string;
 }
 
 export interface AgentNode {
   id: number;
   agent_id: string;
   name: string;
+  owner_id?: number;
+  owner_username?: string;
+  owner_nickname?: string;
+  is_mine?: boolean;
   hostname: string;
   os: string;
   arch: string;
@@ -493,10 +512,13 @@ export const v1Api = {
 
   // M3: Term & Nodes
   listAccessCodes: () => http.get<never, { items: EnrollmentCode[]; server_url: string }>('/term/access-codes'),
+  listAgentDownloads: () => http.get<never, { items: AgentDownloadItem[] }>('/term/agent-downloads'),
+  agentDownloadUrl: (target: string) => `/api/v1/term/agent-downloads/${encodeURIComponent(target)}`,
   createAccessCode: (data: { remark?: string; max_bind?: number; expire_days?: number }) =>
     http.post<never, EnrollmentCode>('/term/access-codes', data),
   deleteAccessCode: (id: number) => http.delete(`/term/access-codes/${id}`),
-  listAgents: () => http.get<never, { items: AgentNode[] }>('/term/agents'),
+  listAgents: (owner_id?: number) =>
+    http.get<never, { items: AgentNode[] }>('/term/agents', { params: owner_id ? { owner_id } : undefined }),
   updateAgent: (agentId: string, data: Partial<AgentNode>) => http.put<never, AgentNode>(`/term/agents/${agentId}`, data),
   deleteAgent: (agentId: string) => http.delete(`/term/agents/${agentId}`),
   listSessions: (agent_id?: string) => http.get<never, { items: TermSession[] }>('/term/sessions', { params: agent_id ? { agent_id } : undefined }),

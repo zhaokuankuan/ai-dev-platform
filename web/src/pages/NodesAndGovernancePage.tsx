@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banner,
   Button,
@@ -16,20 +16,97 @@ import {
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconCopy, IconDelete, IconEyeOpened, IconPlus, IconRefresh, IconSend, IconSync } from '@douyinfe/semi-icons';
-import { AgentNode, EnrollmentCode, v1Api } from '../api/v1';
+import { IconCopy, IconDelete, IconDownload, IconEyeOpened, IconPlus, IconRefresh, IconSend, IconSync } from '@douyinfe/semi-icons';
+import { api, UserItem } from '../api/client';
+import { AgentDownloadItem, AgentNode, EnrollmentCode, v1Api } from '../api/v1';
 import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
 
+type AgentTargetKey = 'windows-amd64' | 'darwin-arm64' | 'darwin-amd64' | 'linux-amd64';
+
+interface AgentTargetMeta {
+  key: AgentTargetKey;
+  label: string;
+  shortLabel: string;
+  fileName: string;
+}
+
+const AGENT_TARGETS: AgentTargetMeta[] = [
+  { key: 'windows-amd64', label: 'Windows (64位)', shortLabel: 'Windows', fileName: 'aidev-agent.exe' },
+  { key: 'darwin-arm64', label: 'macOS (M系列)', shortLabel: 'macOS (M系列)', fileName: 'aidev-agent-darwin-arm64' },
+  { key: 'darwin-amd64', label: 'macOS (Intel)', shortLabel: 'macOS (Intel)', fileName: 'aidev-agent-darwin-amd64' },
+  { key: 'linux-amd64', label: 'Linux (64位)', shortLabel: 'Linux', fileName: 'aidev-agent-linux-amd64' },
+];
+
+function detectInitialAgentTarget(): AgentTargetKey {
+  if (typeof navigator === 'undefined') return 'windows-amd64';
+  const nav = navigator as Navigator & {
+    userAgentData?: {
+      platform?: string;
+    };
+  };
+  const platform = (nav.userAgentData?.platform || navigator.platform || '').toLowerCase();
+  const ua = (navigator.userAgent || '').toLowerCase();
+
+  if (platform.includes('mac') || ua.includes('macintosh') || ua.includes('mac os x')) {
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (gl && 'getExtension' in gl && 'getParameter' in gl) {
+        const wgl = gl as WebGLRenderingContext;
+        const ext = wgl.getExtension('WEBGL_debug_renderer_info');
+        const renderer = String(
+          ext ? wgl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : wgl.getParameter(wgl.RENDERER) || ''
+        ).toLowerCase();
+        if (renderer.includes('intel')) return 'darwin-amd64';
+        if (renderer.includes('apple')) return 'darwin-arm64';
+      }
+    } catch {
+      // ignore WebGL probe errors
+    }
+    return 'darwin-arm64';
+  }
+  if (platform.includes('linux') || (ua.includes('linux') && !ua.includes('android'))) {
+    return 'linux-amd64';
+  }
+  return 'windows-amd64';
+}
+
+function buildAgentEnrollCmd(target: AgentTargetKey, serverURL: string, code: string): string {
+  switch (target) {
+    case 'darwin-arm64':
+      return `chmod +x ./aidev-agent-darwin-arm64 && (xattr -d com.apple.quarantine ./aidev-agent-darwin-arm64 2>/dev/null || true) && ./aidev-agent-darwin-arm64 -server ${serverURL} -enroll ${code}`;
+    case 'darwin-amd64':
+      return `chmod +x ./aidev-agent-darwin-amd64 && (xattr -d com.apple.quarantine ./aidev-agent-darwin-amd64 2>/dev/null || true) && ./aidev-agent-darwin-amd64 -server ${serverURL} -enroll ${code}`;
+    case 'linux-amd64':
+      return `chmod +x ./aidev-agent-linux-amd64 && ./aidev-agent-linux-amd64 -server ${serverURL} -enroll ${code}`;
+    case 'windows-amd64':
+    default:
+      return `.\\aidev-agent.exe -server ${serverURL} -enroll ${code}`;
+  }
+}
+
+function formatSizeMB(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const NodesAndGovernancePage: React.FC = () => {
-  const { hasPerm } = useAuthStore();
-  const canManageNodes = hasPerm('node:manage');
+  const { user, hasPerm } = useAuthStore();
+  const isAdmin = Boolean(user?.is_system_admin);
+  const canManageNodes = isAdmin;
   const canGov = hasPerm('node:governance');
   const [agents, setAgents] = useState<AgentNode[]>([]);
   const [codes, setCodes] = useState<EnrollmentCode[]>([]);
+  const [allUsers, setAllUsers] = useState<UserItem[]>([]);
+  const [ownerFilter, setOwnerFilter] = useState<number | undefined>(undefined);
   const [serverURL, setServerURL] = useState(window.location.origin);
+  const [agentTarget, setAgentTarget] = useState<AgentTargetKey>(() => detectInitialAgentTarget());
+  const [agentDownloads, setAgentDownloads] = useState<AgentDownloadItem[]>([]);
+  const manualTargetRef = useRef(false);
 
   // Global Rules
   const [ruleCur, setRuleCur] = useState<{ version_no: number; fingerprint: string; content: string; note: string } | null>(null);
@@ -61,13 +138,18 @@ export const NodesAndGovernancePage: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const nodePromise = canManageNodes
-        ? Promise.all([v1Api.listAgents(), v1Api.listAccessCodes()]).then(([ag, ac]) => {
-            setAgents(ag.items || []);
-            setCodes(ac.items || []);
-            if (ac.server_url) setServerURL(ac.server_url);
-          })
-        : Promise.resolve();
+      const nodePromise = Promise.all([
+        v1Api.listAgents(isAdmin ? ownerFilter : undefined),
+        v1Api.listAccessCodes(),
+        v1Api.listAgentDownloads().catch(() => ({ items: [] })),
+        isAdmin ? api.listUsers().catch(() => ({ items: [] as UserItem[], total: 0 })) : Promise.resolve({ items: [] as UserItem[], total: 0 }),
+      ]).then(([ag, ac, dl, us]) => {
+        setAgents(ag.items || []);
+        setCodes(ac.items || []);
+        setAgentDownloads(dl.items || []);
+        if (isAdmin) setAllUsers(us.items || []);
+        if (ac.server_url) setServerURL(ac.server_url);
+      });
 
       const govPromise = canGov
         ? Promise.all([
@@ -93,31 +175,120 @@ export const NodesAndGovernancePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [canManageNodes, canGov]);
+  }, [canGov, isAdmin, ownerFilter]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      userAgentData?: {
+        getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string; platform?: string }>;
+      };
+    };
+    if (!nav.userAgentData?.getHighEntropyValues) return;
+    nav.userAgentData
+      .getHighEntropyValues(['architecture', 'platform'])
+      .then((vals) => {
+        if (manualTargetRef.current) return;
+        const plat = (vals.platform || '').toLowerCase();
+        const arch = (vals.architecture || '').toLowerCase();
+        if (plat.includes('mac')) {
+          if (arch === 'x86' || arch === 'x86_64' || arch === 'amd64') {
+            setAgentTarget('darwin-amd64');
+          } else if (arch === 'arm' || arch === 'arm64') {
+            setAgentTarget('darwin-arm64');
+          }
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+  }, []);
+
+  const downloadMap = useMemo(() => {
+    const map: Record<string, AgentDownloadItem> = {};
+    for (const it of agentDownloads) {
+      map[it.target] = it;
+    }
+    return map;
+  }, [agentDownloads]);
+
+  const currentTargetMeta = useMemo(
+    () => AGENT_TARGETS.find((t) => t.key === agentTarget) || AGENT_TARGETS[0],
+    [agentTarget]
+  );
+
+  const currentDownload = downloadMap[agentTarget];
+
+  const handleDownloadAgent = () => {
+    if (agentDownloads.length > 0 && currentDownload && !currentDownload.available) {
+      Toast.warning(`服务端暂未部署 ${currentTargetMeta.label} 安装包（${currentTargetMeta.fileName}）`);
+      return;
+    }
+    const url = currentDownload?.download_url || v1Api.agentDownloadUrl(agentTarget);
+    const fileName = currentDownload?.file_name || currentTargetMeta.fileName;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    Toast.info(`正在下载 ${fileName}`);
+  };
+
   const copyText = (txt: string) => {
     void copyToClipboard(txt, '已复制到剪贴板');
   };
+
+  const canEditNode = (node: AgentNode) =>
+    canManageNodes || Boolean(user?.id && node.owner_id === user.id);
 
   return (
     <div>
       <div className="page-toolbar">
         <Typography.Title heading={4} style={{ margin: 0 }}>
-          {canGov ? '节点管理、全局规则、Skill 与托管环境变量中心' : '执行节点管理与客户端接入'}
+          {canGov
+            ? '节点管理、全局规则、Skill 与托管环境变量中心'
+            : isAdmin
+              ? '执行节点管理与客户端接入'
+              : '我的执行节点与客户端接入'}
         </Typography.Title>
         <Button icon={<IconRefresh />} onClick={loadAll} loading={loading}>
           刷新全部
         </Button>
       </div>
 
-      <Tabs type="line" defaultActiveKey={canManageNodes ? 'nodes' : 'rules'}>
+      <Tabs type="line" defaultActiveKey="nodes">
         {/* Tab 1: Nodes */}
-        {canManageNodes && (
-        <TabPane tab={`执行节点 (${agents.length})`} itemKey="nodes">
+        <TabPane tab={`${isAdmin ? '执行节点' : '我的执行节点'} (${agents.length})`} itemKey="nodes">
+          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Banner
+              type="info"
+              fullMode={false}
+              style={{ flex: 1, minWidth: 280 }}
+              description={
+                isAdmin
+                  ? '管理员视图：可查看全部用户的执行节点并调整节点归属用户；普通成员仅能看到并在本人名下的终端节点上执行工作流（每人支持接入多台终端）。'
+                  : '当前仅展示您本人名下的执行节点（单账号支持接入多台电脑/终端）。执行工作流、终端操作与工作区同步均严格限定在您自己的节点上，不可加载他人节点。'
+              }
+            />
+            {isAdmin && allUsers.length > 0 && (
+              <Select
+                style={{ width: 220 }}
+                filter
+                showClear
+                placeholder="按所属用户筛选节点..."
+                value={ownerFilter}
+                onChange={(v) => setOwnerFilter(v ? Number(v) : undefined)}
+                optionList={allUsers.map((u) => ({
+                  value: u.id,
+                  label: `${u.nickname || u.username} (${u.username})`,
+                }))}
+              />
+            )}
+          </div>
           <Table
             rowKey="agent_id"
             dataSource={agents}
@@ -129,11 +300,60 @@ export const NodesAndGovernancePage: React.FC = () => {
                   <div>
                     <strong>{r.name}</strong>{' '}
                     <Tag size="small" color={r.online ? 'green' : 'grey'}>{r.online ? '在线' : '离线'}</Tag>
+                    {user?.id && r.owner_id === user.id && (
+                      <>
+                        {' '}
+                        <Tag size="small" color="blue">我的节点</Tag>
+                      </>
+                    )}
                     <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
                       <code>{r.agent_id}</code> · {r.os}/{r.arch} · {r.remote_ip || '-'}
                     </div>
                   </div>
                 ),
+              },
+              {
+                title: '所属用户',
+                width: isAdmin ? 200 : 150,
+                render: (_, r) => {
+                  const display = r.owner_nickname || r.owner_username || (r.owner_id ? `用户 #${r.owner_id}` : '未分配');
+                  if (isAdmin && allUsers.length > 0) {
+                    return (
+                      <Select
+                        size="small"
+                        filter
+                        style={{ width: 175 }}
+                        value={r.owner_id || undefined}
+                        placeholder="选择归属用户"
+                        onChange={(v) => {
+                          if (!v) return;
+                          v1Api
+                            .updateAgent(r.agent_id, { owner_id: Number(v) })
+                            .then(() => {
+                              Toast.success('已更新节点所属用户');
+                              loadAll();
+                            });
+                        }}
+                        optionList={allUsers.map((u) => ({
+                          value: u.id,
+                          label: `${u.nickname || u.username} (${u.username})`,
+                        }))}
+                      />
+                    );
+                  }
+                  return (
+                    <Space spacing={4}>
+                      <Tag size="small" color={r.owner_id === user?.id ? 'blue' : 'grey'} type="light">
+                        {display}
+                      </Tag>
+                      {r.owner_username && r.owner_username !== r.owner_nickname && (
+                        <Typography.Text type="tertiary" size="small">
+                          ({r.owner_username})
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  );
+                },
               },
               {
                 title: '资源监控',
@@ -150,6 +370,7 @@ export const NodesAndGovernancePage: React.FC = () => {
                 render: (_, r) => (
                   <Switch
                     checked={r.enabled}
+                    disabled={!canEditNode(r)}
                     onChange={(v) => v1Api.updateAgent(r.agent_id, { enabled: v }).then(loadAll)}
                   />
                 ),
@@ -159,6 +380,7 @@ export const NodesAndGovernancePage: React.FC = () => {
                 render: (_, r) => (
                   <Switch
                     checked={r.remote_only}
+                    disabled={!canEditNode(r)}
                     onChange={(v) => v1Api.updateAgent(r.agent_id, { remote_only: v }).then(loadAll)}
                   />
                 ),
@@ -168,6 +390,7 @@ export const NodesAndGovernancePage: React.FC = () => {
                 render: (_, r) => (
                   <Switch
                     checked={r.api_access_enabled}
+                    disabled={!canEditNode(r)}
                     onChange={(v) => v1Api.updateAgent(r.agent_id, { api_access_enabled: v }).then(loadAll)}
                   />
                 ),
@@ -175,27 +398,67 @@ export const NodesAndGovernancePage: React.FC = () => {
               {
                 title: '操作',
                 width: 90,
-                render: (_, r) => (
-                  <Popconfirm title="确认移除该节点？" onConfirm={() => v1Api.deleteAgent(r.agent_id).then(loadAll)}>
-                    <Button size="small" type="danger" icon={<IconDelete />} />
-                  </Popconfirm>
-                ),
+                render: (_, r) =>
+                  canEditNode(r) ? (
+                    <Popconfirm title="确认移除该节点？" onConfirm={() => v1Api.deleteAgent(r.agent_id).then(loadAll)}>
+                      <Button size="small" type="danger" icon={<IconDelete />} />
+                    </Popconfirm>
+                  ) : (
+                    <Typography.Text type="tertiary" size="small">只读</Typography.Text>
+                  ),
               },
             ]}
           />
         </TabPane>
-        )}
 
         {/* Tab 2: Enrollment Codes */}
-        {canManageNodes && (
         <TabPane tab={`对接码与安装指引 (${codes.length})`} itemKey="codes">
-          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <Typography.Text type="secondary">
-              生成对接码后，在目标 Windows / Linux / macOS 机器执行下方命令即可自动换取长期设备凭据并建立 WSS 隧道。
+              生成对接码后，先下载对应系统的 Agent 客户端，再在目标 Windows / macOS / Linux 机器执行下方命令即可自动换取长期设备凭据并建立 WSS 隧道。
             </Typography.Text>
-            <Button theme="solid" icon={<IconPlus />} onClick={() => setCodeModal(true)}>
-              生成对接码
-            </Button>
+            <Space wrap style={{ flexShrink: 0 }}>
+              <Select
+                value={agentTarget}
+                style={{ width: 205 }}
+                onChange={(val) => {
+                  manualTargetRef.current = true;
+                  setAgentTarget(val as AgentTargetKey);
+                }}
+                optionList={AGENT_TARGETS.map((t) => {
+                  const info = downloadMap[t.key];
+                  const suffix =
+                    info?.available && info.size_bytes > 0
+                      ? ` · ${formatSizeMB(info.size_bytes)}`
+                      : info && !info.available
+                        ? ' (未部署)'
+                        : '';
+                  return { value: t.key, label: `${t.label}${suffix}` };
+                })}
+              />
+              <Tooltip
+                content={
+                  currentDownload && !currentDownload.available
+                    ? `服务端暂未部署 ${currentTargetMeta.fileName}`
+                    : `下载 ${currentTargetMeta.fileName}${currentDownload?.size_bytes ? ` (${formatSizeMB(currentDownload.size_bytes)})` : ''}`
+                }
+              >
+                <span>
+                  <Button
+                    icon={<IconDownload />}
+                    type="primary"
+                    theme="light"
+                    disabled={Boolean(currentDownload && !currentDownload.available)}
+                    onClick={handleDownloadAgent}
+                  >
+                    下载 {currentTargetMeta.shortLabel} Agent
+                  </Button>
+                </span>
+              </Tooltip>
+              <Button theme="solid" icon={<IconPlus />} onClick={() => setCodeModal(true)}>
+                生成对接码
+              </Button>
+            </Space>
           </div>
 
           <Table
@@ -204,15 +467,34 @@ export const NodesAndGovernancePage: React.FC = () => {
             pagination={false}
             columns={[
               { title: '对接码', dataIndex: 'code', render: (v) => <code>{v}</code> },
+              {
+                title: '所属用户',
+                width: 150,
+                render: (_, r) => {
+                  const label = r.creator_nickname || r.creator_username || (r.created_by ? `用户 #${r.created_by}` : '-');
+                  return (
+                    <Space spacing={4}>
+                      <Tag size="small" color={r.created_by === user?.id ? 'blue' : 'grey'} type="light">
+                        {label}
+                      </Tag>
+                      {r.created_by === user?.id && (
+                        <Typography.Text type="tertiary" size="small">
+                          我
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  );
+                },
+              },
               { title: '备注', dataIndex: 'remark' },
               { title: '已绑定 / 上限', render: (_, r) => `${r.bound_count} / ${r.max_bind || '不限'}` },
               {
-                title: '一键上线命令 (Windows / Linux)',
+                title: `一键上线命令 (${currentTargetMeta.shortLabel})`,
                 render: (_, r) => {
-                  const cmd = `.\\aidev-agent.exe -server ${serverURL} -enroll ${r.code}`;
+                  const cmd = buildAgentEnrollCmd(agentTarget, serverURL, r.code);
                   return (
-                    <Space>
-                      <code style={{ fontSize: 12 }}>{cmd}</code>
+                    <Space align="center">
+                      <code style={{ fontSize: 12, wordBreak: 'break-all' }}>{cmd}</code>
                       <Button size="small" icon={<IconCopy />} onClick={() => copyText(cmd)} />
                     </Space>
                   );
@@ -230,7 +512,6 @@ export const NodesAndGovernancePage: React.FC = () => {
             ]}
           />
         </TabPane>
-        )}
 
         {/* Tab 3: Global Rules CLAUDE.md */}
         {canGov && (
@@ -464,7 +745,7 @@ export const NodesAndGovernancePage: React.FC = () => {
       >
         <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
           <Input value={codeRemark} onChange={setCodeRemark} placeholder="备注（如：研发 01 号开发机）" />
-          <div>最大绑定台数（0 为不限）</div>
+          <div>最大绑定台数（0 为不限，支持同一人在多台终端复用）</div>
           <InputNumber value={codeMaxBind} min={0} onChange={(v) => setCodeMaxBind(Number(v))} />
         </Space>
       </Modal>

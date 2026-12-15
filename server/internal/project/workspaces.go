@@ -65,20 +65,27 @@ func (h *Handler) ListWorkspaces(c *gin.Context) {
 	}
 
 	var nodes []model.AgentNode
-	_ = h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true).Order("id ASC").Find(&nodes).Error
+	nodeQ := h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true)
+	_ = nodeQ.Order("id ASC").Find(&nodes).Error
 	nodeMap := make(map[string]model.AgentNode, len(nodes))
 	type agentOpt struct {
-		AgentID  string `json:"agent_id"`
-		Name     string `json:"name"`
-		Hostname string `json:"hostname"`
-		OS       string `json:"os"`
-		OwnerID  uint64 `json:"owner_id"`
-		IsMine   bool   `json:"is_mine"`
-		Online   bool   `json:"online"`
+		AgentID       string `json:"agent_id"`
+		Name          string `json:"name"`
+		Hostname      string `json:"hostname"`
+		OS            string `json:"os"`
+		OwnerID       uint64 `json:"owner_id"`
+		OwnerUsername string `json:"owner_username"`
+		OwnerNickname string `json:"owner_nickname"`
+		IsMine        bool   `json:"is_mine"`
+		Online        bool   `json:"online"`
 	}
 	availAgents := make([]agentOpt, 0, len(nodes))
 	for _, n := range nodes {
 		nodeMap[n.AgentID] = n
+		// Regular users can ONLY see/pick their own enrolled terminals (1..N); admin sees all.
+		if !p.IsSystemAdmin && n.OwnerID != p.User.ID {
+			continue
+		}
 		online := n.Online
 		if h.IsAgentOnline != nil {
 			online = h.IsAgentOnline(n.AgentID)
@@ -90,14 +97,17 @@ func (h *Handler) ListWorkspaces(c *gin.Context) {
 		if name == "" {
 			name = n.AgentID
 		}
+		ownerU := userMap[n.OwnerID]
 		availAgents = append(availAgents, agentOpt{
-			AgentID:  n.AgentID,
-			Name:     name,
-			Hostname: n.Hostname,
-			OS:       n.OS,
-			OwnerID:  n.OwnerID,
-			IsMine:   n.OwnerID == p.User.ID,
-			Online:   online,
+			AgentID:       n.AgentID,
+			Name:          name,
+			Hostname:      n.Hostname,
+			OS:            n.OS,
+			OwnerID:       n.OwnerID,
+			OwnerUsername: ownerU.Username,
+			OwnerNickname: ownerU.Nickname,
+			IsMine:        n.OwnerID == p.User.ID,
+			Online:        online,
 		})
 	}
 	sort.SliceStable(availAgents, func(i, j int) bool {
@@ -215,6 +225,10 @@ func (h *Handler) UpsertMyWorkspace(c *gin.Context) {
 	var node model.AgentNode
 	if err := h.db.Where("tenant_id = ? AND agent_id = ?", p.User.TenantID, agentID).First(&node).Error; err != nil {
 		httpx.BadRequest(c, "所选执行节点不存在")
+		return
+	}
+	if !p.IsSystemAdmin && node.OwnerID != p.User.ID {
+		httpx.Forbidden(c, "只能绑定自己名下的执行节点，不可选择他人的终端")
 		return
 	}
 

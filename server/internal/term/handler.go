@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -20,33 +22,42 @@ import (
 )
 
 type Handler struct {
-	db        *gorm.DB
-	hub       *Hub
-	authSvc   *auth.Service
-	audit     *auth.AuditLogger
-	telemetry store.TelemetryStore
+	db          *gorm.DB
+	hub         *Hub
+	authSvc     *auth.Service
+	audit       *auth.AuditLogger
+	telemetry   store.TelemetryStore
+	agentBinDir string
+	webDistDir  string
 }
 
 func NewHandler(db *gorm.DB, hub *Hub, authSvc *auth.Service, audit *auth.AuditLogger, telemetry store.TelemetryStore) *Handler {
 	return &Handler{db: db, hub: hub, authSvc: authSvc, audit: audit, telemetry: telemetry}
 }
 
+func (h *Handler) SetAgentBinDir(dir, webDistDir string) {
+	h.agentBinDir = strings.TrimSpace(dir)
+	h.webDistDir = strings.TrimSpace(webDistDir)
+}
+
 func (h *Handler) RegisterPublicRoutes(api *gin.RouterGroup) {
 	api.POST("/term/enroll", h.enrollAgent)
 	api.GET("/term/agent-ws", h.agentWS)
 	api.GET("/term/ws/:agentId/:name", h.browserWS)
+	api.GET("/term/agent-downloads", h.listAgentDownloads)
+	api.GET("/term/agent-downloads/:target", h.downloadAgentBinary)
 }
 
 func (h *Handler) RegisterProtectedRoutes(api *gin.RouterGroup) {
-	// Enrollment Codes & Node Administration
-	api.GET("/term/access-codes", auth.RequireGlobalPerm(auth.PermNodeManage), h.listAccessCodes)
-	api.POST("/term/access-codes", auth.RequireGlobalPerm(auth.PermNodeManage), h.createAccessCode)
-	api.DELETE("/term/access-codes/:id", auth.RequireGlobalPerm(auth.PermNodeManage), h.deleteAccessCode)
+	// Enrollment Codes & Node Administration (all logged-in users can manage their own codes/nodes; node:manage can manage all tenant nodes/codes)
+	api.GET("/term/access-codes", h.listAccessCodes)
+	api.POST("/term/access-codes", h.createAccessCode)
+	api.DELETE("/term/access-codes/:id", h.deleteAccessCode)
 
-	// Agent Nodes (GET list allowed for SmartChat/Term users; edit/delete requires node:manage)
+	// Agent Nodes (GET list allowed for all logged-in users; edit/delete allowed for node owner or node:manage)
 	api.GET("/term/agents", h.listAgents)
-	api.PUT("/term/agents/:agentId", auth.RequireGlobalPerm(auth.PermNodeManage), h.updateAgent)
-	api.DELETE("/term/agents/:agentId", auth.RequireGlobalPerm(auth.PermNodeManage), h.deleteAgent)
+	api.PUT("/term/agents/:agentId", h.updateAgent)
+	api.DELETE("/term/agents/:agentId", h.deleteAgent)
 	api.GET("/term/agents/:agentId/metrics", auth.RequireGlobalPerm(auth.PermTermList), h.agentMetrics)
 
 	// Remote File Browser
@@ -92,16 +103,72 @@ func hashToken(tok string) string {
 
 // ==================== Enrollment & Agent WS ====================
 
+func canManageAllNodes(p *auth.Principal) bool {
+	return p != nil && p.IsSystemAdmin
+}
+
+func (h *Handler) loadUserMap(tenantID uint64) map[uint64]model.User {
+	var users []model.User
+	_ = h.db.Select("id, username, nickname").Where("tenant_id = ?", tenantID).Find(&users).Error
+	m := make(map[uint64]model.User, len(users))
+	for _, u := range users {
+		m[u.ID] = u
+	}
+	return m
+}
+
+func (h *Handler) ownedAgentIDs(p *auth.Principal) []string {
+	var ids []string
+	_ = h.db.Model(&model.AgentNode{}).
+		Where("tenant_id = ? AND owner_id = ?", p.User.TenantID, p.User.ID).
+		Pluck("agent_id", &ids).Error
+	return ids
+}
+
+func (h *Handler) canAccessAgent(p *auth.Principal, agentID string) bool {
+	if canManageAllNodes(p) {
+		return true
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return false
+	}
+	var cnt int64
+	_ = h.db.Model(&model.AgentNode{}).
+		Where("tenant_id = ? AND agent_id = ? AND owner_id = ?", p.User.TenantID, agentID, p.User.ID).
+		Count(&cnt).Error
+	return cnt > 0
+}
+
 func (h *Handler) listAccessCodes(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var codes []model.EnrollmentCode
-	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("id DESC").Find(&codes).Error
+	q := h.db.Where("tenant_id = ?", p.User.TenantID)
+	if !canManageAllNodes(p) {
+		q = q.Where("created_by = ?", p.User.ID)
+	}
+	_ = q.Order("id DESC").Find(&codes).Error
+	userMap := h.loadUserMap(p.User.TenantID)
+	type codeRow struct {
+		model.EnrollmentCode
+		CreatorUsername string `json:"creator_username"`
+		CreatorNickname string `json:"creator_nickname"`
+	}
+	out := make([]codeRow, 0, len(codes))
+	for _, ec := range codes {
+		u := userMap[ec.CreatedBy]
+		out = append(out, codeRow{
+			EnrollmentCode:  ec,
+			CreatorUsername: u.Username,
+			CreatorNickname: u.Nickname,
+		})
+	}
 	scheme := "http"
 	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
 		scheme = "https"
 	}
 	serverURL := fmt.Sprintf("%s://%s", scheme, c.Request.Host)
-	httpx.OK(c, gin.H{"items": codes, "server_url": serverURL})
+	httpx.OK(c, gin.H{"items": out, "server_url": serverURL})
 }
 
 func (h *Handler) createAccessCode(c *gin.Context) {
@@ -134,8 +201,18 @@ func (h *Handler) createAccessCode(c *gin.Context) {
 }
 
 func (h *Handler) deleteAccessCode(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	_ = h.db.Delete(&model.EnrollmentCode{}, id).Error
+	var ec model.EnrollmentCode
+	if err := h.db.Where("id = ? AND tenant_id = ?", id, p.User.TenantID).First(&ec).Error; err != nil {
+		httpx.NotFound(c, "对接码不存在")
+		return
+	}
+	if !canManageAllNodes(p) && ec.CreatedBy != p.User.ID {
+		httpx.Forbidden(c, "无权删除他人的对接码")
+		return
+	}
+	_ = h.db.Delete(&model.EnrollmentCode{}, ec.ID).Error
 	httpx.OK(c, gin.H{"deleted": id})
 }
 
@@ -282,6 +359,10 @@ func (h *Handler) browserWS(c *gin.Context) {
 
 	agentID := c.Param("agentId")
 	sessName := c.Param("name")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权连接他人名下的终端节点")
+		return
+	}
 
 	conn, err := wsUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -335,23 +416,52 @@ func (h *Handler) browserWS(c *gin.Context) {
 func (h *Handler) listAgents(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var nodes []model.AgentNode
-	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("online DESC, id DESC").Find(&nodes).Error
+	q := h.db.Where("tenant_id = ?", p.User.TenantID)
+	if !canManageAllNodes(p) {
+		q = q.Where("owner_id = ?", p.User.ID)
+	} else if oidStr := strings.TrimSpace(c.Query("owner_id")); oidStr != "" {
+		if oid, err := strconv.ParseUint(oidStr, 10, 64); err == nil && oid > 0 {
+			q = q.Where("owner_id = ?", oid)
+		}
+	}
+	_ = q.Order("online DESC, id DESC").Find(&nodes).Error
+	userMap := h.loadUserMap(p.User.TenantID)
+	type agentRow struct {
+		model.AgentNode
+		OwnerUsername string `json:"owner_username"`
+		OwnerNickname string `json:"owner_nickname"`
+		IsMine        bool   `json:"is_mine"`
+	}
+	out := make([]agentRow, 0, len(nodes))
 	for i := range nodes {
 		nodes[i].Online = h.hub.IsAgentOnline(nodes[i].AgentID)
+		u := userMap[nodes[i].OwnerID]
+		out = append(out, agentRow{
+			AgentNode:     nodes[i],
+			OwnerUsername: u.Username,
+			OwnerNickname: u.Nickname,
+			IsMine:        nodes[i].OwnerID == p.User.ID,
+		})
 	}
-	httpx.OK(c, gin.H{"items": nodes})
+	httpx.OK(c, gin.H{"items": out})
 }
 
 func (h *Handler) updateAgent(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
 	var node model.AgentNode
-	if err := h.db.Where("agent_id = ?", agentID).First(&node).Error; err != nil {
+	if err := h.db.Where("agent_id = ? AND tenant_id = ?", agentID, p.User.TenantID).First(&node).Error; err != nil {
 		httpx.NotFound(c, "节点不存在")
+		return
+	}
+	if !canManageAllNodes(p) && node.OwnerID != p.User.ID {
+		httpx.Forbidden(c, "仅节点所有者或管理员可修改该节点")
 		return
 	}
 	var req struct {
 		Name              *string  `json:"name"`
 		GroupName         *string  `json:"group_name"`
+		OwnerID           *uint64  `json:"owner_id"`
 		Enabled           *bool    `json:"enabled"`
 		RemoteOnly        *bool    `json:"remote_only"`
 		MaxConcurrency    *int     `json:"max_concurrency"`
@@ -362,6 +472,19 @@ func (h *Handler) updateAgent(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "参数无效")
 		return
+	}
+	if req.OwnerID != nil && *req.OwnerID != node.OwnerID {
+		if !canManageAllNodes(p) {
+			httpx.Forbidden(c, "仅系统管理员可调整节点归属用户")
+			return
+		}
+		var targetUser model.User
+		if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, *req.OwnerID).First(&targetUser).Error; err != nil {
+			httpx.BadRequest(c, "目标归属用户不存在")
+			return
+		}
+		node.OwnerID = targetUser.ID
+		h.audit.Record(c, "term", "agent_reassign_owner", fmt.Sprintf("将节点 %s (%s) 归属用户调整为 %s (%s)", node.Name, node.AgentID, targetUser.Nickname, targetUser.Username), auth.SensitiveConfig)
 	}
 	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
 		node.Name = strings.TrimSpace(*req.Name)
@@ -392,15 +515,29 @@ func (h *Handler) updateAgent(c *gin.Context) {
 }
 
 func (h *Handler) deleteAgent(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
-	_ = h.db.Where("agent_id = ?", agentID).Delete(&model.AgentNode{}).Error
-	_ = h.db.Where("agent_id = ?", agentID).Delete(&model.TermSession{}).Error
+	var node model.AgentNode
+	if err := h.db.Where("agent_id = ? AND tenant_id = ?", agentID, p.User.TenantID).First(&node).Error; err != nil {
+		httpx.NotFound(c, "节点不存在")
+		return
+	}
+	if !canManageAllNodes(p) && node.OwnerID != p.User.ID {
+		httpx.Forbidden(c, "仅节点所有者或管理员可移除该节点")
+		return
+	}
+	_ = h.db.Where("agent_id = ? AND tenant_id = ?", agentID, p.User.TenantID).Delete(&model.AgentNode{}).Error
+	_ = h.db.Where("agent_id = ? AND tenant_id = ?", agentID, p.User.TenantID).Delete(&model.TermSession{}).Error
 	httpx.OK(c, gin.H{"deleted": agentID})
 }
 
 func (h *Handler) agentMetrics(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权查看他人名下的执行节点监控")
+		return
+	}
 	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "6"))
 	if hours <= 0 || hours > 168 {
 		hours = 6
@@ -412,7 +549,12 @@ func (h *Handler) agentMetrics(c *gin.Context) {
 // ==================== Remote File Browser ====================
 
 func (h *Handler) fsList(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权访问他人名下的执行节点文件系统")
+		return
+	}
 	dir := c.DefaultQuery("path", ".")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
@@ -427,7 +569,12 @@ func (h *Handler) fsList(c *gin.Context) {
 }
 
 func (h *Handler) fsRead(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权访问他人名下的执行节点文件系统")
+		return
+	}
 	path := c.Query("path")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
@@ -442,7 +589,12 @@ func (h *Handler) fsRead(c *gin.Context) {
 }
 
 func (h *Handler) fsWrite(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权修改他人名下的执行节点文件系统")
+		return
+	}
 	var req struct {
 		Path    string `json:"path" binding:"required"`
 		Content string `json:"content"`
@@ -464,7 +616,12 @@ func (h *Handler) fsWrite(c *gin.Context) {
 }
 
 func (h *Handler) fsMkdir(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权操作他人名下的执行节点文件系统")
+		return
+	}
 	var req struct {
 		Path string `json:"path" binding:"required"`
 	}
@@ -587,7 +744,19 @@ func (h *Handler) enrichSessions(items []model.TermSession) {
 func (h *Handler) listSessions(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	q := h.db.Where("tenant_id = ? AND status != ?", p.User.TenantID, "closed")
+	if !canManageAllNodes(p) {
+		myAgents := h.ownedAgentIDs(p)
+		if len(myAgents) == 0 {
+			httpx.OK(c, gin.H{"items": []model.TermSession{}})
+			return
+		}
+		q = q.Where("agent_id IN ?", myAgents)
+	}
 	if aid := strings.TrimSpace(c.Query("agent_id")); aid != "" {
+		if !h.canAccessAgent(p, aid) {
+			httpx.OK(c, gin.H{"items": []model.TermSession{}})
+			return
+		}
 		q = q.Where("agent_id = ?", aid)
 	}
 	var items []model.TermSession
@@ -612,6 +781,10 @@ func (h *Handler) createSession(c *gin.Context) {
 		httpx.BadRequest(c, "请选择节点")
 		return
 	}
+	if !h.canAccessAgent(p, req.AgentID) {
+		httpx.Forbidden(c, "只能在自己名下的执行节点上创建终端会话")
+		return
+	}
 	sess, err := h.hub.EnsureSession(p.User.TenantID, p.User.ID, req.ProjectID, req.RequirementID, req.AgentID, req.Name, req.Workdir, req.InitScript, nil)
 	if err != nil {
 		httpx.InternalError(c, err.Error())
@@ -626,6 +799,11 @@ func (h *Handler) createSession(c *gin.Context) {
 }
 
 func (h *Handler) updateSessionNote(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	if !h.canAccessAgent(p, c.Param("agentId")) {
+		httpx.Forbidden(c, "无权操作他人名下的终端会话")
+		return
+	}
 	var req struct {
 		Note    string `json:"note"`
 		GroupID uint64 `json:"group_id"`
@@ -640,7 +818,12 @@ func (h *Handler) updateSessionNote(c *gin.Context) {
 }
 
 func (h *Handler) restartSession(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID, name := c.Param("agentId"), c.Param("name")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权操作他人名下的终端会话")
+		return
+	}
 	h.hub.ClearScreen(agentID, name)
 	h.hub.SetActivePreset(agentID, name, 0)
 	_ = h.hub.SendFireAndForget(agentID, "session_restart", name, nil)
@@ -648,20 +831,35 @@ func (h *Handler) restartSession(c *gin.Context) {
 }
 
 func (h *Handler) clearSession(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID, name := c.Param("agentId"), c.Param("name")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权操作他人名下的终端会话")
+		return
+	}
 	h.hub.ClearScreen(agentID, name)
-	_ = h.hub.SendPTYInput(auth.MustPrincipal(c).User.TenantID, agentID, name, "\x0c")
+	_ = h.hub.SendPTYInput(p.User.TenantID, agentID, name, "\x0c")
 	httpx.OK(c, gin.H{"cleared": true})
 }
 
 func (h *Handler) closeSession(c *gin.Context) {
+	p := auth.MustPrincipal(c)
 	agentID, name := c.Param("agentId"), c.Param("name")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权操作他人名下的终端会话")
+		return
+	}
 	h.hub.CloseSession(agentID, name, "用户手动关闭终端会话")
 	httpx.OK(c, gin.H{"closed": true})
 }
 
 func (h *Handler) sendSessionInput(c *gin.Context) {
 	p := auth.MustPrincipal(c)
+	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权操作他人名下的终端会话")
+		return
+	}
 	var req struct {
 		Text      string `json:"text"`
 		SendEnter bool   `json:"send_enter"`
@@ -674,27 +872,60 @@ func (h *Handler) sendSessionInput(c *gin.Context) {
 	if req.SendEnter && !strings.HasSuffix(data, "\n") && !strings.HasSuffix(data, "\r") {
 		data += "\r"
 	}
-	err := h.hub.SendPTYInput(p.User.TenantID, c.Param("agentId"), c.Param("name"), data)
+	err := h.hub.SendPTYInput(p.User.TenantID, agentID, c.Param("name"), data)
 	httpx.OK(c, gin.H{"sent": err == nil, "note": errStr(err)})
 }
 
 func (h *Handler) readSessionScreen(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	agentID := c.Param("agentId")
+	if !h.canAccessAgent(p, agentID) {
+		httpx.Forbidden(c, "无权查看他人名下的终端屏幕")
+		return
+	}
 	lines, _ := strconv.Atoi(c.DefaultQuery("lines", "120"))
-	txt := h.hub.ReadScreen(c.Param("agentId"), c.Param("name"), lines)
+	txt := h.hub.ReadScreen(agentID, c.Param("name"), lines)
 	httpx.OK(c, gin.H{"screen": txt})
 }
 
 func (h *Handler) searchSessions(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	kw := strings.TrimSpace(c.Query("q"))
-	items, _ := h.telemetry.SearchTermLogs(c.Request.Context(), p.User.TenantID, c.Query("agent_id"), c.Query("session_name"), kw, 100)
+	reqAgent := strings.TrimSpace(c.Query("agent_id"))
+	if reqAgent != "" && !h.canAccessAgent(p, reqAgent) {
+		httpx.OK(c, gin.H{"items": []any{}})
+		return
+	}
+	items, _ := h.telemetry.SearchTermLogs(c.Request.Context(), p.User.TenantID, reqAgent, c.Query("session_name"), kw, 100)
+	if !canManageAllNodes(p) {
+		allowed := map[string]bool{}
+		for _, id := range h.ownedAgentIDs(p) {
+			allowed[id] = true
+		}
+		filtered := items[:0]
+		for _, it := range items {
+			if allowed[it.AgentID] {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
 	httpx.OK(c, gin.H{"items": items})
 }
 
 func (h *Handler) pipeline(c *gin.Context) {
 	p := auth.MustPrincipal(c)
+	q := h.db.Where("tenant_id = ? AND status = ?", p.User.TenantID, "active")
+	if !canManageAllNodes(p) {
+		myAgents := h.ownedAgentIDs(p)
+		if len(myAgents) == 0 {
+			httpx.OK(c, gin.H{"items": []model.TermSession{}})
+			return
+		}
+		q = q.Where("agent_id IN ?", myAgents)
+	}
 	var sessions []model.TermSession
-	_ = h.db.Where("tenant_id = ? AND status = ?", p.User.TenantID, "active").Order("cli_state_since ASC").Find(&sessions).Error
+	_ = q.Order("cli_state_since ASC").Find(&sessions).Error
 	// Priority order: asking -> waiting -> error -> working -> idle -> done
 	priority := map[string]int{"asking": 1, "waiting": 2, "error": 3, "working": 4, "idle": 5, "done": 6}
 	for i := 0; i < len(sessions); i++ {
@@ -863,6 +1094,10 @@ func (h *Handler) sendPresetToSession(c *gin.Context) {
 		httpx.BadRequest(c, "请指定目标会话")
 		return
 	}
+	if !h.canAccessAgent(p, req.AgentID) {
+		httpx.Forbidden(c, "无权向他人名下的终端会话发送预设脚本")
+		return
+	}
 	data := item.Content
 	// Substitute dynamic project/session placeholders ({{workdir}}, {{project_name}}, {{test_env_url}})
 	var sess model.TermSession
@@ -923,6 +1158,10 @@ func (h *Handler) createTimedInput(c *gin.Context) {
 		httpx.BadRequest(c, "参数无效")
 		return
 	}
+	if !h.canAccessAgent(p, req.AgentID) {
+		httpx.Forbidden(c, "无权向他人名下的终端节点创建定时输入")
+		return
+	}
 	execAt := time.Now().Add(time.Duration(req.DelaySeconds) * time.Second)
 	if req.ExecuteAt != "" {
 		if t, err := time.Parse(time.RFC3339, req.ExecuteAt); err == nil {
@@ -954,4 +1193,123 @@ func errStr(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// ==================== Agent Binary Downloads ====================
+
+type AgentDownloadSpec struct {
+	Target   string `json:"target"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Label    string `json:"label"`
+	FileName string `json:"file_name"`
+}
+
+type AgentDownloadItem struct {
+	AgentDownloadSpec
+	Available   bool   `json:"available"`
+	SizeBytes   int64  `json:"size_bytes"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+	DownloadURL string `json:"download_url"`
+}
+
+var agentDownloadCatalog = []AgentDownloadSpec{
+	{Target: "windows-amd64", OS: "windows", Arch: "amd64", Label: "Windows (64位)", FileName: "aidev-agent.exe"},
+	{Target: "darwin-arm64", OS: "darwin", Arch: "arm64", Label: "macOS (M系列)", FileName: "aidev-agent-darwin-arm64"},
+	{Target: "darwin-amd64", OS: "darwin", Arch: "amd64", Label: "macOS (Intel)", FileName: "aidev-agent-darwin-amd64"},
+	{Target: "linux-amd64", OS: "linux", Arch: "amd64", Label: "Linux (64位)", FileName: "aidev-agent-linux-amd64"},
+}
+
+func lookupAgentDownloadSpec(rawTarget string) (AgentDownloadSpec, bool) {
+	key := strings.ToLower(strings.TrimSpace(rawTarget))
+	switch key {
+	case "windows", "win", "win64", "windows-amd64", "aidev-agent.exe":
+		key = "windows-amd64"
+	case "darwin-arm64", "macos-arm64", "macos", "darwin", "mac", "ios", "aidev-agent-darwin-arm64":
+		key = "darwin-arm64"
+	case "darwin-amd64", "macos-amd64", "macos-intel", "mac-intel", "aidev-agent-darwin-amd64":
+		key = "darwin-amd64"
+	case "linux", "linux-amd64", "aidev-agent-linux-amd64":
+		key = "linux-amd64"
+	}
+	for _, spec := range agentDownloadCatalog {
+		if spec.Target == key {
+			return spec, true
+		}
+	}
+	return AgentDownloadSpec{}, false
+}
+
+func (h *Handler) candidateAgentDirs() []string {
+	var raw []string
+	if h.agentBinDir != "" {
+		raw = append(raw, h.agentBinDir)
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		raw = append(raw, filepath.Join(exeDir, "agents"), filepath.Join(exeDir, "..", "agent"))
+	}
+	raw = append(raw, "./agents", "../agent")
+	if h.webDistDir != "" {
+		raw = append(raw, filepath.Join(h.webDistDir, "agents"))
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, d := range raw {
+		clean := filepath.Clean(d)
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func (h *Handler) resolveAgentBinary(fileName string) (string, os.FileInfo, bool) {
+	safeName := filepath.Base(strings.TrimSpace(fileName))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return "", nil, false
+	}
+	for _, dir := range h.candidateAgentDirs() {
+		full := filepath.Join(dir, safeName)
+		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Size() > 0 {
+			return full, info, true
+		}
+	}
+	return "", nil, false
+}
+
+func (h *Handler) listAgentDownloads(c *gin.Context) {
+	items := make([]AgentDownloadItem, 0, len(agentDownloadCatalog))
+	for _, spec := range agentDownloadCatalog {
+		item := AgentDownloadItem{
+			AgentDownloadSpec: spec,
+			DownloadURL:       "/api/v1/term/agent-downloads/" + spec.Target,
+		}
+		if _, info, ok := h.resolveAgentBinary(spec.FileName); ok {
+			item.Available = true
+			item.SizeBytes = info.Size()
+			item.UpdatedAt = info.ModTime().UTC().Format(time.RFC3339)
+		}
+		items = append(items, item)
+	}
+	httpx.OK(c, gin.H{"items": items})
+}
+
+func (h *Handler) downloadAgentBinary(c *gin.Context) {
+	spec, ok := lookupAgentDownloadSpec(c.Param("target"))
+	if !ok {
+		httpx.NotFound(c, "不支持的 Agent 平台类型")
+		return
+	}
+	fullPath, _, found := h.resolveAgentBinary(spec.FileName)
+	if !found {
+		httpx.NotFound(c, fmt.Sprintf("服务端尚未部署 %s 安装包（%s）", spec.Label, spec.FileName))
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", spec.FileName))
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.File(fullPath)
 }

@@ -27,6 +27,7 @@ type ServerConfig struct {
 	Addr         string `yaml:"addr"`
 	PlatformName string `yaml:"platform_name"`
 	WebDistDir   string `yaml:"web_dist_dir"`
+	AgentBinDir  string `yaml:"agent_bin_dir"`
 	Mode         string `yaml:"mode"` // debug | release
 	SeedDemo     bool   `yaml:"seed_demo"`
 }
@@ -129,6 +130,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("AIDEV_WEB_DIST"); v != "" {
 		cfg.Server.WebDistDir = v
+	}
+	if v := os.Getenv("AIDEV_AGENT_BIN_DIR"); v != "" {
+		cfg.Server.AgentBinDir = v
 	}
 	if v := os.Getenv("AIDEV_UPLOAD_DIR"); v != "" {
 		cfg.Upload.Dir = v

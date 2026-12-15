@@ -559,23 +559,34 @@ func (h *Handler) startTakeover(c *gin.Context) {
 	_ = h.db.Model(&reqObj).Update("ai_locked", false).Error
 
 	sessName := ""
-	agentID := body.AgentID
+	agentID := strings.TrimSpace(body.AgentID)
 	var bypassKeyPlain string
 	if body.Kind == "bypass" {
+		if agentID != "" && !p.IsSystemAdmin && !h.svc.IsAgentOwnedBy(p.User.TenantID, p.User.ID, agentID) {
+			httpx.Forbidden(c, "只能选择自己名下的执行节点开启旁路会话")
+			return
+		}
+		var proj model.Project
+		_ = h.db.First(&proj, reqObj.ProjectID).Error
+		bypassWorkdir := proj.LocalWorkdir
 		sessName = fmt.Sprintf("bypass-r%d-%d", reqID, now.Unix()%10000)
 		if agentID == "" {
-			var proj model.Project
-			_ = h.db.First(&proj, reqObj.ProjectID).Error
-			if aid, _, err := h.svc.ResolveOnlineAgentForProject(p.User.TenantID, &proj, "", ""); err == nil && aid != "" {
-				agentID = aid
+			if target, _, err := h.svc.ResolveOnlineTargetForUser(p.User.TenantID, p.User.ID, &proj, &reqObj, "", ""); err == nil && target.AgentID != "" {
+				agentID = target.AgentID
+				if strings.TrimSpace(target.Workdir) != "" {
+					bypassWorkdir = target.Workdir
+				}
+			}
+		} else {
+			t := h.svc.ResolveWorkspaceForUser(p.User.TenantID, p.User.ID, &proj, &reqObj, agentID)
+			if strings.TrimSpace(t.Workdir) != "" {
+				bypassWorkdir = t.Workdir
 			}
 		}
 		_, plain, _ := h.svc.IssueTempMCPKey(p.User.TenantID, p.User.ID, reqID, reqObj.ProjectID, "bypass_temp", sessName, 6*time.Hour)
 		bypassKeyPlain = plain
 		if agentID != "" && h.termHub != nil {
-			var proj model.Project
-			_ = h.db.First(&proj, reqObj.ProjectID).Error
-			_, _ = h.termHub.EnsureSession(p.User.TenantID, p.User.ID, reqObj.ProjectID, reqID, agentID, sessName, proj.LocalWorkdir, "", map[string]string{
+			_, _ = h.termHub.EnsureSession(p.User.TenantID, p.User.ID, reqObj.ProjectID, reqID, agentID, sessName, bypassWorkdir, "", map[string]string{
 				"AIDEV_MCP_KEY": plain,
 				"AIDEV_BYPASS":  "1",
 			})

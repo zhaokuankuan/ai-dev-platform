@@ -88,7 +88,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
       { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
-      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer />, perm: ['node:manage', 'node:governance'] },
+      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer /> },
       { key: '/mcp', text: 'MCP 接入', path: '/mcp', icon: <IconCode />, perm: 'mcp:use' },
     ],
   },
@@ -189,11 +189,12 @@ export const AppShell: React.FC = () => {
             if (!it.perm) return true;
             return Array.isArray(it.perm) ? it.perm.some((p) => hasPerm(p)) : hasPerm(it.perm);
           })
-          .map((it) =>
-            it.key === '/nodes' && !hasPerm('node:governance')
-              ? { ...it, text: '执行节点管理' }
-              : it
-          ),
+          .map((it) => {
+            if (it.key !== '/nodes') return it;
+            if (hasPerm('node:governance')) return it;
+            if (hasPerm('node:manage')) return { ...it, text: '执行节点管理' };
+            return { ...it, text: '我的执行节点' };
+          }),
       })).filter((g) => g.items.length > 0),
     [hasPerm]
   );
