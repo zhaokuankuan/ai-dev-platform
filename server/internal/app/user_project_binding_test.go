@@ -134,6 +134,10 @@ func TestUserProjectBindingAndProjectOwnerPerms(t *testing.T) {
 	if !aliceProjs.Items[0].CanManage || !aliceProjs.Items[0].CanEdit || !aliceProjs.Items[0].CanAssignMember {
 		t.Fatalf("expected proj_owner alice to have full manage flags on projA, got %+v", aliceProjs.Items[0])
 	}
+	// Ordinary developer (rd_member) must NOT be allowed to create new projects (admin-only by default).
+	if st := doJSON(aliceToken, "POST", "/api/v1/projects", map[string]any{"name": "UnauthorizedProj", "code": "unauth"}, nil); st != http.StatusForbidden {
+		t.Fatalf("expected rd_member alice POST /api/v1/projects to return 403, got HTTP %d", st)
+	}
 
 	// 6. Reassign alice via PUT /api/v1/users/:id/projects -> projA(proj_dev) + projB(proj_owner)
 	var setRes struct {

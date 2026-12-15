@@ -152,7 +152,7 @@ func PermissionTree() []PermissionNode {
 			Key: "group:project", Title: "项目管理", Scope: p,
 			Children: []PermissionNode{
 				leaf(PermProjectView, "项目管理-查看列表", g, ""),
-				leaf(PermProjectCreate, "项目管理-创建项目", g, ""),
+				leaf(PermProjectCreate, "项目管理-创建项目", g, RiskSystem),
 				leaf(PermProjectEdit, "项目管理-编辑项目", p, ""),
 				leaf(PermProjectEditAll, "项目管理-编辑全部项目", g, RiskCrossUser),
 				leaf(PermProjectAssignMember, "项目管理-分配成员", p, ""),

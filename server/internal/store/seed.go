@@ -41,7 +41,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		auth.PermReqSupplement, auth.PermReqEdit, auth.PermReqDelete, auth.PermReqRelease,
 		auth.PermReqTokenCost,
 		auth.PermDevView, auth.PermDevSplitModule, auth.PermDevStart, auth.PermDevUpdateProgress, auth.PermDevBackToPending,
-		auth.PermProjectView, auth.PermProjectCreate,
+		auth.PermProjectView,
 		auth.PermWorkflowView, auth.PermWorkflowRun, auth.PermMCPUse,
 		auth.PermTermList, auth.PermTermConnect, auth.PermNodeManage, auth.PermUsageView,
 	}
@@ -169,6 +169,35 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 			}
 		}
 		roleByCode[rd.Code] = r
+	}
+
+	// One-time migration: revoke project:create from builtin rd_member on existing installs
+	// so only system admins (or roles explicitly granted project:create later) can create projects.
+	const revokeRDCreateKey = "migration_revoke_rd_project_create_v1"
+	var migRec model.SystemSetting
+	if err := db.Where("key = ? AND tenant_id = ?", revokeRDCreateKey, model.DefaultTenantID).First(&migRec).Error; err == gorm.ErrRecordNotFound {
+		if rdRole, ok := roleByCode["rd_member"]; ok {
+			existing := auth.DecodeStringSlice(rdRole.PermissionsJSON)
+			filtered := make([]string, 0, len(existing))
+			removed := false
+			for _, k := range existing {
+				if k == auth.PermProjectCreate {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, k)
+			}
+			if removed {
+				pb, _ := json.Marshal(filtered)
+				_ = db.Model(&model.Role{}).Where("id = ?", rdRole.ID).Update("permissions_json", string(pb)).Error
+			}
+		}
+		_ = db.Create(&model.SystemSetting{
+			Key:       revokeRDCreateKey,
+			TenantID:  model.DefaultTenantID,
+			ValueJSON: `{"done":true}`,
+			UpdatedAt: time.Now(),
+		}).Error
 	}
 
 	// 3. Seed default admin user (admin / admin123)
