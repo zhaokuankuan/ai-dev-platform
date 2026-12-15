@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Banner,
   Button,
   ButtonGroup,
   Checkbox,
@@ -80,7 +81,12 @@ export const ProjectsPage: React.FC = () => {
   const { setSelectedProjectId } = useUIStore();
   const canCreateProj = hasPerm('project:create');
   const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
-  const canManageRow = (r: ProjectItem) => canEditProj || (!!user && r.created_by === user.id);
+  const canEditRow = (r: ProjectItem) =>
+    r.can_edit !== undefined ? r.can_edit : canEditProj || (!!user && r.created_by === user.id);
+  const canAssignMemberRow = (r: ProjectItem) =>
+    r.can_assign_member !== undefined ? r.can_assign_member : canEditProj || (!!user && r.created_by === user.id);
+  const canManageRow = (r: ProjectItem) =>
+    r.can_manage !== undefined ? r.can_manage : canEditRow(r) || canAssignMemberRow(r);
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [allProjects, setAllProjects] = useState<ProjectItem[]>([]);
   const [summary, setSummary] = useState<ProjectsSummary | null>(null);
@@ -822,10 +828,15 @@ export const ProjectsPage: React.FC = () => {
 
                   {/* Metrics Bar */}
                   <div className="proj-card-stats">
-                    <div className="proj-stat-cell">
-                      <span className="proj-stat-num">{r.member_count || 0}</span>
-                      <span className="proj-stat-lbl">成员</span>
-                    </div>
+                    <Tooltip content={canAssignMemberRow(r) ? '点击查看或添加项目成员' : '点击查看项目成员名单'}>
+                      <div
+                        className="proj-stat-cell proj-stat-cell-clickable"
+                        onClick={() => openManage(r, 'members')}
+                      >
+                        <span className="proj-stat-num">{r.member_count || 0}</span>
+                        <span className="proj-stat-lbl">成员 ↗</span>
+                      </div>
+                    </Tooltip>
                     <div className="proj-stat-cell">
                       <span className="proj-stat-num">{r.req_count || 0}</span>
                       <span className="proj-stat-lbl">总需求</span>
@@ -928,9 +939,11 @@ export const ProjectsPage: React.FC = () => {
                         <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                           治理与发布
                         </Button>
-                        <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                          编辑
-                        </Button>
+                        {canEditRow(r) && (
+                          <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                            编辑
+                          </Button>
+                        )}
                         {renderMoreMenu(r)}
                       </div>
                     )}
@@ -1037,13 +1050,22 @@ export const ProjectsPage: React.FC = () => {
             },
             {
               title: '成员 / 需求',
-              width: 105,
+              width: 115,
               render: (_, r) => (
                 <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-                  <div>{r.member_count || 0} 位成员</div>
-                  <Typography.Text type="tertiary" size="small">
-                    {r.req_count || 0} 条需求
+                  <Typography.Text
+                    link
+                    size="small"
+                    onClick={() => openManage(r, 'members')}
+                    style={{ cursor: 'pointer', fontWeight: 500 }}
+                  >
+                    {r.member_count || 0} 位成员
                   </Typography.Text>
+                  <div>
+                    <Typography.Text type="tertiary" size="small">
+                      {r.req_count || 0} 条需求
+                    </Typography.Text>
+                  </div>
                 </div>
               ),
             },
@@ -1072,9 +1094,11 @@ export const ProjectsPage: React.FC = () => {
                       <Button size="small" icon={<IconUserGroup />} theme="light" onClick={() => openManage(r)}>
                         治理与发布
                       </Button>
-                      <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
-                        编辑
-                      </Button>
+                      {canEditRow(r) && (
+                        <Button size="small" icon={<IconEdit />} theme="borderless" onClick={() => openEdit(r)}>
+                          编辑
+                        </Button>
+                      )}
                       {renderMoreMenu(r)}
                     </>
                   )}
@@ -1428,39 +1452,52 @@ export const ProjectsPage: React.FC = () => {
             </TabPane>
             <TabPane tab={`成员与双层权限 (${members.length})`} itemKey="members">
               <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Select
-                    multiple
-                    filter
-                    style={{ flex: 1 }}
-                    placeholder="选择要加入项目的成员"
-                    value={addUserIds}
-                    onChange={(v) => setAddUserIds(v as number[])}
-                    optionList={candidates.map((u) => ({ value: u.id, label: `${u.nickname} (${u.username})` }))}
+                {canAssignMemberRow(manageProj) ? (
+                  <>
+                    <Typography.Text type="tertiary" size="small">
+                      下方仅展示已启用且尚未加入本项目的账号；您也可前往「系统设置 → 用户管理」新建账号时直接勾选加入项目，或按用户维度批量分配。
+                    </Typography.Text>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <Select
+                        multiple
+                        filter
+                        style={{ flex: 1 }}
+                        placeholder={candidates.length > 0 ? '搜索并选择要加入项目的成员' : '当前所有启用用户均已在本项目中'}
+                        value={addUserIds}
+                        onChange={(v) => setAddUserIds(v as number[])}
+                        optionList={candidates.map((u) => ({ value: u.id, label: `${u.nickname} (${u.username})` }))}
+                      />
+                      <Select
+                        style={{ width: 150 }}
+                        value={addRoleId}
+                        onChange={(v) => setAddRoleId(Number(v))}
+                        optionList={[
+                          { value: 0, label: '沿用全局角色' },
+                          ...projectRoles.map((r) => ({ value: r.id, label: r.name })),
+                        ]}
+                      />
+                      <Button
+                        theme="solid"
+                        disabled={addUserIds.length === 0}
+                        onClick={async () => {
+                          await api.addMembers(manageProj.id, addUserIds, addRoleId);
+                          Toast.success('成员已添加');
+                          setAddUserIds([]);
+                          loadManageData(manageProj.id);
+                          load();
+                        }}
+                      >
+                        添加成员
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <Banner
+                    type="info"
+                    closeIcon={null}
+                    description="当前账号仅具备本项目成员查看权限；如需添加新成员或调整项目角色，请联系本项目负责人或系统管理员。"
                   />
-                  <Select
-                    style={{ width: 150 }}
-                    value={addRoleId}
-                    onChange={(v) => setAddRoleId(Number(v))}
-                    optionList={[
-                      { value: 0, label: '沿用全局角色' },
-                      ...projectRoles.map((r) => ({ value: r.id, label: r.name })),
-                    ]}
-                  />
-                  <Button
-                    theme="solid"
-                    disabled={addUserIds.length === 0}
-                    onClick={async () => {
-                      await api.addMembers(manageProj.id, addUserIds, addRoleId);
-                      Toast.success('成员已添加');
-                      setAddUserIds([]);
-                      loadManageData(manageProj.id);
-                      load();
-                    }}
-                  >
-                    添加成员
-                  </Button>
-                </div>
+                )}
 
                 <Table
                   size="small"
@@ -1477,6 +1514,7 @@ export const ProjectsPage: React.FC = () => {
                         <Select
                           size="small"
                           style={{ width: 150 }}
+                          disabled={!canAssignMemberRow(manageProj)}
                           value={m.project_role_id}
                           onChange={async (v) => {
                             await api.setMemberRole(manageProj.id, m.user_id, Number(v));
@@ -1497,6 +1535,7 @@ export const ProjectsPage: React.FC = () => {
                           size="small"
                           icon={<IconSetting />}
                           theme="light"
+                          disabled={!canAssignMemberRow(manageProj)}
                           onClick={() => {
                             setExtraTarget(m);
                             setExtraSelected(m.extra_perms || []);
@@ -1506,24 +1545,28 @@ export const ProjectsPage: React.FC = () => {
                         </Button>
                       ),
                     },
-                    {
-                      title: '操作',
-                      width: 70,
-                      render: (_, m) => (
-                        <Button
-                          size="small"
-                          type="danger"
-                          theme="borderless"
-                          icon={<IconDelete />}
-                          onClick={async () => {
-                            await api.removeMember(manageProj.id, m.user_id);
-                            Toast.success('已移出项目');
-                            loadManageData(manageProj.id);
-                            load();
-                          }}
-                        />
-                      ),
-                    },
+                    ...(canAssignMemberRow(manageProj)
+                      ? [
+                          {
+                            title: '操作',
+                            width: 70,
+                            render: (_: unknown, m: ProjectMemberView) => (
+                              <Button
+                                size="small"
+                                type="danger"
+                                theme="borderless"
+                                icon={<IconDelete />}
+                                onClick={async () => {
+                                  await api.removeMember(manageProj.id, m.user_id);
+                                  Toast.success('已移出项目');
+                                  loadManageData(manageProj.id);
+                                  load();
+                                }}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
                   ]}
                 />
               </div>

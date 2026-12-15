@@ -236,6 +236,9 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		PreferredAgentName   string `json:"preferred_agent_name"`
 		PreferredAgentOnline bool   `json:"preferred_agent_online"`
 		CreatorName          string `json:"creator_name"`
+		CanManage            bool   `json:"can_manage"`
+		CanEdit              bool   `json:"can_edit"`
+		CanAssignMember      bool   `json:"can_assign_member"`
 	}
 	userNames := h.loadUserNames(p.User.TenantID)
 	var agentNodes []model.AgentNode
@@ -296,6 +299,15 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		}
 		hydrateProjectFields(&proj)
 		proj.RepoMode = normalizeRepoMode(proj.RepoMode, int(repoCnt))
+		canAssignMember := h.authSvc.HasProjectPerm(p, proj.ID, auth.PermProjectAssignMember)
+		canEdit := h.authSvc.HasProjectPerm(p, proj.ID, auth.PermProjectEdit) || proj.CreatedBy == p.User.ID
+		canManage := canEdit || canAssignMember || h.authSvc.HasAnyProjectPerm(
+			p, proj.ID,
+			auth.PermProjectMemberRole,
+			auth.PermProjectFeatureCategory,
+			auth.PermProjectFuncArea,
+			auth.PermProjectArchive,
+		)
 		items = append(items, projectRow{
 			Project:              proj,
 			MemberCount:          mc,
@@ -310,6 +322,9 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			PreferredAgentName:   agentNameMap[proj.PreferredAgentID],
 			PreferredAgentOnline: agentOnline,
 			CreatorName:          userNames[proj.CreatedBy],
+			CanManage:            canManage,
+			CanEdit:              canEdit,
+			CanAssignMember:      canAssignMember,
 		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": len(items), "summary": summary})

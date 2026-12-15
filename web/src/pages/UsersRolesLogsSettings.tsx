@@ -15,10 +15,11 @@ import {
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconBolt, IconDelete, IconEdit, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
-import { api, OpLogItem, PermissionNode, RoleItem, UserItem } from '../api/client';
+import { IconBolt, IconDelete, IconEdit, IconFolder, IconPlus, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
+import { api, OpLogItem, PermissionNode, ProjectItem, RoleItem, UserItem } from '../api/client';
 import { IMChannelItem, v1Api } from '../api/v1';
 import { formatDateTime } from '../constants/requirement';
 import { AvatarPickerModal, UserAvatar } from '../components/AvatarPickerModal';
@@ -30,24 +31,39 @@ import { useAuthStore } from '../stores/authStore';
 export const UsersPage: React.FC = () => {
   const [items, setItems] = useState<UserItem[]>([]);
   const [roles, setRoles] = useState<{ id: number; name: string }[]>([]);
+  const [projectRoles, setProjectRoles] = useState<{ id: number; name: string }[]>([]);
+  const [allProjects, setAllProjects] = useState<ProjectItem[]>([]);
   const [keyword, setKeyword] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // Create user modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [username, setUsername] = useState('');
   const [nickname, setNickname] = useState('');
   const [password, setPassword] = useState('');
   const [roleId, setRoleId] = useState<number | undefined>(undefined);
+  const [createProjectIds, setCreateProjectIds] = useState<number[]>([]);
+  const [createProjRoleId, setCreateProjRoleId] = useState<number>(0);
+
+  // Assign projects modal state
+  const [assignUser, setAssignUser] = useState<UserItem | null>(null);
+  const [assignRoleMap, setAssignRoleMap] = useState<Record<number, number>>({});
+  const [assignKeyword, setAssignKeyword] = useState('');
+  const [assignSaving, setAssignSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, rOpts] = await Promise.all([
+      const [uRes, rOpts, prOpts, pRes] = await Promise.all([
         api.listUsers({ keyword: keyword.trim() || undefined }),
         api.roleOptions(1),
+        api.roleOptions(2).catch(() => []),
+        api.listProjects().catch(() => ({ items: [] as ProjectItem[], total: 0 })),
       ]);
       setItems(uRes.items);
       setRoles(rOpts);
+      setProjectRoles(prOpts);
+      setAllProjects(pRes.items || []);
       if (!roleId && rOpts.length > 0) setRoleId(rOpts.find((r) => r.name.includes('研发'))?.id || rOpts[0].id);
     } finally {
       setLoading(false);
@@ -57,6 +73,55 @@ export const UsersPage: React.FC = () => {
   useEffect(() => {
     load();
   }, [load]);
+
+  const assignableProjects = allProjects.filter((p) => p.can_assign_member !== false);
+
+  const openAssignProjects = (u: UserItem) => {
+    const nextMap: Record<number, number> = {};
+    (u.projects || []).forEach((b) => {
+      nextMap[b.project_id] = b.project_role_id || 0;
+    });
+    setAssignRoleMap(nextMap);
+    setAssignKeyword('');
+    setAssignUser(u);
+  };
+
+  const toggleProjectAssign = (pid: number, checked: boolean) => {
+    setAssignRoleMap((prev) => {
+      const next = { ...prev };
+      if (checked) {
+        if (!(pid in next)) next[pid] = 0;
+      } else {
+        delete next[pid];
+      }
+      return next;
+    });
+  };
+
+  const handleSaveUserProjects = async () => {
+    if (!assignUser) return;
+    setAssignSaving(true);
+    try {
+      const bindings = Object.entries(assignRoleMap).map(([pid, prid]) => ({
+        project_id: Number(pid),
+        project_role_id: Number(prid) || 0,
+      }));
+      await api.setUserProjects(assignUser.id, bindings);
+      Toast.success(`已更新「${assignUser.nickname}」的项目归属（共 ${bindings.length} 个项目）`);
+      setAssignUser(null);
+      load();
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
+  const filteredAssignProjects = assignableProjects.filter((p) => {
+    const kw = assignKeyword.trim().toLowerCase();
+    if (!kw) return true;
+    return p.name.toLowerCase().includes(kw) || (p.code || '').toLowerCase().includes(kw);
+  });
+
+  const activeAssignableProjects = assignableProjects.filter((p) => p.status === 1);
 
   return (
     <div>
@@ -69,7 +134,17 @@ export const UsersPage: React.FC = () => {
         </Space>
         <Space>
           <Button icon={<IconRefresh />} onClick={load} loading={loading}>刷新</Button>
-          <Button theme="solid" icon={<IconPlus />} onClick={() => setCreateOpen(true)}>新建用户</Button>
+          <Button
+            theme="solid"
+            icon={<IconPlus />}
+            onClick={() => {
+              setCreateProjectIds([]);
+              setCreateProjRoleId(0);
+              setCreateOpen(true);
+            }}
+          >
+            新建用户
+          </Button>
         </Space>
       </div>
 
@@ -78,27 +153,29 @@ export const UsersPage: React.FC = () => {
         rowKey="id"
         dataSource={items}
         pagination={false}
+        scroll={{ x: 1080 }}
         columns={[
-          { title: 'ID', dataIndex: 'id', width: 65 },
-          { title: '登录名', dataIndex: 'username' },
+          { title: 'ID', dataIndex: 'id', width: 54 },
+          { title: '登录名', dataIndex: 'username', width: 115 },
           {
             title: '昵称',
             dataIndex: 'nickname',
+            width: 215,
             render: (v, r) => (
-              <Space>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                 <UserAvatar avatar={r.avatar} nickname={v} size="extra-small" />
                 <b>{v}</b>
                 {r.is_seed_admin && <Tag size="small" color="blue">种子管理员</Tag>}
-              </Space>
+              </div>
             ),
           },
           {
             title: '全局角色',
-            width: 180,
+            width: 155,
             render: (_, u) => (
               <Select
                 size="small"
-                style={{ width: 150 }}
+                style={{ width: 138 }}
                 disabled={u.is_seed_admin}
                 value={u.role_id}
                 onChange={async (v) => {
@@ -111,18 +188,84 @@ export const UsersPage: React.FC = () => {
             ),
           },
           {
+            title: '所属项目',
+            render: (_, u) => {
+              const projs = u.projects || [];
+              const isAdminRole = u.is_seed_admin || u.role_name === '系统管理员';
+              if (projs.length === 0) {
+                return (
+                  <Space spacing={6} wrap>
+                    {isAdminRole ? (
+                      <Tag size="small" color="purple" type="light">全站项目可见</Tag>
+                    ) : (
+                      <Typography.Text
+                        type="tertiary"
+                        size="small"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => openAssignProjects(u)}
+                      >
+                        未绑定项目（点击分配）
+                      </Typography.Text>
+                    )}
+                  </Space>
+                );
+              }
+              const visible = projs.slice(0, 3);
+              const extra = projs.length - visible.length;
+              return (
+                <div
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: 4, cursor: 'pointer', alignItems: 'center' }}
+                  onClick={() => openAssignProjects(u)}
+                  title="点击调整所属项目与项目角色"
+                >
+                  {visible.map((p) => (
+                    <Tag key={p.project_id} size="small" color={p.project_status === 1 ? 'blue' : 'grey'} type="light">
+                      {p.project_name}
+                      {p.project_role_name ? ` · ${p.project_role_name}` : ''}
+                    </Tag>
+                  ))}
+                  {extra > 0 && (
+                    <Tooltip
+                      content={projs
+                        .slice(3)
+                        .map((p) => `${p.project_name}${p.project_role_name ? ` (${p.project_role_name})` : ''}`)
+                        .join('、')}
+                    >
+                      <Tag size="small" color="cyan" type="light">
+                        +{extra}
+                      </Tag>
+                    </Tooltip>
+                  )}
+                </div>
+              );
+            },
+          },
+          {
             title: '状态',
-            width: 100,
+            width: 72,
             render: (_, u) => (
               <Tag color={u.status === 1 ? 'green' : 'red'}>{u.status === 1 ? '启用' : '禁用'}</Tag>
             ),
           },
-          { title: '最近登录', dataIndex: 'last_login_at', width: 150, render: (v) => formatDateTime(v) },
+          {
+            title: '最近登录',
+            dataIndex: 'last_login_at',
+            width: 140,
+            render: (v) => <span style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>{formatDateTime(v)}</span>,
+          },
           {
             title: '操作',
-            width: 160,
+            width: 165,
             render: (_, u) => (
-              <Space>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+                <Button
+                  size="small"
+                  icon={<IconFolder />}
+                  theme="light"
+                  onClick={() => openAssignProjects(u)}
+                >
+                  分配项目
+                </Button>
                 <Button
                   size="small"
                   disabled={u.is_seed_admin}
@@ -136,7 +279,7 @@ export const UsersPage: React.FC = () => {
                 >
                   {u.status === 1 ? '禁用' : '启用'}
                 </Button>
-              </Space>
+              </div>
             ),
           },
         ]}
@@ -145,18 +288,32 @@ export const UsersPage: React.FC = () => {
       <Modal
         title="新建用户"
         visible={createOpen}
+        width={520}
         onCancel={() => setCreateOpen(false)}
         onOk={async () => {
           if (!username.trim() || password.length < 6 || !roleId) {
             Toast.warning('请填写完整用户名、密码（≥6位）与角色');
             return;
           }
-          await api.createUser({ username: username.trim(), nickname: nickname.trim() || username.trim(), password, role_id: roleId });
-          Toast.success('用户已创建');
+          await api.createUser({
+            username: username.trim(),
+            nickname: nickname.trim() || username.trim(),
+            password,
+            role_id: roleId,
+            project_ids: createProjectIds,
+            project_role_id: createProjRoleId,
+          });
+          Toast.success(
+            createProjectIds.length > 0
+              ? `用户已创建并加入 ${createProjectIds.length} 个项目`
+              : '用户已创建',
+          );
           setCreateOpen(false);
           setUsername('');
           setNickname('');
           setPassword('');
+          setCreateProjectIds([]);
+          setCreateProjRoleId(0);
           load();
         }}
       >
@@ -171,7 +328,167 @@ export const UsersPage: React.FC = () => {
             onChange={(v) => setRoleId(Number(v))}
             optionList={roles.map((r) => ({ value: r.id, label: r.name }))}
           />
+          <div
+            style={{
+              marginTop: 4,
+              padding: 12,
+              borderRadius: 8,
+              border: '1px solid var(--semi-color-border)',
+              background: 'var(--app-subtle-bg)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+              同步加入项目（可选 · 非管理员需加入项目后才可见）
+            </div>
+            <Select
+              multiple
+              filter
+              style={{ width: '100%' }}
+              placeholder={activeAssignableProjects.length > 0 ? '选择该用户直接加入的项目（可多选）' : '暂无可分配的进行中项目'}
+              value={createProjectIds}
+              onChange={(v) => setCreateProjectIds(v as number[])}
+              optionList={activeAssignableProjects.map((p) => ({
+                value: p.id,
+                label: p.code ? `${p.name} (${p.code})` : p.name,
+              }))}
+            />
+            {createProjectIds.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Typography.Text type="tertiary" size="small" style={{ whiteSpace: 'nowrap' }}>
+                  项目内角色：
+                </Typography.Text>
+                <Select
+                  size="small"
+                  style={{ flex: 1 }}
+                  value={createProjRoleId}
+                  onChange={(v) => setCreateProjRoleId(Number(v))}
+                  optionList={[
+                    { value: 0, label: '沿用全局角色（推荐）' },
+                    ...projectRoles.map((r) => ({ value: r.id, label: r.name })),
+                  ]}
+                />
+              </div>
+            )}
+          </div>
         </div>
+      </Modal>
+
+      <Modal
+        title={assignUser ? `分配项目：${assignUser.nickname} (${assignUser.username})` : '分配项目'}
+        visible={!!assignUser}
+        width={620}
+        confirmLoading={assignSaving}
+        onCancel={() => setAssignUser(null)}
+        onOk={handleSaveUserProjects}
+      >
+        {assignUser && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Input
+                size="small"
+                showClear
+                placeholder="筛选项目名称或代号..."
+                value={assignKeyword}
+                onChange={setAssignKeyword}
+                style={{ width: 220 }}
+              />
+              <Space spacing={6}>
+                <Tag color="blue" type="light">
+                  已选 {Object.keys(assignRoleMap).length} 个项目
+                </Tag>
+                <Button
+                  size="small"
+                  theme="light"
+                  onClick={() => {
+                    const next: Record<number, number> = { ...assignRoleMap };
+                    activeAssignableProjects.forEach((p) => {
+                      if (!(p.id in next)) next[p.id] = 0;
+                    });
+                    setAssignRoleMap(next);
+                  }}
+                >
+                  全选进行中
+                </Button>
+                <Button size="small" theme="borderless" type="tertiary" onClick={() => setAssignRoleMap({})}>
+                  清空
+                </Button>
+              </Space>
+            </div>
+            <Typography.Text type="tertiary" size="small">
+              勾选即加入对应项目；可按项目单独指定项目角色（如「项目负责人」拥有该项目拉人与管理权限），留空则沿用全局角色。
+            </Typography.Text>
+            <div
+              style={{
+                maxHeight: 360,
+                overflowY: 'auto',
+                border: '1px solid var(--semi-color-border)',
+                borderRadius: 8,
+              }}
+            >
+              {filteredAssignProjects.length === 0 ? (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--semi-color-text-2)', fontSize: 13 }}>
+                  暂无可分配项目
+                </div>
+              ) : (
+                filteredAssignProjects.map((proj, idx) => {
+                  const checked = proj.id in assignRoleMap;
+                  return (
+                    <div
+                      key={proj.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '10px 12px',
+                        borderBottom: idx === filteredAssignProjects.length - 1 ? 'none' : '1px solid var(--semi-color-border)',
+                        background: checked ? 'var(--semi-color-primary-light-default)' : 'transparent',
+                      }}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onChange={(e) => toggleProjectAssign(proj.id, !!e.target.checked)}
+                      >
+                        <Space spacing={6}>
+                          <span style={{ fontWeight: 600 }}>{proj.name}</span>
+                          {proj.code && (
+                            <Tag size="small" color="grey" type="light">
+                              {proj.code}
+                            </Tag>
+                          )}
+                          {proj.status !== 1 && (
+                            <Tag size="small" color="amber" type="light">
+                              已归档
+                            </Tag>
+                          )}
+                        </Space>
+                      </Checkbox>
+                      <Select
+                        size="small"
+                        disabled={!checked}
+                        style={{ width: 155 }}
+                        value={checked ? assignRoleMap[proj.id] : 0}
+                        onChange={(v) =>
+                          setAssignRoleMap((prev) => ({
+                            ...prev,
+                            [proj.id]: Number(v),
+                          }))
+                        }
+                        optionList={[
+                          { value: 0, label: '沿用全局角色' },
+                          ...projectRoles.map((r) => ({ value: r.id, label: r.name })),
+                        ]}
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

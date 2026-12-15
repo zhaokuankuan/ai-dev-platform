@@ -51,6 +51,7 @@ func (h *Handler) RegisterProtectedRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/users/:id/status", RequireGlobalPerm(PermUserManage), h.UpdateUserStatus)
 	rg.PUT("/users/:id/nickname", RequireGlobalPerm(PermUserManage), h.UpdateUserNickname)
 	rg.PUT("/users/:id/remark", RequireGlobalPerm(PermUserManage), h.UpdateUserRemark)
+	rg.PUT("/users/:id/projects", RequireGlobalPerm(PermUserManage), h.SetUserProjects)
 	rg.POST("/users/:id/reset-password", RequireGlobalPerm(PermUserManage), h.ResetUserPassword)
 
 	// Roles
@@ -512,6 +513,85 @@ func (h *Handler) UpdateMyPassword(c *gin.Context) {
 
 // ==================== Users ====================
 
+type userProjectBinding struct {
+	ProjectID       uint64 `json:"project_id"`
+	ProjectName     string `json:"project_name"`
+	ProjectCode     string `json:"project_code"`
+	ProjectStatus   int    `json:"project_status"`
+	ProjectRoleID   uint64 `json:"project_role_id"`
+	ProjectRoleName string `json:"project_role_name"`
+}
+
+type userProjectBindingInput struct {
+	ProjectID     uint64 `json:"project_id"`
+	ProjectRoleID uint64 `json:"project_role_id"`
+}
+
+func (h *Handler) loadUserProjectBindingsMap(tenantID uint64, roleNameMap map[uint64]string) map[uint64][]userProjectBinding {
+	var projects []model.Project
+	_ = h.db.Select("id, name, code, status").Where("tenant_id = ?", tenantID).Find(&projects).Error
+	projMap := make(map[uint64]model.Project, len(projects))
+	for _, pr := range projects {
+		projMap[pr.ID] = pr
+	}
+	var memberships []model.ProjectMember
+	_ = h.db.Where("tenant_id = ?", tenantID).Order("project_id ASC, id ASC").Find(&memberships).Error
+	res := make(map[uint64][]userProjectBinding)
+	for _, m := range memberships {
+		pr, ok := projMap[m.ProjectID]
+		if !ok {
+			continue
+		}
+		res[m.UserID] = append(res[m.UserID], userProjectBinding{
+			ProjectID:       m.ProjectID,
+			ProjectName:     pr.Name,
+			ProjectCode:     pr.Code,
+			ProjectStatus:   pr.Status,
+			ProjectRoleID:   m.ProjectRoleID,
+			ProjectRoleName: roleNameMap[m.ProjectRoleID],
+		})
+	}
+	return res
+}
+
+func (h *Handler) validateProjectBindings(p *Principal, raw []userProjectBindingInput) ([]userProjectBindingInput, map[uint64]string, error) {
+	if len(raw) == 0 {
+		return nil, map[uint64]string{}, nil
+	}
+	var projects []model.Project
+	_ = h.db.Select("id, name").Where("tenant_id = ?", p.User.TenantID).Find(&projects).Error
+	projNameMap := make(map[uint64]string, len(projects))
+	for _, pr := range projects {
+		projNameMap[pr.ID] = pr.Name
+	}
+	var projRoles []model.Role
+	_ = h.db.Select("id, name").Where("tenant_id = ? AND scope = ?", p.User.TenantID, model.RoleScopeProject).Find(&projRoles).Error
+	validProjRole := make(map[uint64]bool, len(projRoles))
+	for _, r := range projRoles {
+		validProjRole[r.ID] = true
+	}
+
+	seen := make(map[uint64]bool, len(raw))
+	cleaned := make([]userProjectBindingInput, 0, len(raw))
+	for _, item := range raw {
+		if item.ProjectID == 0 || seen[item.ProjectID] {
+			continue
+		}
+		if _, ok := projNameMap[item.ProjectID]; !ok {
+			return nil, nil, fmt.Errorf("项目 #%d 不存在", item.ProjectID)
+		}
+		if !p.IsSystemAdmin && !h.svc.HasProjectPerm(p, item.ProjectID, PermProjectAssignMember) {
+			return nil, nil, fmt.Errorf("缺少项目「%s」的成员分配权限", projNameMap[item.ProjectID])
+		}
+		if item.ProjectRoleID > 0 && !validProjRole[item.ProjectRoleID] {
+			return nil, nil, fmt.Errorf("角色 #%d 不是有效的项目角色", item.ProjectRoleID)
+		}
+		seen[item.ProjectID] = true
+		cleaned = append(cleaned, item)
+	}
+	return cleaned, projNameMap, nil
+}
+
 func (h *Handler) ListUsers(c *gin.Context) {
 	p := MustPrincipal(c)
 	keyword := strings.TrimSpace(c.Query("keyword"))
@@ -544,14 +624,26 @@ func (h *Handler) ListUsers(c *gin.Context) {
 	for _, r := range roles {
 		roleNameMap[r.ID] = r.Name
 	}
+	projBindingsMap := h.loadUserProjectBindingsMap(p.User.TenantID, roleNameMap)
 
 	type userRow struct {
 		model.User
-		RoleName string `json:"role_name"`
+		RoleName     string               `json:"role_name"`
+		Projects     []userProjectBinding `json:"projects"`
+		ProjectCount int                  `json:"project_count"`
 	}
 	items := make([]userRow, 0, len(users))
 	for _, u := range users {
-		items = append(items, userRow{User: u, RoleName: roleNameMap[u.RoleID]})
+		projs := projBindingsMap[u.ID]
+		if projs == nil {
+			projs = []userProjectBinding{}
+		}
+		items = append(items, userRow{
+			User:         u,
+			RoleName:     roleNameMap[u.RoleID],
+			Projects:     projs,
+			ProjectCount: len(projs),
+		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": len(items)})
 }
@@ -559,11 +651,14 @@ func (h *Handler) ListUsers(c *gin.Context) {
 func (h *Handler) CreateUser(c *gin.Context) {
 	p := MustPrincipal(c)
 	var req struct {
-		Username string `json:"username"`
-		Nickname string `json:"nickname"`
-		Password string `json:"password"`
-		RoleID   uint64 `json:"role_id"`
-		Remark   string `json:"remark"`
+		Username        string                    `json:"username"`
+		Nickname        string                    `json:"nickname"`
+		Password        string                    `json:"password"`
+		RoleID          uint64                    `json:"role_id"`
+		Remark          string                    `json:"remark"`
+		ProjectBindings []userProjectBindingInput `json:"project_bindings"`
+		ProjectIDs      []uint64                  `json:"project_ids"`
+		ProjectRoleID   uint64                    `json:"project_role_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "参数格式错误")
@@ -593,6 +688,22 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		httpx.BadRequest(c, "用户名已存在")
 		return
 	}
+
+	rawBindings := req.ProjectBindings
+	if len(rawBindings) == 0 && len(req.ProjectIDs) > 0 {
+		for _, pid := range req.ProjectIDs {
+			rawBindings = append(rawBindings, userProjectBindingInput{
+				ProjectID:     pid,
+				ProjectRoleID: req.ProjectRoleID,
+			})
+		}
+	}
+	bindings, projNameMap, err := h.validateProjectBindings(p, rawBindings)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+
 	hash, err := HashPassword(req.Password)
 	if err != nil {
 		httpx.InternalError(c, "加密失败")
@@ -608,12 +719,141 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		Status:       model.UserStatusActive,
 		Remark:       strings.TrimSpace(req.Remark),
 	}
-	if err := h.db.Create(&u).Error; err != nil {
+	now := time.Now()
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&u).Error; err != nil {
+			return err
+		}
+		for _, b := range bindings {
+			if err := tx.Create(&model.ProjectMember{
+				TenantID:      p.User.TenantID,
+				ProjectID:     b.ProjectID,
+				UserID:        u.ID,
+				ProjectRoleID: b.ProjectRoleID,
+				JoinedAt:      now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		httpx.InternalError(c, "创建用户失败")
 		return
 	}
-	h.audit.Record(c, "用户管理", "创建用户", fmt.Sprintf("创建用户 %s(%s)，角色：%s", u.Username, u.Nickname, role.Name), SensitiveUser)
+	auditNote := fmt.Sprintf("创建用户 %s(%s)，全局角色：%s", u.Username, u.Nickname, role.Name)
+	if len(bindings) > 0 {
+		names := make([]string, 0, len(bindings))
+		for _, b := range bindings {
+			names = append(names, projNameMap[b.ProjectID])
+		}
+		auditNote += fmt.Sprintf("，同步加入项目：%s", strings.Join(names, "、"))
+	}
+	h.audit.Record(c, "用户管理", "创建用户", auditNote, SensitiveUser)
 	httpx.OK(c, u)
+}
+
+func (h *Handler) SetUserProjects(c *gin.Context) {
+	p := MustPrincipal(c)
+	uid, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		httpx.BadRequest(c, "无效用户 ID")
+		return
+	}
+	var target model.User
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, uid).First(&target).Error; err != nil {
+		httpx.NotFound(c, "用户不存在")
+		return
+	}
+	var req struct {
+		Bindings []userProjectBindingInput `json:"bindings"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpx.BadRequest(c, "参数格式错误")
+		return
+	}
+	cleaned, projNameMap, err := h.validateProjectBindings(p, req.Bindings)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+
+	var existing []model.ProjectMember
+	_ = h.db.Where("tenant_id = ? AND user_id = ?", p.User.TenantID, target.ID).Find(&existing).Error
+	existingMap := make(map[uint64]model.ProjectMember, len(existing))
+	for _, em := range existing {
+		existingMap[em.ProjectID] = em
+	}
+	wantedMap := make(map[uint64]userProjectBindingInput, len(cleaned))
+	for _, b := range cleaned {
+		wantedMap[b.ProjectID] = b
+	}
+
+	// Ensure caller also has permission to remove memberships being dropped
+	for pid := range existingMap {
+		if _, keep := wantedMap[pid]; !keep {
+			if !p.IsSystemAdmin && !h.svc.HasProjectPerm(p, pid, PermProjectAssignMember) {
+				httpx.Forbidden(c, fmt.Sprintf("缺少移除项目 #%d 成员的权限", pid))
+				return
+			}
+		}
+	}
+
+	now := time.Now()
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		// Remove dropped memberships
+		for pid, em := range existingMap {
+			if _, keep := wantedMap[pid]; !keep {
+				if err := tx.Delete(&em).Error; err != nil {
+					return err
+				}
+			}
+		}
+		// Add new or update project_role_id (preserving extra_perms_json & joined_at)
+		for _, b := range cleaned {
+			if em, ok := existingMap[b.ProjectID]; ok {
+				if em.ProjectRoleID != b.ProjectRoleID {
+					if err := tx.Model(&model.ProjectMember{}).Where("id = ?", em.ID).Update("project_role_id", b.ProjectRoleID).Error; err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := tx.Create(&model.ProjectMember{
+					TenantID:      p.User.TenantID,
+					ProjectID:     b.ProjectID,
+					UserID:        target.ID,
+					ProjectRoleID: b.ProjectRoleID,
+					JoinedAt:      now,
+				}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		httpx.InternalError(c, "保存项目绑定失败")
+		return
+	}
+
+	var roles []model.Role
+	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Find(&roles).Error
+	roleNameMap := map[uint64]string{}
+	for _, r := range roles {
+		roleNameMap[r.ID] = r.Name
+	}
+	updated := h.loadUserProjectBindingsMap(p.User.TenantID, roleNameMap)[target.ID]
+	if updated == nil {
+		updated = []userProjectBinding{}
+	}
+	names := make([]string, 0, len(cleaned))
+	for _, b := range cleaned {
+		names = append(names, projNameMap[b.ProjectID])
+	}
+	summary := "已清空项目归属"
+	if len(names) > 0 {
+		summary = fmt.Sprintf("所属项目更新为：%s（共 %d 个）", strings.Join(names, "、"), len(names))
+	}
+	h.audit.Record(c, "用户管理", "分配项目", fmt.Sprintf("用户 %s(%s) %s", target.Username, target.Nickname, summary), SensitiveRole)
+	httpx.OK(c, gin.H{"projects": updated, "project_count": len(updated)})
 }
 
 func (h *Handler) checkCanAssignRole(p *Principal, role *model.Role) error {

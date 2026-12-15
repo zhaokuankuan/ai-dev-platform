@@ -1272,6 +1272,23 @@ body,
   gap: 2px;
 }
 
+.proj-stat-cell-clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.proj-stat-cell-clickable:hover {
+  background: var(--semi-color-primary-light-default);
+}
+
+.proj-stat-cell-clickable:hover .proj-stat-num,
+.proj-stat-cell-clickable:hover .proj-stat-lbl {
+  color: var(--semi-color-primary);
+}
+
 .proj-stat-num {
   font-size: 15px;
   font-weight: 700;

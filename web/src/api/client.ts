@@ -179,6 +179,9 @@ export interface ProjectItem {
   default_workflow_id?: number;
   created_by: number;
   creator_name?: string;
+  can_manage?: boolean;
+  can_edit?: boolean;
+  can_assign_member?: boolean;
   member_count?: number;
   req_count?: number;
   active_reqs?: number;
@@ -803,6 +806,15 @@ export interface RoleItem {
   user_count: number;
 }
 
+export interface UserProjectBinding {
+  project_id: number;
+  project_name: string;
+  project_code: string;
+  project_status: number;
+  project_role_id: number;
+  project_role_name: string;
+}
+
 export interface UserItem {
   id: number;
   username: string;
@@ -814,6 +826,8 @@ export interface UserItem {
   status: number;
   remark: string;
   is_seed_admin: boolean;
+  projects?: UserProjectBinding[];
+  project_count?: number;
   last_login_at?: string;
   created_at: string;
 }
@@ -1345,8 +1359,18 @@ export const api = {
   // Users & Roles
   listUsers: (params?: { keyword?: string; status?: number; role_id?: number }) =>
     http.get<never, { items: UserItem[]; total: number }>('/users', { params }),
-  createUser: (data: { username: string; nickname: string; password: string; role_id: number; remark?: string }) =>
-    http.post('/users', data),
+  createUser: (data: {
+    username: string;
+    nickname: string;
+    password: string;
+    role_id: number;
+    remark?: string;
+    project_ids?: number[];
+    project_role_id?: number;
+    project_bindings?: { project_id: number; project_role_id: number }[];
+  }) => http.post('/users', data),
+  setUserProjects: (id: number, bindings: { project_id: number; project_role_id: number }[]) =>
+    http.put<never, { projects: UserProjectBinding[]; project_count: number }>(`/users/${id}/projects`, { bindings }),
   updateUserRole: (id: number, role_id: number) => http.put(`/users/${id}/role`, { role_id }),
   updateUserStatus: (id: number, status: number) => http.put(`/users/${id}/status`, { status }),
   resetUserPassword: (id: number, password: string) => http.post(`/users/${id}/reset-password`, { password }),
