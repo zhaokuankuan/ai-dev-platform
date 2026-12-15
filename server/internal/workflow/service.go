@@ -1114,7 +1114,8 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 	}, nil
 }
 
-// AutoDeployTestEnvIfEnabled automatically launches/restarts the project's test environment when a requirement enters Testing.
+// AutoDeployTestEnvIfEnabled automatically merges any isolated requirement worktree/branch back
+// to the project's default branch and launches/restarts the project's test environment when a requirement enters Testing.
 func (s *Service) AutoDeployTestEnvIfEnabled(tenantID, userID uint64, userName string, reqID uint64, reason string) (map[string]any, error) {
 	var req model.Requirement
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&req).Error; err != nil {
@@ -1123,6 +1124,26 @@ func (s *Service) AutoDeployTestEnvIfEnabled(tenantID, userID uint64, userName s
 	var proj model.Project
 	if err := s.db.First(&proj, req.ProjectID).Error; err != nil {
 		return nil, nil
+	}
+	// Ensure isolated worktree/branch code is committed & merged into main before deploying test env
+	if _, mergeErr := s.EnsureWorktreeMergedForTesting(tenantID, userID, userName, proj.ID, req.ID); mergeErr != nil {
+		now := time.Now()
+		_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+			"test_status":     "unhealthy",
+			"test_status_msg": "测试部署前自动合并需求分支失败：" + mergeErr.Error(),
+			"test_checked_at": &now,
+		}).Error
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: req.ID,
+			ProjectID:     proj.ID,
+			Action:        "git_merge_conflict",
+			Note:          "测试环境自动部署中止（Worktree 自动合并失败）：" + mergeErr.Error(),
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     now,
+		}).Error
+		return nil, mergeErr
 	}
 	// Trigger any multi-environment cards bound to Testing status
 	go s.AutoDeployEnvsForStatus(tenantID, userID, userName, proj.ID, req.ID, model.ReqStatusTesting)

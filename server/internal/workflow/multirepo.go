@@ -371,7 +371,7 @@ func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, ma
 
 	// Single-repo backwards compatibility
 	if len(allRepos) == 0 && proj.RepoMode != "multi" {
-		return s.GetProjectGitDiff(tenantID, proj.ID, maxBytes)
+		return s.GetProjectGitDiffForReq(tenantID, proj.ID, reqID, maxBytes)
 	}
 	if len(allRepos) == 0 {
 		return map[string]any{
@@ -461,10 +461,15 @@ func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, ma
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "git_status_diff", "", map[string]any{
+			rpcPayload := map[string]any{
 				"repo_dir":       rp.LocalWorkdir,
+				"default_branch": rp.DefaultBranch,
 				"max_diff_bytes": perRepoMax,
-			})
+			}
+			if reqID > 0 && strings.TrimSpace(proj.ConcurrencyMode) == "worktree" {
+				rpcPayload["worktree_dir"] = joinRemotePath(rp.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+			}
+			raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "git_status_diff", "", rpcPayload)
 			if rpcErr != nil {
 				item.Error = rpcErr.Error()
 				results[i] = item
@@ -591,12 +596,20 @@ func (s *Service) CommitRequirementMultiRepo(tenantID, userID uint64, userName s
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "git_commit_push", "", map[string]any{
+		commitPayload := map[string]any{
 			"repo_dir": rp.LocalWorkdir,
 			"message":  message,
 			"push":     push,
 			"merge_to": targetBranch,
-		})
+		}
+		if reqID > 0 && (strings.TrimSpace(proj.ConcurrencyMode) == "worktree" || proj.GitBranchIsolate) {
+			commitPayload["source_branch"] = fmt.Sprintf("feat/req-%d", reqID)
+			if strings.TrimSpace(proj.ConcurrencyMode) == "worktree" {
+				commitPayload["worktree_dir"] = joinRemotePath(rp.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+				commitPayload["cleanup_worktree"] = targetBranch != ""
+			}
+		}
+		raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "git_commit_push", "", commitPayload)
 		cancel()
 		cr := commitRes{RepoID: rp.ID, RepoName: rp.Name, MergeTo: targetBranch}
 		if rpcErr != nil {

@@ -259,11 +259,13 @@ func (c *Client) handleFrame(f Frame) {
 
 	case "git_status_diff":
 		var p struct {
-			RepoDir      string `json:"repo_dir"`
-			MaxDiffBytes int    `json:"max_diff_bytes"`
+			RepoDir       string `json:"repo_dir"`
+			WorktreeDir   string `json:"worktree_dir"`
+			DefaultBranch string `json:"default_branch"`
+			MaxDiffBytes  int    `json:"max_diff_bytes"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.StatusAndDiff(p.RepoDir, p.MaxDiffBytes)
+		res, err := gitops.StatusAndDiff(p.RepoDir, p.WorktreeDir, p.DefaultBranch, p.MaxDiffBytes)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_init_repo":
@@ -279,13 +281,16 @@ func (c *Client) handleFrame(f Frame) {
 
 	case "git_commit_push":
 		var p struct {
-			RepoDir string `json:"repo_dir"`
-			Message string `json:"message"`
-			Push    bool   `json:"push"`
-			MergeTo string `json:"merge_to"`
+			RepoDir         string `json:"repo_dir"`
+			WorktreeDir     string `json:"worktree_dir"`
+			SourceBranch    string `json:"source_branch"`
+			Message         string `json:"message"`
+			Push            bool   `json:"push"`
+			MergeTo         string `json:"merge_to"`
+			CleanupWorktree bool   `json:"cleanup_worktree"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.CommitAndPush(p.RepoDir, p.Message, p.Push, p.MergeTo)
+		res, err := gitops.CommitAndPush(p.RepoDir, p.WorktreeDir, p.SourceBranch, p.Message, p.Push, p.MergeTo, p.CleanupWorktree)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_ensure_branch":

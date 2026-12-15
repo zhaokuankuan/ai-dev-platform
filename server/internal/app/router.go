@@ -138,6 +138,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		}
 	}
 	reqHandler.OnEnterTesting = autoDeployTest
+	reqHandler.OnPrepareRelease = wfSvc.EnsureWorktreeMergedForTesting
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
 	reqHandler.OnWorkflowRunsCompleted = wfSvc.OnRunsCompleted
 	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements

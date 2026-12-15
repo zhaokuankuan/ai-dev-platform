@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -37,7 +36,56 @@ func (s *Service) pickOnlineAgentForProject(tenantID uint64, preferSessName stri
 
 // ==================== Item 1: Git Diff, Commit, Push & Branch Isolation ====================
 
+// joinRemotePath joins path elements using the path separator of the remote Agent OS
+// (Windows backslash if base looks like a Windows path, otherwise POSIX slash).
+func joinRemotePath(base string, elems ...string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return ""
+	}
+	isWin := strings.Contains(base, `\`) || (len(base) >= 2 && base[1] == ':')
+	sep := "/"
+	if isWin {
+		sep = `\`
+	}
+	res := strings.TrimRight(base, `/\`)
+	for _, el := range elems {
+		el = strings.Trim(strings.TrimSpace(el), `/\`)
+		if el == "" {
+			continue
+		}
+		if isWin {
+			el = strings.ReplaceAll(el, "/", `\`)
+		} else {
+			el = strings.ReplaceAll(el, `\`, "/")
+		}
+		res += sep + el
+	}
+	return res
+}
+
+// resolveReqWorktree returns the expected isolated worktree directory and branch name for reqID
+// when the project uses worktree concurrency or branch isolation.
+func resolveReqWorktree(proj *model.Project, reqID uint64) (worktreeDir string, sourceBranch string) {
+	if proj == nil || reqID == 0 {
+		return "", ""
+	}
+	concMode := strings.TrimSpace(proj.ConcurrencyMode)
+	if concMode != "worktree" && !proj.GitBranchIsolate {
+		return "", ""
+	}
+	sourceBranch = fmt.Sprintf("feat/req-%d", reqID)
+	if concMode == "worktree" && strings.TrimSpace(proj.LocalWorkdir) != "" {
+		worktreeDir = joinRemotePath(proj.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+	}
+	return worktreeDir, sourceBranch
+}
+
 func (s *Service) GetProjectGitDiff(tenantID, projectID uint64, maxBytes int) (map[string]any, error) {
+	return s.GetProjectGitDiffForReq(tenantID, projectID, 0, maxBytes)
+}
+
+func (s *Service) GetProjectGitDiffForReq(tenantID, projectID, reqID uint64, maxBytes int) (map[string]any, error) {
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return nil, errors.New("项目不存在")
@@ -52,12 +100,18 @@ func (s *Service) GetProjectGitDiff(tenantID, projectID uint64, maxBytes int) (m
 		}
 		return nil, errors.New("当前无在线执行节点，无法读取代码变更")
 	}
+	wtDir, _ := resolveReqWorktree(&proj, reqID)
+	payload := map[string]any{
+		"repo_dir":       proj.LocalWorkdir,
+		"default_branch": proj.DefaultBranch,
+		"max_diff_bytes": maxBytes,
+	}
+	if wtDir != "" {
+		payload["worktree_dir"] = wtDir
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "git_status_diff", "", map[string]any{
-		"repo_dir":       proj.LocalWorkdir,
-		"max_diff_bytes": maxBytes,
-	})
+	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "git_status_diff", "", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -154,14 +208,23 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 			message = fmt.Sprintf("chore(%s): update via ai-dev-platform", proj.Name)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "git_commit_push", "", map[string]any{
+	wtDir, wtBranch := resolveReqWorktree(&proj, reqID)
+	payload := map[string]any{
 		"repo_dir": proj.LocalWorkdir,
 		"message":  message,
 		"push":     push,
 		"merge_to": mergeTo,
-	})
+	}
+	if wtDir != "" {
+		payload["worktree_dir"] = wtDir
+		payload["cleanup_worktree"] = strings.TrimSpace(mergeTo) != ""
+	}
+	if wtBranch != "" {
+		payload["source_branch"] = wtBranch
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "git_commit_push", "", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -170,25 +233,95 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 		return nil, err
 	}
 	if reqID > 0 {
-		note := fmt.Sprintf("Git 提交完成（分支 %v · Commit %v）", out["branch"], out["commit_hash"])
-		if out["merged"] == true {
-			note += fmt.Sprintf("，已合并至 %s", mergeTo)
+		committed, _ := out["committed"].(bool)
+		merged, _ := out["merged"].(bool)
+		cleaned, _ := out["worktree_cleaned"].(bool)
+		pushed, _ := out["pushed"].(bool)
+		if committed || merged || cleaned || pushed {
+			note := fmt.Sprintf("Git 交付完成（分支 %v · Commit %v）", out["branch"], out["commit_hash"])
+			if sb, ok := out["source_branch"].(string); ok && sb != "" && merged {
+				note += fmt.Sprintf("，已将 %s 合并至 %s", sb, mergeTo)
+			} else if merged {
+				note += fmt.Sprintf("，已合并至 %s", mergeTo)
+			}
+			if cleaned {
+				note += "，已自动清理隔离 Worktree"
+			}
+			if pushed {
+				note += "，已推送远端"
+			}
+			_ = s.db.Create(&model.RequirementLog{
+				TenantID:      tenantID,
+				RequirementID: reqID,
+				ProjectID:     proj.ID,
+				Action:        "git_commit",
+				Note:          note,
+				CreatedBy:     userID,
+				CreatedByName: userName,
+				CreatedAt:     time.Now(),
+			}).Error
 		}
-		if out["pushed"] == true {
-			note += "，已推送远端"
-		}
-		_ = s.db.Create(&model.RequirementLog{
-			TenantID:      tenantID,
-			RequirementID: reqID,
-			ProjectID:     proj.ID,
-			Action:        "git_commit",
-			Note:          note,
-			CreatedBy:     userID,
-			CreatedByName: userName,
-			CreatedAt:     time.Now(),
-		}).Error
 	}
 	return out, nil
+}
+
+// EnsureWorktreeMergedForTesting commits any pending changes inside a requirement's isolated worktree/branch
+// and merges them cleanly (--no-ff) back into the project's default branch before testing deployment.
+// Returns nil without error if the project does not use worktree/branch isolation or has nothing to merge.
+func (s *Service) EnsureWorktreeMergedForTesting(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error) {
+	if reqID == 0 || projectID == 0 {
+		return nil, nil
+	}
+	var proj model.Project
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(proj.ConcurrencyMode) != "worktree" && !proj.GitBranchIsolate {
+		return nil, nil
+	}
+	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	var req model.Requirement
+	msg := fmt.Sprintf("feat(req-%d): auto-merge for testing", reqID)
+	if s.db.First(&req, reqID).Error == nil && strings.TrimSpace(req.Title) != "" {
+		msg = fmt.Sprintf("feat(req-%d): %s", req.ID, req.Title)
+	}
+
+	var repoCnt int64
+	s.db.Model(&model.ProjectRepo{}).Where("tenant_id = ? AND project_id = ? AND enabled = ?", tenantID, proj.ID, true).Count(&repoCnt)
+	if repoCnt > 0 {
+		res, err := s.CommitRequirementMultiRepo(tenantID, userID, userName, reqID, nil, msg, false, true, "")
+		if err != nil {
+			return nil, err
+		}
+		// Check if any sub-repo reported a merge conflict error
+		if items, ok := res["results"]; ok {
+			b, _ := json.Marshal(items)
+			var parsed []struct {
+				RepoName string `json:"repo_name"`
+				Error    string `json:"error"`
+			}
+			if json.Unmarshal(b, &parsed) == nil {
+				var errs []string
+				for _, it := range parsed {
+					if strings.TrimSpace(it.Error) != "" {
+						errs = append(errs, fmt.Sprintf("[%s] %s", it.RepoName, it.Error))
+					}
+				}
+				if len(errs) > 0 {
+					return res, errors.New(strings.Join(errs, "；"))
+				}
+			}
+		}
+		return res, nil
+	}
+
+	if strings.TrimSpace(proj.LocalWorkdir) == "" {
+		return nil, nil
+	}
+	return s.CommitProjectGit(tenantID, userID, userName, proj.ID, reqID, msg, false, defaultBranch)
 }
 
 func (s *Service) EnsureReqBranch(tenantID uint64, proj *model.Project, reqID uint64, agentID string) (string, error) {
@@ -213,7 +346,7 @@ func (s *Service) PrepareWorktree(tenantID uint64, proj *model.Project, reqID ui
 		return "", "", errors.New("缺少本地代码目录或在线节点")
 	}
 	branch := fmt.Sprintf("feat/req-%d", reqID)
-	wtPath := filepath.Join(proj.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+	wtPath := joinRemotePath(proj.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "worktree_create", "", map[string]any{

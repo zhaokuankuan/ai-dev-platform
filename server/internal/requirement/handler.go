@@ -33,6 +33,7 @@ type Handler struct {
 	OnRequirementReady      func(tenantID, userID uint64, userName string, reqID uint64)
 	OnRequirementReadyForce func(tenantID, userID uint64, userName string, reqID uint64, force bool)
 	OnEnterTesting          func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnPrepareRelease        func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnWorkflowSlotFreed     func(tenantID, projectID uint64)
 	OnWorkflowRunsCompleted func(runs []model.WorkflowRun)
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
@@ -1121,6 +1122,12 @@ func (h *Handler) Release(c *gin.Context) {
 		Note string `json:"note"`
 	}
 	_ = c.ShouldBindJSON(&body)
+	if h.OnPrepareRelease != nil {
+		if _, err := h.OnPrepareRelease(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID); err != nil {
+			httpx.BadRequest(c, "发布前自动合并 Worktree/需求分支失败："+err.Error())
+			return
+		}
+	}
 	now := time.Now()
 	req.Status = model.ReqStatusTesting
 	req.ReleasedAt = &now
@@ -1178,10 +1185,13 @@ func (h *Handler) TestConfirm(c *gin.Context) {
 	var gitErr string
 	if body.AutoCommit && h.OnAutoCommit != nil {
 		mergeTo := ""
-		if body.MergeToDefault {
-			var proj model.Project
-			if h.db.First(&proj, req.ProjectID).Error == nil {
-				mergeTo = proj.DefaultBranch
+		var proj model.Project
+		if h.db.First(&proj, req.ProjectID).Error == nil {
+			if body.MergeToDefault || strings.TrimSpace(proj.ConcurrencyMode) == "worktree" || proj.GitBranchIsolate {
+				mergeTo = strings.TrimSpace(proj.DefaultBranch)
+				if mergeTo == "" {
+					mergeTo = "main"
+				}
 			}
 		}
 		if res, err := h.OnAutoCommit(p.User.TenantID, p.User.ID, p.User.Nickname, req.ProjectID, req.ID, body.CommitMessage, body.AutoPush, mergeTo); err != nil {
@@ -1426,6 +1436,12 @@ func (h *Handler) BatchRelease(c *gin.Context) {
 		if !h.authSvc.HasProjectPerm(p, r.ProjectID, auth.PermReqRelease) {
 			skipped = append(skipped, gin.H{"id": r.ID, "reason": "无权限"})
 			continue
+		}
+		if h.OnPrepareRelease != nil {
+			if _, err := h.OnPrepareRelease(p.User.TenantID, p.User.ID, p.User.Nickname, r.ProjectID, r.ID); err != nil {
+				skipped = append(skipped, gin.H{"id": r.ID, "reason": "合并分支冲突：" + err.Error()})
+				continue
+			}
 		}
 		r.Status = model.ReqStatusTesting
 		r.ReleasedAt = &now

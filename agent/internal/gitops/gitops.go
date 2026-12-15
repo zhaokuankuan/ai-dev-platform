@@ -21,13 +21,50 @@ func runGit(repoDir string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
+func ensureWorktreeGitExcluded(repoDir string) {
+	gitDir, err := runGit(repoDir, "rev-parse", "--git-common-dir")
+	if err != nil || strings.TrimSpace(gitDir) == "" {
+		return
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(repoDir, gitDir)
+	}
+	excludePath := filepath.Join(gitDir, "info", "exclude")
+	_ = os.MkdirAll(filepath.Dir(excludePath), 0o755)
+	existing, _ := os.ReadFile(excludePath)
+	content := string(existing)
+	if !strings.Contains(content, ".worktrees/") {
+		if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
+		content += ".worktrees/\n"
+		_ = os.WriteFile(excludePath, []byte(content), 0o644)
+	}
+}
+
 func CreateWorktree(repoDir, worktreePath, branch string) (map[string]any, error) {
 	if repoDir == "" {
 		repoDir = "."
 	}
+	ensureWorktreeGitExcluded(repoDir)
 	fullTarget := worktreePath
 	if !filepath.IsAbs(fullTarget) {
 		fullTarget = filepath.Join(repoDir, worktreePath)
+	}
+	// Reuse existing worktree cleanly on requirement rework instead of failing.
+	if st, err := os.Stat(fullTarget); err == nil && st.IsDir() {
+		if inside, err2 := runGit(fullTarget, "rev-parse", "--is-inside-work-tree"); err2 == nil && strings.TrimSpace(inside) == "true" {
+			curBr, _ := runGit(fullTarget, "rev-parse", "--abbrev-ref", "HEAD")
+			if branch != "" && curBr != branch {
+				_, _ = runGit(fullTarget, "checkout", "-B", branch)
+			}
+			return map[string]any{
+				"worktree_path": fullTarget,
+				"branch":        branch,
+				"reused":        true,
+				"output":        "reused existing worktree",
+			}, nil
+		}
 	}
 	cmd := exec.Command("git", "-C", repoDir, "worktree", "add", "-B", branch, fullTarget)
 	out, err := cmd.CombinedOutput()
@@ -114,7 +151,7 @@ func InitRepo(repoDir, defaultBranch, projectName, gitURL string) (map[string]an
 		}
 		ignorePath := filepath.Join(repoDir, ".gitignore")
 		if _, err := os.Stat(ignorePath); err != nil {
-			_ = os.WriteFile(ignorePath, []byte("node_modules/\n__pycache__/\n.env\n*.log\ndist/\n.aidev/\n"), 0o644)
+			_ = os.WriteFile(ignorePath, []byte("node_modules/\n__pycache__/\n.env\n*.log\ndist/\n.aidev/\n.worktrees/\n*.db\n*.db-shm\n*.db-wal\n*.exe\n"), 0o644)
 		}
 		_, _ = runGit(repoDir, "add", "-A")
 		if outC, errC := runGit(repoDir, "-c", "user.name=ai-dev-platform", "-c", "user.email=aidev@local", "commit", "-m", "chore: initialize repository via ai-dev-platform"); errC != nil {
@@ -146,7 +183,79 @@ func InitRepo(repoDir, defaultBranch, projectName, gitURL string) (map[string]an
 	}, nil
 }
 
-func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
+func isValidGitWorktree(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	out, err := runGit(dir, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(out) == "true"
+}
+
+func branchExists(repoDir, branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return false
+	}
+	_, err := runGit(repoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+func commitsAheadCount(repoDir, baseBranch, headBranch string) int {
+	if strings.TrimSpace(baseBranch) == "" || strings.TrimSpace(headBranch) == "" || baseBranch == headBranch {
+		return 0
+	}
+	out, err := runGit(repoDir, "rev-list", "--count", baseBranch+".."+headBranch)
+	if err != nil {
+		return 0
+	}
+	var cnt int
+	_, _ = fmt.Sscanf(strings.TrimSpace(out), "%d", &cnt)
+	return cnt
+}
+
+func commitWithFallbackAuthor(dir, message string) (string, error) {
+	out, err := runGit(dir, "commit", "-m", message)
+	if err != nil && (strings.Contains(strings.ToLower(out), "author identity unknown") || strings.Contains(strings.ToLower(out), "please tell me who you are")) {
+		out, err = runGit(dir, "-c", "user.name=ai-dev-platform", "-c", "user.email=aidev@local", "commit", "-m", message)
+	}
+	return out, err
+}
+
+func mergeBranchNoFF(repoDir, sourceBranch, targetBranch, commitMsg string) (string, error) {
+	curBr, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+	if curBr != targetBranch {
+		if out, err := runGit(repoDir, "checkout", targetBranch); err != nil {
+			return "", fmt.Errorf("切换到目标分支 %s 失败: %v (%s)", targetBranch, err, out)
+		}
+	}
+	// Guard against dirty tracked changes on targetBranch before merging
+	if dirtyTracked, err := runGit(repoDir, "status", "--porcelain=v1", "--untracked-files=no"); err == nil && strings.TrimSpace(dirtyTracked) != "" {
+		return "", fmt.Errorf("主仓库分支 %s 存在未提交的已跟踪文件改动，请先清理或提交后再合并 %s:\n%s", targetBranch, sourceBranch, dirtyTracked)
+	}
+	mergeMsg := fmt.Sprintf("Merge %s into %s", sourceBranch, targetBranch)
+	if strings.TrimSpace(commitMsg) != "" {
+		mergeMsg = fmt.Sprintf("Merge %s: %s", sourceBranch, strings.TrimSpace(commitMsg))
+	}
+	out, err := runGit(repoDir, "merge", "--no-ff", sourceBranch, "-m", mergeMsg)
+	if err != nil {
+		conflicts, _ := runGit(repoDir, "diff", "--name-only", "--diff-filter=U")
+		_, _ = runGit(repoDir, "merge", "--abort")
+		conflictList := strings.TrimSpace(conflicts)
+		if conflictList != "" {
+			conflictList = strings.ReplaceAll(conflictList, "\n", "、")
+			return "", fmt.Errorf("自动合并分支 %s 到 %s 存在代码冲突（已自动回滚，主分支未受影响），冲突文件：%s", sourceBranch, targetBranch, conflictList)
+		}
+		return "", fmt.Errorf("合并分支 %s 到 %s 失败（已回滚）: %v (%s)", sourceBranch, targetBranch, err, out)
+	}
+	return out, nil
+}
+
+func StatusAndDiff(repoDir, worktreeDir, defaultBranch string, maxDiffBytes int) (map[string]any, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, fmt.Errorf("项目未配置本地代码目录")
 	}
@@ -156,9 +265,16 @@ func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 	if maxDiffBytes <= 0 {
 		maxDiffBytes = 120 * 1024
 	}
-	branch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
-	headCommit, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
-	porcelain, err := runGit(repoDir, "status", "--porcelain=v1")
+	inspectDir := repoDir
+	usedWorktree := ""
+	if isValidGitWorktree(worktreeDir) {
+		inspectDir = worktreeDir
+		usedWorktree = worktreeDir
+	}
+
+	branch, _ := runGit(inspectDir, "rev-parse", "--abbrev-ref", "HEAD")
+	headCommit, _ := runGit(inspectDir, "rev-parse", "--short", "HEAD")
+	porcelain, err := runGit(inspectDir, "status", "--porcelain=v1")
 	if err != nil {
 		return nil, fmt.Errorf("非 Git 仓库或 git status 失败: %v (%s)", err, porcelain)
 	}
@@ -180,8 +296,8 @@ func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 			untracked = append(untracked, p)
 		}
 	}
-	diffStat, _ := runGit(repoDir, "diff", "--stat")
-	cachedStat, _ := runGit(repoDir, "diff", "--cached", "--stat")
+	diffStat, _ := runGit(inspectDir, "diff", "--stat")
+	cachedStat, _ := runGit(inspectDir, "diff", "--cached", "--stat")
 	if cachedStat != "" {
 		if diffStat != "" {
 			diffStat = "[已暂存]\n" + cachedStat + "\n\n[未暂存]\n" + diffStat
@@ -190,8 +306,8 @@ func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 		}
 	}
 
-	diffText, _ := runGit(repoDir, "diff")
-	cachedDiff, _ := runGit(repoDir, "diff", "--cached")
+	diffText, _ := runGit(inspectDir, "diff")
+	cachedDiff, _ := runGit(inspectDir, "diff", "--cached")
 	var sb strings.Builder
 	if cachedDiff != "" {
 		sb.WriteString(cachedDiff)
@@ -210,7 +326,7 @@ func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 		if sb.Len() >= maxDiffBytes {
 			break
 		}
-		full := filepath.Join(repoDir, up)
+		full := filepath.Join(inspectDir, up)
 		info, err := os.Stat(full)
 		if err != nil || info.IsDir() || info.Size() > 32*1024 {
 			continue
@@ -235,28 +351,60 @@ func StatusAndDiff(repoDir string, maxDiffBytes int) (map[string]any, error) {
 			sb.WriteString("+" + strings.TrimRight(ln, "\r") + "\n")
 		}
 	}
+
+	// If inspecting a feature worktree/branch, also surface committed-but-unmerged commits vs defaultBranch.
+	baseBr := strings.TrimSpace(defaultBranch)
+	if baseBr == "" {
+		if branchExists(repoDir, "main") {
+			baseBr = "main"
+		} else if branchExists(repoDir, "master") {
+			baseBr = "master"
+		}
+	}
+	unmergedCount := 0
+	unmergedCommits := ""
+	if baseBr != "" && branch != "" && branch != "HEAD" && branch != baseBr && branchExists(repoDir, baseBr) {
+		unmergedCount = commitsAheadCount(repoDir, baseBr, branch)
+		if unmergedCount > 0 {
+			unmergedCommits, _ = runGit(inspectDir, "log", "--oneline", baseBr+"..HEAD")
+			if len(files) == 0 {
+				branchStat, _ := runGit(inspectDir, "diff", "--stat", baseBr+"...HEAD")
+				if branchStat != "" {
+					diffStat = fmt.Sprintf("[分支 %s 领先 %s 共 %d 个未合并提交]\n%s", branch, baseBr, unmergedCount, branchStat)
+				}
+				branchDiff, _ := runGit(inspectDir, "diff", baseBr+"...HEAD")
+				if branchDiff != "" {
+					sb.WriteString(branchDiff)
+				}
+			}
+		}
+	}
+
 	fullDiff := sb.String()
 	truncated := false
 	if len(fullDiff) > maxDiffBytes {
 		fullDiff = fullDiff[:maxDiffBytes] + "\n... (Diff 内容过长，已截断显示) ...\n"
 		truncated = true
 	}
-	recentLog, _ := runGit(repoDir, "log", "-n", "5", "--oneline")
+	recentLog, _ := runGit(inspectDir, "log", "-n", "5", "--oneline")
 
 	return map[string]any{
-		"repo_dir":       repoDir,
-		"branch":         branch,
-		"head_commit":    headCommit,
-		"clean":          len(files) == 0,
-		"files":          files,
-		"diff_stat":      diffStat,
-		"diff":           fullDiff,
-		"truncated":      truncated,
-		"recent_commits": recentLog,
+		"repo_dir":         repoDir,
+		"worktree_dir":     usedWorktree,
+		"branch":           branch,
+		"head_commit":      headCommit,
+		"clean":            len(files) == 0 && unmergedCount == 0,
+		"unmerged_count":   unmergedCount,
+		"unmerged_commits": unmergedCommits,
+		"files":            files,
+		"diff_stat":        diffStat,
+		"diff":             fullDiff,
+		"truncated":        truncated,
+		"recent_commits":   recentLog,
 	}, nil
 }
 
-func CommitAndPush(repoDir, message string, push bool, mergeTo string) (map[string]any, error) {
+func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool, mergeTo string, cleanupWorktree bool) (map[string]any, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, fmt.Errorf("项目未配置本地代码目录")
 	}
@@ -264,18 +412,147 @@ func CommitAndPush(repoDir, message string, push bool, mergeTo string) (map[stri
 	if message == "" {
 		message = "chore: update from ai-dev-platform"
 	}
+	mergeTo = strings.TrimSpace(mergeTo)
+	sourceBranch = strings.TrimSpace(sourceBranch)
+
+	var outputs []string
+	committed := false
+	merged := false
+	alreadyMerged := false
+	worktreeCleaned := false
+	pushed := false
+
+	// Case 1: Active requirement worktree directory exists -> commit inside worktree, merge back to main repo, optionally cleanup worktree.
+	if isValidGitWorktree(worktreeDir) {
+		wtBranch, _ := runGit(worktreeDir, "rev-parse", "--abbrev-ref", "HEAD")
+		porcelain, err := runGit(worktreeDir, "status", "--porcelain=v1")
+		if err != nil {
+			return nil, fmt.Errorf("worktree git status 失败: %v (%s)", err, porcelain)
+		}
+		if strings.TrimSpace(porcelain) != "" {
+			if out, err := runGit(worktreeDir, "add", "-A"); err != nil {
+				return nil, fmt.Errorf("worktree git add 失败: %v (%s)", err, out)
+			}
+			out, err := commitWithFallbackAuthor(worktreeDir, message)
+			if err != nil {
+				return nil, fmt.Errorf("worktree git commit 失败: %v (%s)", err, out)
+			}
+			outputs = append(outputs, out)
+			committed = true
+		} else {
+			outputs = append(outputs, "Worktree 工作区无未提交变更")
+		}
+
+		commitHash, _ := runGit(worktreeDir, "rev-parse", "--short", "HEAD")
+		finalBranch := wtBranch
+
+		if mergeTo != "" && wtBranch != "" && wtBranch != "HEAD" && mergeTo != wtBranch {
+			ahead := commitsAheadCount(repoDir, mergeTo, wtBranch)
+			if ahead > 0 {
+				out, err := mergeBranchNoFF(repoDir, wtBranch, mergeTo, message)
+				if err != nil {
+					return nil, err
+				}
+				outputs = append(outputs, out)
+				merged = true
+				commitHash, _ = runGit(repoDir, "rev-parse", "--short", "HEAD")
+				finalBranch = mergeTo
+			} else {
+				alreadyMerged = true
+				outputs = append(outputs, fmt.Sprintf("分支 %s 已包含于 %s，无需重复合并", wtBranch, mergeTo))
+				finalBranch = mergeTo
+				commitHash, _ = runGit(repoDir, "rev-parse", "--short", mergeTo)
+			}
+
+			if cleanupWorktree && (merged || alreadyMerged) {
+				if err := RemoveWorktree(repoDir, worktreeDir); err == nil {
+					_, _ = runGit(repoDir, "worktree", "prune")
+					worktreeCleaned = true
+					outputs = append(outputs, "已自动清理 Worktree 目录: "+worktreeDir)
+				} else {
+					outputs = append(outputs, "Worktree 清理提示（不影响已合并代码）: "+err.Error())
+				}
+			}
+		}
+
+		if push {
+			pushDir := worktreeDir
+			if merged || alreadyMerged || worktreeCleaned {
+				pushDir = repoDir
+			}
+			curBranch, _ := runGit(pushDir, "rev-parse", "--abbrev-ref", "HEAD")
+			out, err := runGit(pushDir, "push")
+			if err != nil && curBranch != "" && curBranch != "HEAD" {
+				out, err = runGit(pushDir, "push", "-u", "origin", curBranch)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("git push 失败: %v (%s)", err, out)
+			}
+			outputs = append(outputs, out)
+			pushed = true
+		}
+
+		return map[string]any{
+			"committed":        committed,
+			"merged":           merged,
+			"already_merged":   alreadyMerged,
+			"worktree_cleaned": worktreeCleaned,
+			"pushed":           pushed,
+			"branch":           finalBranch,
+			"source_branch":    wtBranch,
+			"worktree_dir":     worktreeDir,
+			"commit_hash":      commitHash,
+			"output":           strings.Join(outputs, "\n"),
+		}, nil
+	}
+
+	// Case 2: Worktree dir not present, but isolated feature branch (e.g. feat/req-N) still exists with unmerged commits -> merge it into mergeTo!
+	if sourceBranch != "" && mergeTo != "" && sourceBranch != mergeTo && branchExists(repoDir, sourceBranch) && branchExists(repoDir, mergeTo) {
+		ahead := commitsAheadCount(repoDir, mergeTo, sourceBranch)
+		if ahead > 0 {
+			out, err := mergeBranchNoFF(repoDir, sourceBranch, mergeTo, message)
+			if err != nil {
+				return nil, err
+			}
+			outputs = append(outputs, out)
+			merged = true
+			commitHash, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
+			if push {
+				outPush, errPush := runGit(repoDir, "push")
+				if errPush != nil {
+					outPush, errPush = runGit(repoDir, "push", "-u", "origin", mergeTo)
+				}
+				if errPush != nil {
+					return nil, fmt.Errorf("git push 失败: %v (%s)", errPush, outPush)
+				}
+				outputs = append(outputs, outPush)
+				pushed = true
+			}
+			return map[string]any{
+				"committed":        false,
+				"merged":           true,
+				"already_merged":   false,
+				"worktree_cleaned": false,
+				"pushed":           pushed,
+				"branch":           mergeTo,
+				"source_branch":    sourceBranch,
+				"commit_hash":      commitHash,
+				"output":           strings.Join(outputs, "\n"),
+			}, nil
+		}
+	}
+
+	// Case 3: Direct repository commit / merge / push (non-worktree project)
 	origBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
 	porcelain, err := runGit(repoDir, "status", "--porcelain=v1")
 	if err != nil {
 		return nil, fmt.Errorf("git status 失败: %v (%s)", err, porcelain)
 	}
-	var outputs []string
-	committed := false
 	if strings.TrimSpace(porcelain) != "" {
 		if out, err := runGit(repoDir, "add", "-A"); err != nil {
 			return nil, fmt.Errorf("git add 失败: %v (%s)", err, out)
 		}
-		out, err := runGit(repoDir, "commit", "-m", message)
+		out, err := commitWithFallbackAuthor(repoDir, message)
 		if err != nil {
 			return nil, fmt.Errorf("git commit 失败: %v (%s)", err, out)
 		}
@@ -286,22 +563,21 @@ func CommitAndPush(repoDir, message string, push bool, mergeTo string) (map[stri
 	}
 
 	commitHash, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
-	merged := false
-	mergeTo = strings.TrimSpace(mergeTo)
 	if mergeTo != "" && origBranch != "" && mergeTo != origBranch && origBranch != "HEAD" {
-		if out, err := runGit(repoDir, "checkout", mergeTo); err != nil {
-			return nil, fmt.Errorf("切换到目标分支 %s 失败: %v (%s)", mergeTo, err, out)
+		ahead := commitsAheadCount(repoDir, mergeTo, origBranch)
+		if ahead > 0 {
+			out, err := mergeBranchNoFF(repoDir, origBranch, mergeTo, message)
+			if err != nil {
+				return nil, err
+			}
+			outputs = append(outputs, out)
+			merged = true
+			commitHash, _ = runGit(repoDir, "rev-parse", "--short", "HEAD")
+		} else {
+			alreadyMerged = true
 		}
-		out, err := runGit(repoDir, "merge", "--no-ff", origBranch, "-m", "merge: "+origBranch+" -> "+mergeTo)
-		if err != nil {
-			return nil, fmt.Errorf("合并分支 %s 到 %s 失败: %v (%s)", origBranch, mergeTo, err, out)
-		}
-		outputs = append(outputs, out)
-		merged = true
-		commitHash, _ = runGit(repoDir, "rev-parse", "--short", "HEAD")
 	}
 
-	pushed := false
 	if push {
 		curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
 		out, err := runGit(repoDir, "push")
@@ -317,12 +593,15 @@ func CommitAndPush(repoDir, message string, push bool, mergeTo string) (map[stri
 
 	finalBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
 	return map[string]any{
-		"committed":   committed,
-		"merged":      merged,
-		"pushed":      pushed,
-		"branch":      finalBranch,
-		"commit_hash": commitHash,
-		"output":      strings.Join(outputs, "\n"),
+		"committed":        committed,
+		"merged":           merged,
+		"already_merged":   alreadyMerged,
+		"worktree_cleaned": worktreeCleaned,
+		"pushed":           pushed,
+		"branch":           finalBranch,
+		"source_branch":    origBranch,
+		"commit_hash":      commitHash,
+		"output":           strings.Join(outputs, "\n"),
 	}, nil
 }
 
