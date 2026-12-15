@@ -6,12 +6,12 @@ import {
   Card,
   Checkbox,
   Collapsible,
+  Dropdown,
   Empty,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
-  Progress,
   Select,
   SideSheet,
   Space,
@@ -34,6 +34,7 @@ import {
   IconDelete,
   IconFile,
   IconLink,
+  IconMore,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -80,8 +81,8 @@ export const SmartChatPage: React.FC = () => {
   const [toolModes, setToolModes] = useState<ToolModeDef[]>([]);
 
   const [tab, setTab] = useState('mine');
-  const [leftOpen, setLeftOpen] = useState(false);
-  const [rightOpen, setRightOpen] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
   const [stateFilter, setStateFilter] = useState<string>('all');
   const [keyword, setKeyword] = useState('');
   const [msgSearch, setMsgSearch] = useState('');
@@ -627,271 +628,232 @@ export const SmartChatPage: React.FC = () => {
     [enabledChannels, newChannelId]
   );
 
+  const openCreateModalWithPreset = (presetTitle = '', presetToolMode = '') => {
+    setNewTitle(presetTitle);
+    setNewProjIds(projects.length === 1 ? [projects[0].id] : []);
+    setNewMode('api');
+    const defCh = enabledChannels.find((c) => c.is_default) || enabledChannels[0];
+    setNewChannelId(defCh?.id);
+    setNewModelName(defCh?.models?.[0] || '');
+    setNewToolMode(presetToolMode);
+    setNewAgentId(agents[0]?.agent_id || '');
+    setNewOpen(true);
+  };
+
   return (
     <div className="smartchat-layout">
-      {/* Left Collapsible Sidebar: Chat List (collapsed by default) */}
+      {/* Left Collapsible Sidebar: Chat List (expanded by default) */}
       <div className={`smartchat-panel smartchat-panel-left${leftOpen ? '' : ' is-collapsed'}`}>
-        {!leftOpen ? (
-          <div className="smartchat-rail" onClick={() => setLeftOpen(true)} title="点击展开会话列表">
-            <Tooltip content="展开会话列表" position="right">
-              <Button
-                size="small"
-                theme="borderless"
-                icon={<IconChevronRight />}
-                aria-label="展开会话列表"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLeftOpen(true);
-                }}
-              />
-            </Tooltip>
-            <Tooltip content="新建智能会话" position="right">
-              <Button
-                size="small"
-                theme="solid"
-                type="primary"
-                icon={<IconPlus />}
-                aria-label="新建智能会话"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openCreateModal();
-                }}
-              />
-            </Tooltip>
-            <div className="smartchat-rail-body">
+        <div className="smartchat-panel-head">
+          <Space spacing={8}>
+            <span className="smartchat-panel-icon">
               <IconComment size="small" />
-              <span className="smartchat-rail-label">会话列表</span>
-              <span className={`smartchat-rail-badge${hasAnsweringChat ? ' is-highlight' : ''}`}>{chats.length}</span>
-            </div>
+            </span>
+            <strong style={{ fontSize: 13.5 }}>会话列表</strong>
+            <Tag size="small" type="light" color={hasAnsweringChat ? 'green' : 'blue'}>
+              {chats.length}
+            </Tag>
+          </Space>
+          <Tooltip content="收起会话列表" position="right">
+            <Button
+              size="small"
+              theme="borderless"
+              icon={<IconChevronLeft />}
+              aria-label="收起会话列表"
+              onClick={() => setLeftOpen(false)}
+            />
+          </Tooltip>
+        </div>
+        <div style={{ padding: '10px 10px 8px', borderBottom: '1px solid var(--semi-color-border)' }}>
+          <Button block theme="solid" icon={<IconPlus />} onClick={openCreateModal} style={{ marginBottom: 8 }}>
+            新建智能会话
+          </Button>
+          <Input size="small" prefix={<IconSearch />} placeholder="搜索会话标题..." value={keyword} onChange={setKeyword} showClear />
+          <Tabs size="small" activeKey={tab} onChange={setTab} style={{ marginTop: 6 }}>
+            <TabPane tab="自建" itemKey="mine" />
+            <TabPane tab="共享" itemKey="shared" />
+            <TabPane tab="存档" itemKey="archived" />
+          </Tabs>
+          {/* 4-State Filter Pills */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+            {[
+              { key: 'all', label: `全部 ${chats.length}` },
+              { key: 'answering', label: `回答中 ${chats.filter((c) => c.state === 'answering').length}` },
+              { key: 'querying', label: `查询中 ${chats.filter((c) => c.state === 'querying').length}` },
+              { key: 'idle', label: `待回复 ${chats.filter((c) => !c.state || c.state === 'idle').length}` },
+              { key: 'ended', label: `已结束 ${chats.filter((c) => c.state === 'ended').length}` },
+            ].map((pill) => (
+              <Tag
+                key={pill.key}
+                size="small"
+                color={stateFilter === pill.key ? 'blue' : 'grey'}
+                type={stateFilter === pill.key ? 'solid' : 'light'}
+                style={{ cursor: 'pointer', fontSize: 11 }}
+                onClick={() => setStateFilter(pill.key)}
+              >
+                {pill.label}
+              </Tag>
+            ))}
           </div>
-        ) : (
-          <>
-            <div className="smartchat-panel-head">
-              <Space spacing={6}>
-                <IconComment size="small" style={{ color: 'var(--app-primary)' }} />
-                <strong style={{ fontSize: 13.5 }}>会话列表</strong>
-                <Tag size="small" type="light" color="blue">{chats.length}</Tag>
-              </Space>
-              <Tooltip content="收起会话列表" position="right">
-                <Button
-                  size="small"
-                  theme="borderless"
-                  icon={<IconChevronLeft />}
-                  aria-label="收起会话列表"
-                  onClick={() => setLeftOpen(false)}
-                />
-              </Tooltip>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
+          {filteredChats.length === 0 ? (
+            <div className="smartchat-empty-box">
+              <div style={{ fontWeight: 600, color: 'var(--semi-color-text-1)', marginBottom: 4 }}>暂无智能会话</div>
+              <div>点击上方「新建智能会话」开始业务讨论与需求沉淀</div>
             </div>
-            <div style={{ padding: 10, borderBottom: '1px solid var(--semi-color-border)' }}>
-              <Button block theme="solid" icon={<IconPlus />} onClick={openCreateModal} style={{ marginBottom: 8 }}>
-                新建智能会话
-              </Button>
-              <Input size="small" placeholder="搜索会话标题" value={keyword} onChange={setKeyword} showClear />
-              <Tabs size="small" activeKey={tab} onChange={setTab} style={{ marginTop: 6 }}>
-                <TabPane tab="自建" itemKey="mine" />
-                <TabPane tab="共享" itemKey="shared" />
-                <TabPane tab="存档" itemKey="archived" />
-              </Tabs>
-              {/* P0.2: 4-State Filter Pills */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
-                {[
-                  { key: 'all', label: `全部 ${chats.length}` },
-                  { key: 'answering', label: `回答中 ${chats.filter((c) => c.state === 'answering').length}` },
-                  { key: 'querying', label: `查询中 ${chats.filter((c) => c.state === 'querying').length}` },
-                  { key: 'idle', label: `待回复 ${chats.filter((c) => !c.state || c.state === 'idle').length}` },
-                  { key: 'ended', label: `已结束 ${chats.filter((c) => c.state === 'ended').length}` },
-                ].map((pill) => (
-                  <Tag
-                    key={pill.key}
-                    size="small"
-                    color={stateFilter === pill.key ? 'blue' : 'grey'}
-                    type={stateFilter === pill.key ? 'solid' : 'light'}
-                    style={{ cursor: 'pointer', fontSize: 11 }}
-                    onClick={() => setStateFilter(pill.key)}
-                  >
-                    {pill.label}
-                  </Tag>
-                ))}
-              </div>
-            </div>
-            <div style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
-              {filteredChats.length === 0 ? (
-                <Empty description="暂无匹配会话，点击上方新建或切换状态筛选" style={{ marginTop: 32 }} />
-              ) : (
-                filteredChats.map((c) => {
-                  const stInfo = CHAT_STATE_META[c.state || 'idle'];
-                  return (
-                    <div
-                      key={c.id}
-                      onClick={() => {
-                        setActiveId(c.id);
-                        setMsgSearch('');
-                        setVaultNoticeKeys([]);
-                      }}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: 6,
-                        cursor: 'pointer',
-                        marginBottom: 4,
-                        background: c.id === activeId ? 'var(--semi-color-primary-light-default)' : 'transparent',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                        <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                          {c.title}
-                        </div>
-                        <div onClick={(e) => e.stopPropagation()}>
-                          <Popconfirm
-                            title={`确认永久删除会话「${c.title}」？`}
-                            content="删除后该会话的消息、草稿与分享链接将一并清除，无法恢复。"
-                            onConfirm={() => handleDeleteChat(c.id)}
-                          >
-                            <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} />
-                          </Popconfirm>
-                        </div>
-                      </div>
-                      <Space style={{ marginTop: 4 }} spacing={4} wrap>
-                        <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
-                          {c.mode === 'cli' ? 'CLI节点' : '内置API'}
-                        </Tag>
-                        {c.mode !== 'cli' && c.model_name && (
-                          <Tag size="small" color="cyan" type="light">{c.model_name}</Tag>
-                        )}
-                        {stInfo && <Tag size="small" color={stInfo.color} type="light">{stInfo.label}</Tag>}
-                        {c.tool_mode && <Tag size="small" type="light">{c.tool_mode}</Tag>}
-                      </Space>
+          ) : (
+            filteredChats.map((c) => {
+              const stInfo = CHAT_STATE_META[c.state || 'idle'];
+              return (
+                <div
+                  key={c.id}
+                  className={`smartchat-item${c.id === activeId ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setActiveId(c.id);
+                    setMsgSearch('');
+                    setVaultNoticeKeys([]);
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                    <div style={{ fontWeight: 500, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      {c.title}
                     </div>
-                  );
-                })
-              )}
-            </div>
-          </>
-        )}
+                    <div className="smartchat-item-del" onClick={(e) => e.stopPropagation()}>
+                      <Popconfirm
+                        title={`确认永久删除会话「${c.title}」？`}
+                        content="删除后该会话的消息、草稿与分享链接将一并清除，无法恢复。"
+                        onConfirm={() => handleDeleteChat(c.id)}
+                      >
+                        <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} />
+                      </Popconfirm>
+                    </div>
+                  </div>
+                  <Space style={{ marginTop: 5 }} spacing={4} wrap>
+                    <Tag size="small" color={c.mode === 'cli' ? 'orange' : 'blue'}>
+                      {c.mode === 'cli' ? 'CLI节点' : '内置API'}
+                    </Tag>
+                    {c.mode !== 'cli' && c.model_name && (
+                      <Tag size="small" color="cyan" type="light">{c.model_name}</Tag>
+                    )}
+                    {stInfo && <Tag size="small" color={stInfo.color} type="light">{stInfo.label}</Tag>}
+                    {c.tool_mode && <Tag size="small" type="light">{c.tool_mode}</Tag>}
+                  </Space>
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
 
       {/* Center: Live SSE Chat Workspace */}
       <div className="smartchat-center">
         {!chat ? (
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14 }}>
-            <Empty title="欢迎使用 SmartChat 智能会话" description="可展开左侧会话列表切换历史对话，或直接新建智能会话" />
-            <Space>
-              <Button theme="solid" icon={<IconPlus />} onClick={openCreateModal}>
-                新建智能会话
-              </Button>
-              {!leftOpen && chats.length > 0 && (
-                <Button theme="light" icon={<IconChevronRight />} onClick={() => setLeftOpen(true)}>
-                  展开会话列表 ({chats.length})
+          <>
+            <div className="smartchat-empty-bar">
+              <Space spacing={6}>
+                {!leftOpen && (
+                  <Button size="small" theme="light" icon={<IconComment />} onClick={() => setLeftOpen(true)}>
+                    展开会话列表 ({chats.length})
+                  </Button>
+                )}
+                <Typography.Text type="secondary" size="small">
+                  AI 智能需求协作工作台
+                </Typography.Text>
+              </Space>
+              <Space spacing={6}>
+                {!rightOpen && (
+                  <Button size="small" theme="light" icon={<IconFile />} onClick={() => setRightOpen(true)}>
+                    展开需求沉淀 ({rightTotalCount})
+                  </Button>
+                )}
+              </Space>
+            </div>
+            <div className="smartchat-hero">
+              <div className="smartchat-hero-icon">
+                <IconComment size="extra-large" />
+              </div>
+              <h2 className="smartchat-hero-title">欢迎使用 SmartChat 智能会话</h2>
+              <p className="smartchat-hero-desc">
+                围绕业务需求与技术方案开展多轮对话，实时提炼规范的可开发需求草稿，并一键智能归并到项目全景 PRD 文档。
+              </p>
+              <div className="smartchat-starter-grid">
+                <div
+                  className="smartchat-starter-card"
+                  onClick={() => openCreateModalWithPreset('新功能需求梳理', 'interview')}
+                >
+                  <div className="smartchat-starter-title">
+                    <IconBolt style={{ color: '#2563eb' }} />
+                    <span>需求访谈与拆解</span>
+                  </div>
+                  <div className="smartchat-starter-sub">
+                    澄清业务目标、角色流程与异常边界，自动沉淀结构化开发需求。
+                  </div>
+                </div>
+                <div
+                  className="smartchat-starter-card"
+                  onClick={() => openCreateModalWithPreset('问题排查与修复方案', '')}
+                >
+                  <div className="smartchat-starter-title">
+                    <IconShield style={{ color: '#10b981' }} />
+                    <span>报错诊断与排障</span>
+                  </div>
+                  <div className="smartchat-starter-sub">
+                    粘贴异常日志或现象，定位根因并生成可落地的修复补丁与回归项。
+                  </div>
+                </div>
+                <div
+                  className="smartchat-starter-card"
+                  onClick={() => openCreateModalWithPreset('技术架构与接口评审', '')}
+                >
+                  <div className="smartchat-starter-title">
+                    <IconBranch style={{ color: '#7c3aed' }} />
+                    <span>架构与接口评审</span>
+                  </div>
+                  <div className="smartchat-starter-sub">
+                    收敛数据模型、接口契约与多仓库改动范围，直接同步到全景 PRD。
+                  </div>
+                </div>
+              </div>
+              <Space spacing={10}>
+                <Button theme="solid" size="large" icon={<IconPlus />} onClick={openCreateModal}>
+                  新建智能会话
                 </Button>
-              )}
-            </Space>
-          </div>
+              </Space>
+            </div>
+          </>
         ) : (
           <>
-            {/* Top Bar */}
-            <div
-              style={{
-                padding: '10px 14px',
-                borderBottom: '1px solid var(--semi-color-border)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-              }}
-            >
-              <Space wrap>
-                <Typography.Title heading={6} style={{ margin: 0 }}>{chat.title}</Typography.Title>
-                <Select
-                  size="small"
-                  style={{ width: 110 }}
-                  value={chat.mode}
-                  onChange={(v) =>
-                    v1Api.updateSmartChatModel(chat.id, { mode: String(v) }).then(() => loadDetail(chat.id))
-                  }
-                  optionList={[
-                    { value: 'api', label: '内置 API' },
-                    { value: 'cli', label: '节点 CLI' },
-                  ]}
-                />
-                {chat.mode === 'api' ? (
-                  <>
-                    <Select
+            {/* Top Bar Row 1: Title + Primary Actions (46px aligned with side panel headers) */}
+            <div className="smartchat-panel-head" style={{ padding: '0 14px', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                {!leftOpen && (
+                  <Tooltip content="展开会话列表">
+                    <Button
                       size="small"
-                      style={{ width: 170 }}
-                      placeholder="选择模型渠道"
-                      value={activeChannel?.id}
-                      onChange={(v) => {
-                        const nextId = Number(v);
-                        const nextCh = enabledChannels.find((c) => c.id === nextId);
-                        const nextModels = nextCh?.models || [];
-                        const nextModel =
-                          chat.model_name && nextModels.includes(chat.model_name)
-                            ? chat.model_name
-                            : nextModels[0] || '';
-                        v1Api
-                          .updateSmartChatModel(chat.id, { channel_id: nextId, model_name: nextModel })
-                          .then(() => {
-                            loadDetail(chat.id);
-                            loadList();
-                          });
-                      }}
-                      optionList={enabledChannels.map((ch) => ({ value: ch.id, label: ch.name }))}
-                    />
-                    <Select
-                      size="small"
-                      style={{ width: 185 }}
-                      filter
-                      allowCreate
-                      placeholder="选择具体模型"
-                      value={chat.model_name || activeChannelModels[0] || undefined}
-                      onChange={(v) => {
-                        const model = String(v || '').trim();
-                        v1Api
-                          .updateSmartChatModel(chat.id, {
-                            channel_id: activeChannel?.id || chat.channel_id,
-                            model_name: model,
-                          })
-                          .then(() => {
-                            Toast.success(`已切换模型为 ${model}`);
-                            loadDetail(chat.id);
-                            loadList();
-                          });
-                      }}
-                      optionList={activeChannelModels.map((m) => ({ value: m, label: m }))}
-                    />
-                  </>
-                ) : (
-                  <Select
-                    size="small"
-                    style={{ width: 170 }}
-                    placeholder="选择执行节点"
-                    value={chat.agent_id || undefined}
-                    onChange={(v) =>
-                      v1Api.updateSmartChatModel(chat.id, { agent_id: String(v) }).then(() => loadDetail(chat.id))
-                    }
-                    optionList={agents.map((a) => ({ value: a.agent_id, label: `${a.name} (${a.online ? '在线' : '离线'})` }))}
-                  />
+                      theme="light"
+                      icon={<IconComment />}
+                      onClick={() => setLeftOpen(true)}
+                    >
+                      会话 ({chats.length})
+                    </Button>
+                  </Tooltip>
                 )}
-                <Select
-                  size="small"
-                  style={{ width: 150 }}
-                  placeholder="选择工具模式"
-                  showClear
-                  value={chat.tool_mode || undefined}
-                  onChange={async (v) => {
-                    if (!v) await v1Api.endSmartChatToolMode(chat.id);
-                    else await v1Api.updateSmartChatModel(chat.id, { tool_mode: String(v) });
-                    loadDetail(chat.id);
-                  }}
-                  optionList={toolModes.map((t) => ({ value: t.key, label: t.name }))}
-                />
-              </Space>
-
-              <Space wrap>
-                <div style={{ width: 92 }}>
-                  <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>上下文 {chat.context_percent}%</div>
-                  <Progress percent={chat.context_percent} size="small" />
-                </div>
+                <Tooltip content={chat.title}>
+                  <Typography.Title
+                    heading={6}
+                    style={{ margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
+                    {chat.title}
+                  </Typography.Title>
+                </Tooltip>
+                <Tooltip content={`当前上下文占用 ${chat.context_percent}%`}>
+                  <Tag size="small" color={chat.context_percent >= 80 ? 'orange' : 'grey'} type="light" style={{ flexShrink: 0 }}>
+                    上下文 {chat.context_percent}%
+                  </Tag>
+                </Tooltip>
+              </div>
+              <Space spacing={6} style={{ flexShrink: 0 }}>
                 {projects.length > 0 && (
                   <Button
                     size="small"
@@ -904,27 +866,155 @@ export const SmartChatPage: React.FC = () => {
                     沉淀到全景 PRD
                   </Button>
                 )}
-                <Button size="small" icon={<IconLink />} onClick={openShareModal}>共聊 / 分享</Button>
-                <Button
-                  size="small"
-                  onClick={() =>
-                    v1Api.toggleSmartChatArchive(chat.id, !chat.archived).then(() => {
-                      Toast.success(chat.archived ? '已取消存档' : '已存档');
-                      loadList();
-                      loadDetail(chat.id);
-                    })
+                <Button size="small" theme="light" icon={<IconLink />} onClick={openShareModal}>
+                  共聊
+                </Button>
+                <Dropdown
+                  trigger="click"
+                  position="bottomRight"
+                  render={
+                    <Dropdown.Menu>
+                      <Dropdown.Item
+                        onClick={() =>
+                          v1Api.toggleSmartChatArchive(chat.id, !chat.archived).then(() => {
+                            Toast.success(chat.archived ? '已取消存档' : '已存档');
+                            loadList();
+                            loadDetail(chat.id);
+                          })
+                        }
+                      >
+                        {chat.archived ? '取消存档并恢复' : '存档当前会话'}
+                      </Dropdown.Item>
+                      <Dropdown.Divider />
+                      <Dropdown.Item
+                        type="danger"
+                        icon={<IconDelete />}
+                        onClick={() =>
+                          Modal.confirm({
+                            title: `确认永久删除会话「${chat.title}」？`,
+                            content: '删除后消息、草稿与分享链接将一并清除，无法恢复。',
+                            onOk: () => handleDeleteChat(chat.id),
+                          })
+                        }
+                      >
+                        删除会话
+                      </Dropdown.Item>
+                    </Dropdown.Menu>
                   }
                 >
-                  {chat.archived ? '恢复' : '存档'}
-                </Button>
-                <Popconfirm
-                  title={`确认永久删除会话「${chat.title}」？`}
-                  content="删除后消息、草稿与分享链接将一并清除。"
-                  onConfirm={() => handleDeleteChat(chat.id)}
-                >
-                  <Button size="small" type="danger" icon={<IconDelete />}>删除</Button>
-                </Popconfirm>
+                  <Button size="small" theme="borderless" icon={<IconMore />} aria-label="更多操作" />
+                </Dropdown>
+                {!rightOpen && (
+                  <Tooltip content="展开需求沉淀与修改补丁">
+                    <Button
+                      size="small"
+                      theme="light"
+                      type="secondary"
+                      icon={<IconFile />}
+                      onClick={() => setRightOpen(true)}
+                    >
+                      需求沉淀 ({rightTotalCount})
+                    </Button>
+                  </Tooltip>
+                )}
               </Space>
+            </div>
+
+            {/* Top Bar Row 2: Model / Channel / Tool Controls */}
+            <div
+              style={{
+                padding: '7px 14px',
+                borderBottom: '1px solid var(--semi-color-border)',
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 6,
+              }}
+            >
+              <Select
+                size="small"
+                style={{ width: 102 }}
+                value={chat.mode}
+                onChange={(v) =>
+                  v1Api.updateSmartChatModel(chat.id, { mode: String(v) }).then(() => loadDetail(chat.id))
+                }
+                optionList={[
+                  { value: 'api', label: '内置 API' },
+                  { value: 'cli', label: '节点 CLI' },
+                ]}
+              />
+              {chat.mode === 'api' ? (
+                <>
+                  <Select
+                    size="small"
+                    style={{ width: 136 }}
+                    placeholder="选择模型渠道"
+                    value={activeChannel?.id}
+                    onChange={(v) => {
+                      const nextId = Number(v);
+                      const nextCh = enabledChannels.find((c) => c.id === nextId);
+                      const nextModels = nextCh?.models || [];
+                      const nextModel =
+                        chat.model_name && nextModels.includes(chat.model_name)
+                          ? chat.model_name
+                          : nextModels[0] || '';
+                      v1Api
+                        .updateSmartChatModel(chat.id, { channel_id: nextId, model_name: nextModel })
+                        .then(() => {
+                          loadDetail(chat.id);
+                          loadList();
+                        });
+                    }}
+                    optionList={enabledChannels.map((ch) => ({ value: ch.id, label: ch.name }))}
+                  />
+                  <Select
+                    size="small"
+                    style={{ width: 138 }}
+                    filter
+                    allowCreate
+                    placeholder="选择具体模型"
+                    value={chat.model_name || activeChannelModels[0] || undefined}
+                    onChange={(v) => {
+                      const model = String(v || '').trim();
+                      v1Api
+                        .updateSmartChatModel(chat.id, {
+                          channel_id: activeChannel?.id || chat.channel_id,
+                          model_name: model,
+                        })
+                        .then(() => {
+                          Toast.success(`已切换模型为 ${model}`);
+                          loadDetail(chat.id);
+                          loadList();
+                        });
+                    }}
+                    optionList={activeChannelModels.map((m) => ({ value: m, label: m }))}
+                  />
+                </>
+              ) : (
+                <Select
+                  size="small"
+                  style={{ width: 160 }}
+                  placeholder="选择执行节点"
+                  value={chat.agent_id || undefined}
+                  onChange={(v) =>
+                    v1Api.updateSmartChatModel(chat.id, { agent_id: String(v) }).then(() => loadDetail(chat.id))
+                  }
+                  optionList={agents.map((a) => ({ value: a.agent_id, label: `${a.name} (${a.online ? '在线' : '离线'})` }))}
+                />
+              )}
+              <Select
+                size="small"
+                style={{ width: 106 }}
+                placeholder="工具模式"
+                showClear
+                value={chat.tool_mode || undefined}
+                onChange={async (v) => {
+                  if (!v) await v1Api.endSmartChatToolMode(chat.id);
+                  else await v1Api.updateSmartChatModel(chat.id, { tool_mode: String(v) });
+                  loadDetail(chat.id);
+                }}
+                optionList={toolModes.map((t) => ({ value: t.key, label: t.name }))}
+              />
             </div>
 
             {/* P0.2: In-Chat Message Search & Secret Auto-Vault Notice */}
@@ -1084,24 +1174,21 @@ export const SmartChatPage: React.FC = () => {
         )}
       </div>
 
-      {/* Right Collapsible Panel: Structured Requirement Drafts & Existing-Req Patch Cards (collapsed by default) */}
+      {/* Right Collapsible Panel: Structured Requirement Drafts & Existing-Req Patch Cards (expanded by default) */}
       <div className={`smartchat-panel smartchat-panel-right${rightOpen ? '' : ' is-collapsed'}`}>
-        {!rightOpen ? (
-          <div className="smartchat-rail" onClick={() => setRightOpen(true)} title="点击展开需求沉淀与修改补丁">
-            <Tooltip content="展开需求沉淀与修改补丁" position="left">
-              <Button
-                size="small"
-                theme="borderless"
-                icon={<IconChevronLeft />}
-                aria-label="展开需求沉淀"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRightOpen(true);
-                }}
-              />
-            </Tooltip>
-            {chat && (
-              <Tooltip content="AI 一键提炼可开发需求" position="left">
+        <div className="smartchat-panel-head">
+          <Space spacing={8}>
+            <span className="smartchat-panel-icon is-purple">
+              <IconFile size="small" />
+            </span>
+            <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap' }}>需求沉淀</strong>
+            <Tag size="small" type="light" color={rightTotalCount > 0 ? 'violet' : 'grey'}>
+              {rightTotalCount}
+            </Tag>
+          </Space>
+          <Space spacing={4}>
+            {chat && rightTab === 'drafts' && (
+              <>
                 <Button
                   size="small"
                   theme="light"
@@ -1109,86 +1196,54 @@ export const SmartChatPage: React.FC = () => {
                   icon={<IconBolt />}
                   loading={draftsSyncing}
                   disabled={!hasDialogueMsgs}
-                  aria-label="提炼需求"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRightOpen(true);
-                    setRightTab('drafts');
-                    handleTriggerExtractDrafts();
-                  }}
-                />
-              </Tooltip>
+                  onClick={handleTriggerExtractDrafts}
+                >
+                  提炼
+                </Button>
+                <Button
+                  size="small"
+                  icon={<IconPlus />}
+                  onClick={() =>
+                    v1Api
+                      .createDraft(chat.id, {
+                        project_id: chatProjIds[0] || projects[0]?.id || 0,
+                        title: '新开发需求',
+                        body_md:
+                          '## 1. 需求背景与业务目标\n\n## 2. 功能范围与交互逻辑\n-\n\n## 3. 数据模型与接口约定\n-\n\n## 4. 边界条件与异常处理\n-\n\n## 5. 验收标准（DoD）\n- [ ] ',
+                        billing_points: 2,
+                        estimated_days: 1,
+                      })
+                      .then(() => loadDetail(chat.id))
+                  }
+                >
+                  新建
+                </Button>
+              </>
             )}
-            <div className="smartchat-rail-body">
-              {draftsSyncing ? <Spin size="small" /> : <IconFile size="small" />}
-              <span className="smartchat-rail-label">需求沉淀</span>
-              <span className={`smartchat-rail-badge${rightTotalCount > 0 ? ' is-highlight' : ''}`}>
-                {rightTotalCount}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div style={{ padding: '8px 10px 0', borderBottom: '1px solid var(--semi-color-border)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap' }}>需求沉淀与修改补丁</strong>
-                <Space spacing={4}>
-                  {chat && rightTab === 'drafts' && (
-                    <>
-                      <Button
-                        size="small"
-                        theme="light"
-                        type="primary"
-                        icon={<IconBolt />}
-                        loading={draftsSyncing}
-                        disabled={!hasDialogueMsgs}
-                        onClick={handleTriggerExtractDrafts}
-                      >
-                        提炼
-                      </Button>
-                      <Button
-                        size="small"
-                        icon={<IconPlus />}
-                        onClick={() =>
-                          v1Api
-                            .createDraft(chat.id, {
-                              project_id: chatProjIds[0] || projects[0]?.id || 0,
-                              title: '新开发需求',
-                              body_md:
-                                '## 1. 需求背景与业务目标\n\n## 2. 功能范围与交互逻辑\n-\n\n## 3. 数据模型与接口约定\n-\n\n## 4. 边界条件与异常处理\n-\n\n## 5. 验收标准（DoD）\n- [ ] ',
-                              billing_points: 2,
-                              estimated_days: 1,
-                            })
-                            .then(() => loadDetail(chat.id))
-                        }
-                      >
-                        新建
-                      </Button>
-                    </>
-                  )}
-                  {chat && rightTab === 'edits' && (
-                    <Button size="small" theme="light" icon={<IconPlus />} onClick={openCreateReqEditModal}>
-                      新建补丁
-                    </Button>
-                  )}
-                  <Tooltip content="收起需求沉淀" position="left">
-                    <Button
-                      size="small"
-                      theme="borderless"
-                      icon={<IconChevronRight />}
-                      aria-label="收起需求沉淀"
-                      onClick={() => setRightOpen(false)}
-                    />
-                  </Tooltip>
-                </Space>
-              </div>
-              <Tabs size="small" activeKey={rightTab} onChange={(k) => setRightTab(k === 'edits' ? 'edits' : 'drafts')}>
-                <TabPane tab={`新需求草稿 (${drafts.length})`} itemKey="drafts" />
-                <TabPane tab={`修改已有需求 (${reqEdits.length})`} itemKey="edits" />
-              </Tabs>
-            </div>
+            {chat && rightTab === 'edits' && (
+              <Button size="small" theme="light" icon={<IconPlus />} onClick={openCreateReqEditModal}>
+                新建补丁
+              </Button>
+            )}
+            <Tooltip content="收起需求沉淀" position="left">
+              <Button
+                size="small"
+                theme="borderless"
+                icon={<IconChevronRight />}
+                aria-label="收起需求沉淀"
+                onClick={() => setRightOpen(false)}
+              />
+            </Tooltip>
+          </Space>
+        </div>
+        <div style={{ padding: '4px 10px 0', borderBottom: '1px solid var(--semi-color-border)' }}>
+          <Tabs size="small" activeKey={rightTab} onChange={(k) => setRightTab(k === 'edits' ? 'edits' : 'drafts')}>
+            <TabPane tab={`新需求草稿 (${drafts.length})`} itemKey="drafts" />
+            <TabPane tab={`修改已有需求 (${reqEdits.length})`} itemKey="edits" />
+          </Tabs>
+        </div>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
+        <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
           {rightTab === 'drafts' ? (
             <>
               {draftsSyncing && (
@@ -1229,7 +1284,10 @@ export const SmartChatPage: React.FC = () => {
               )}
 
               {drafts.length === 0 ? (
-                <Empty description="随左侧对话收敛出明确方案后，AI 将实时提炼出规范格式的可开发需求（也可点击右上角「提炼」）" style={{ marginTop: 28 }} />
+                <div className="smartchat-empty-box">
+                  <div style={{ fontWeight: 600, color: 'var(--semi-color-text-1)', marginBottom: 4 }}>暂无结构化需求草稿</div>
+                  <div>随左侧对话收敛出明确方案后，AI 将实时提炼可开发需求（也可点击右上角「提炼」）</div>
+                </div>
               ) : (
                 drafts.map((d) => (
                   <Card key={d.id} shadows="hover" style={{ marginBottom: 10 }} bodyStyle={{ padding: 12 }}>
@@ -1341,8 +1399,6 @@ export const SmartChatPage: React.FC = () => {
             </>
           )}
         </div>
-          </>
-        )}
       </div>
 
       {/* Create Chat Modal */}

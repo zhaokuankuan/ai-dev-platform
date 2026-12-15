@@ -1606,122 +1606,236 @@ body,
   background: rgba(127, 127, 127, 0.035);
 }
 
-/* ==================== SmartChat Collapsible Side Panels ==================== */
+/* ==================== SmartChat Modern 3-Column Workspace ==================== */
 .smartchat-layout {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   height: calc(100vh - 96px);
   min-width: 0;
 }
 
 .smartchat-panel {
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   background: var(--app-surface-bg);
+  box-shadow: var(--app-shadow-sm);
   overflow: hidden;
   flex-shrink: 0;
-  transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.16s ease, background 0.16s ease;
+  transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.18s ease, border-color 0.18s ease, margin 0.22s ease;
 }
 
 .smartchat-panel-left {
-  width: 268px;
+  width: 244px;
 }
 
 .smartchat-panel-right {
-  width: 360px;
+  width: 324px;
 }
 
 .smartchat-panel.is-collapsed {
-  width: 44px;
-  background: var(--app-subtle-bg);
+  width: 0 !important;
+  opacity: 0;
+  border-width: 0;
+  pointer-events: none;
+  margin-left: -12px;
 }
 
-.smartchat-panel.is-collapsed:hover {
-  border-color: var(--app-primary);
-  background: var(--app-surface-bg);
+.smartchat-panel-left.is-collapsed {
+  margin-left: 0;
+  margin-right: -12px;
 }
 
 .smartchat-panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 9px 10px;
+  gap: 8px;
+  height: 46px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--app-border);
+  background: var(--app-subtle-bg);
   flex-shrink: 0;
 }
 
-.smartchat-rail {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 8px 4px;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.smartchat-rail-body {
-  flex: 1;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 6px 0;
-  border-radius: 6px;
-  color: var(--semi-color-text-2);
-  transition: color 0.15s ease;
-}
-
-.smartchat-panel.is-collapsed:hover .smartchat-rail-body {
-  color: var(--app-primary);
-}
-
-.smartchat-rail-label {
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  letter-spacing: 3px;
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.smartchat-rail-badge {
-  min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
+.smartchat-panel-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--app-surface-bg);
-  border: 1px solid var(--app-border-strong);
-  color: var(--semi-color-text-1);
-  font-variant-numeric: tabular-nums;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--app-primary);
+  flex-shrink: 0;
 }
 
-.smartchat-rail-badge.is-highlight {
-  background: var(--app-primary);
-  border-color: var(--app-primary);
-  color: #ffffff;
+.smartchat-panel-icon.is-purple {
+  background: rgba(124, 58, 237, 0.12);
+  color: #7c3aed;
+}
+
+.smartchat-item {
+  position: relative;
+  padding: 9px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  margin-bottom: 5px;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.smartchat-item:hover {
+  background: var(--app-subtle-bg);
+  border-color: var(--app-border);
+}
+
+.smartchat-item.is-active {
+  background: var(--semi-color-primary-light-default);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.smartchat-item-del {
+  opacity: 0.35;
+  transition: opacity 0.15s ease;
+}
+
+.smartchat-item:hover .smartchat-item-del,
+.smartchat-item.is-active .smartchat-item-del {
+  opacity: 1;
 }
 
 .smartchat-center {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   background: var(--app-surface-bg);
+  box-shadow: var(--app-shadow-sm);
   overflow: hidden;
+}
+
+.smartchat-empty-bar {
+  height: 46px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-subtle-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.smartchat-hero {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  text-align: center;
+  overflow-y: auto;
+  background: radial-gradient(circle at 50% 24%, rgba(37, 99, 235, 0.08), transparent 58%);
+}
+
+.smartchat-hero-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #2563eb 0%, #6366f1 55%, #7c3aed 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.28);
+  margin-bottom: 16px;
+}
+
+.smartchat-hero-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--semi-color-text-0);
+  margin: 0 0 8px;
+  letter-spacing: -0.2px;
+}
+
+.smartchat-hero-desc {
+  font-size: 13.5px;
+  color: var(--semi-color-text-2);
+  max-width: 460px;
+  line-height: 1.65;
+  margin: 0 0 22px;
+}
+
+.smartchat-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 680px;
+  margin-bottom: 22px;
+}
+
+.smartchat-starter-card {
+  text-align: left;
+  padding: 14px;
+  border-radius: 11px;
+  border: 1px solid var(--app-border);
+  background: var(--app-subtle-bg);
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.smartchat-starter-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--app-primary);
+  background: var(--app-surface-bg);
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.12);
+}
+
+.smartchat-starter-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--semi-color-text-0);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.smartchat-starter-sub {
+  font-size: 12px;
+  color: var(--semi-color-text-2);
+  line-height: 1.5;
+}
+
+.smartchat-empty-box {
+  margin-top: 24px;
+  padding: 24px 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--app-border-strong);
+  background: var(--app-subtle-bg);
+  text-align: center;
+  color: var(--semi-color-text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+@media (max-width: 1220px) {
+  .smartchat-panel-left {
+    width: 240px;
+  }
+  .smartchat-panel-right {
+    width: 300px;
+  }
+  .smartchat-starter-grid {
+    grid-template-columns: 1fr;
+    max-width: 420px;
+  }
 }
 
 /* ==================== M10: Compact Board Cards, Ctrl+K Search, Floating Nav & Mobile PWA ==================== */
