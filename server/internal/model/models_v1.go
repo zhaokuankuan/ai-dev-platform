@@ -257,7 +257,8 @@ type PresetItem struct {
 	ID          uint64    `gorm:"primaryKey" json:"id"`
 	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
 	OwnerID     uint64    `gorm:"index;not null" json:"owner_id"`
-	Kind        string    `gorm:"size:16;not null" json:"kind"` // script | snippet
+	ProjectID   uint64    `gorm:"index;not null;default:0" json:"project_id"` // 0 = 全部项目通用
+	Kind        string    `gorm:"size:16;not null" json:"kind"`               // script | snippet
 	GroupName   string    `gorm:"size:64;default:'默认'" json:"group_name"`
 	Name        string    `gorm:"size:128;not null" json:"name"`
 	TriggerWord string    `gorm:"size:64" json:"trigger_word"`

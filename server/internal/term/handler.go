@@ -656,9 +656,7 @@ func (h *Handler) clearSession(c *gin.Context) {
 
 func (h *Handler) closeSession(c *gin.Context) {
 	agentID, name := c.Param("agentId"), c.Param("name")
-	h.hub.SetActivePreset(agentID, name, 0)
-	_ = h.hub.SendFireAndForget(agentID, "session_close", name, nil)
-	_ = h.db.Model(&model.TermSession{}).Where("agent_id = ? AND name = ?", agentID, name).Update("status", "closed").Error
+	h.hub.CloseSession(agentID, name, "用户手动关闭终端会话")
 	httpx.OK(c, gin.H{"closed": true})
 }
 
@@ -764,14 +762,20 @@ func (h *Handler) listPresets(c *gin.Context) {
 	if kind := c.Query("kind"); kind != "" {
 		q = q.Where("kind = ?", kind)
 	}
+	if pidStr := strings.TrimSpace(c.Query("project_id")); pidStr != "" {
+		if pid, err := strconv.ParseUint(pidStr, 10, 64); err == nil && pid > 0 {
+			q = q.Where("project_id = 0 OR project_id = ?", pid)
+		}
+	}
 	var items []model.PresetItem
-	_ = q.Order("group_name ASC, id DESC").Find(&items).Error
+	_ = q.Order("project_id DESC, group_name ASC, id DESC").Find(&items).Error
 	httpx.OK(c, gin.H{"items": items})
 }
 
 func (h *Handler) createPreset(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var req struct {
+		ProjectID   uint64 `json:"project_id"`
 		Kind        string `json:"kind"`
 		GroupName   string `json:"group_name"`
 		Name        string `json:"name" binding:"required"`
@@ -791,6 +795,7 @@ func (h *Handler) createPreset(c *gin.Context) {
 	item := &model.PresetItem{
 		TenantID:    p.User.TenantID,
 		OwnerID:     p.User.ID,
+		ProjectID:   req.ProjectID,
 		Kind:        req.Kind,
 		GroupName:   strings.TrimSpace(req.GroupName),
 		Name:        strings.TrimSpace(req.Name),
@@ -810,12 +815,16 @@ func (h *Handler) updatePreset(c *gin.Context) {
 		return
 	}
 	var req struct {
-		GroupName   string `json:"group_name"`
-		Name        string `json:"name"`
-		TriggerWord string `json:"trigger_word"`
-		Content     string `json:"content"`
+		ProjectID   *uint64 `json:"project_id"`
+		GroupName   string  `json:"group_name"`
+		Name        string  `json:"name"`
+		TriggerWord string  `json:"trigger_word"`
+		Content     string  `json:"content"`
 	}
 	_ = c.ShouldBindJSON(&req)
+	if req.ProjectID != nil {
+		item.ProjectID = *req.ProjectID
+	}
 	if req.GroupName != "" {
 		item.GroupName = req.GroupName
 	}
@@ -855,6 +864,32 @@ func (h *Handler) sendPresetToSession(c *gin.Context) {
 		return
 	}
 	data := item.Content
+	// Substitute dynamic project/session placeholders ({{workdir}}, {{project_name}}, {{test_env_url}})
+	var sess model.TermSession
+	if h.db.Where("agent_id = ? AND name = ?", req.AgentID, req.SessionName).First(&sess).Error == nil {
+		workdir := strings.TrimSpace(sess.Workdir)
+		projName := ""
+		testEnvURL := ""
+		if sess.ProjectID > 0 {
+			var proj model.Project
+			if h.db.First(&proj, sess.ProjectID).Error == nil {
+				projName = proj.Name
+				testEnvURL = proj.TestEnvURL
+				if workdir == "" {
+					workdir = strings.TrimSpace(proj.LocalWorkdir)
+				}
+			}
+		}
+		if workdir != "" {
+			data = strings.ReplaceAll(data, "{{workdir}}", workdir)
+		}
+		if projName != "" {
+			data = strings.ReplaceAll(data, "{{project_name}}", projName)
+		}
+		if testEnvURL != "" {
+			data = strings.ReplaceAll(data, "{{test_env_url}}", testEnvURL)
+		}
+	}
 	if req.SendEnter && !strings.HasSuffix(data, "\n") && !strings.HasSuffix(data, "\r") {
 		data += "\r"
 	}

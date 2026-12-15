@@ -188,6 +188,7 @@ export interface TermSession {
 
 export interface PresetItem {
   id: number;
+  project_id?: number;
   kind: string; // script | snippet
   group_name: string;
   name: string;
@@ -499,7 +500,7 @@ export const v1Api = {
   updateAgent: (agentId: string, data: Partial<AgentNode>) => http.put<never, AgentNode>(`/term/agents/${agentId}`, data),
   deleteAgent: (agentId: string) => http.delete(`/term/agents/${agentId}`),
   listSessions: (agent_id?: string) => http.get<never, { items: TermSession[] }>('/term/sessions', { params: agent_id ? { agent_id } : undefined }),
-  createSession: (data: { agent_id: string; name?: string; workdir?: string; init_script?: string; note?: string }) =>
+  createSession: (data: { agent_id: string; project_id?: number; name?: string; workdir?: string; init_script?: string; note?: string }) =>
     http.post<never, TermSession>('/term/sessions', data),
   restartSession: (agentId: string, name: string) => http.post(`/term/sessions/${agentId}/${name}/restart`),
   clearSession: (agentId: string, name: string) => http.post(`/term/sessions/${agentId}/${name}/clear`),
@@ -507,7 +508,15 @@ export const v1Api = {
   sendSessionInput: (agentId: string, name: string, text: string, send_enter = true) =>
     http.post(`/term/sessions/${agentId}/${name}/input`, { text, send_enter }),
   termPipeline: () => http.get<never, { items: TermSession[] }>('/term/pipeline'),
-  listPresets: (kind?: string) => http.get<never, { items: PresetItem[] }>('/term/presets', { params: kind ? { kind } : undefined }),
+  listPresets: (params?: { kind?: string; project_id?: number } | string) => {
+    const query =
+      typeof params === 'string'
+        ? { kind: params }
+        : params
+          ? Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''))
+          : undefined;
+    return http.get<never, { items: PresetItem[] }>('/term/presets', { params: query });
+  },
   createPreset: (data: Partial<PresetItem>) => http.post<never, PresetItem>('/term/presets', data),
   deletePreset: (id: number) => http.delete(`/term/presets/${id}`),
   sendPreset: (id: number, agent_id: string, session_name: string, send_enter = true) =>

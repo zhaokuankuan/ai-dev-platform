@@ -423,7 +423,7 @@ func (h *Handler) resetRun(c *gin.Context) {
 		_ = h.db.Model(&model.MCPKey{}).Where("id = ?", run.TempMCPKeyID).Update("enabled", false).Error
 	}
 	if run.AgentID != "" && run.SessionName != "" && h.termHub != nil {
-		_ = h.termHub.SendFireAndForget(run.AgentID, "session_close", run.SessionName, nil)
+		h.termHub.CloseSession(run.AgentID, run.SessionName, fmt.Sprintf("工作流 Run #%d 已重置，关闭终端会话", run.ID))
 	}
 	if h.svc != nil {
 		go h.svc.DispatchNextQueued(run.TenantID, run.ProjectID)
@@ -512,6 +512,7 @@ func (h *Handler) completeRun(c *gin.Context) {
 		}
 	}
 	if h.svc != nil {
+		h.svc.CloseRunSessionIfDestroyOnDone(&run, 0)
 		go h.svc.DispatchNextQueued(run.TenantID, run.ProjectID)
 	}
 	httpx.OK(c, run)

@@ -53,9 +53,10 @@ type Server struct {
 	sseMu      sync.Mutex
 	sseClients map[string]chan []byte
 
-	OnEnterTesting      func(tenantID, userID uint64, userName string, reqID uint64, reason string)
-	OnWorkflowSlotFreed func(tenantID, projectID uint64)
-	OnPrereqSatisfied   func(tenantID, userID uint64, userName string, projectID, completedReqID uint64)
+	OnEnterTesting          func(tenantID, userID uint64, userName string, reqID uint64, reason string)
+	OnWorkflowSlotFreed     func(tenantID, projectID uint64)
+	OnWorkflowRunsCompleted func(runs []model.WorkflowRun)
+	OnPrereqSatisfied       func(tenantID, userID uint64, userName string, projectID, completedReqID uint64)
 }
 
 func NewServer(db *gorm.DB, reqSvc *requirement.Service, scSvc *smartchat.Service, termHub *term.Hub, telemetry store.TelemetryStore) *Server {
@@ -420,6 +421,7 @@ func (s *Server) registerAllTools() {
 			from := r.Status
 			r.Progress = prog
 			now := time.Now()
+			var completedRuns []model.WorkflowRun
 			if prog == 100 && r.Status == model.ReqStatusInDev {
 				if proj.EnableReleaseStage {
 					r.Status = model.ReqStatusPendingRelease
@@ -429,6 +431,8 @@ func (s *Server) registerAllTools() {
 				r.StatusChangedAt = now
 				r.DevDoneAt = &now
 				r.AILocked = false
+				_ = s.db.Where("tenant_id = ? AND requirement_id = ? AND status IN ?", key.TenantID, r.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+					Find(&completedRuns).Error
 				_ = s.db.Model(&model.WorkflowRun{}).
 					Where("tenant_id = ? AND requirement_id = ? AND status IN ?", key.TenantID, r.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
 					Updates(map[string]any{"status": model.WfRunCompleted, "ended_at": &now}).Error
@@ -440,6 +444,9 @@ func (s *Server) registerAllTools() {
 				Note: fmt.Sprintf("进度更新为 %d%%：%s", prog, argStr(args, "note")),
 				CreatedBy: key.UserID, CreatedByName: "MCP:" + key.Name, CreatedAt: now,
 			}).Error
+			if len(completedRuns) > 0 && s.OnWorkflowRunsCompleted != nil {
+				s.OnWorkflowRunsCompleted(completedRuns)
+			}
 			if r.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && s.OnEnterTesting != nil {
 				s.OnEnterTesting(key.TenantID, key.UserID, "MCP:"+key.Name, r.ID, fmt.Sprintf("需求 #%d 开发完成(MCP 100%%)进入待测试", r.ID))
 			}

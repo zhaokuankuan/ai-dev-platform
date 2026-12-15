@@ -33,7 +33,8 @@ type Handler struct {
 	OnRequirementReady      func(tenantID, userID uint64, userName string, reqID uint64)
 	OnRequirementReadyForce func(tenantID, userID uint64, userName string, reqID uint64, force bool)
 	OnEnterTesting          func(tenantID, userID uint64, userName string, reqID uint64, reason string)
-	OnWorkflowSlotFreed func(tenantID, projectID uint64)
+	OnWorkflowSlotFreed     func(tenantID, projectID uint64)
+	OnWorkflowRunsCompleted func(runs []model.WorkflowRun)
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
 	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnSyncPRD           func(tenantID, userID uint64, userName string, projectID, reqID uint64)
@@ -1053,12 +1054,15 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 		req.AILocked = false
 		action = "dev_done"
 	}
+	var completedRuns []model.WorkflowRun
 	_ = h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(req).Error; err != nil {
 			return err
 		}
 		if body.Progress == 100 {
 			now := time.Now()
+			_ = tx.Where("tenant_id = ? AND requirement_id = ? AND status IN ?", p.User.TenantID, req.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+				Find(&completedRuns).Error
 			_ = tx.Model(&model.WorkflowRun{}).
 				Where("tenant_id = ? AND requirement_id = ? AND status IN ?", p.User.TenantID, req.ID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
 				Updates(map[string]any{"status": model.WfRunCompleted, "ended_at": &now}).Error
@@ -1086,6 +1090,9 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 	})
 	if req.Status == model.ReqStatusTesting && from != model.ReqStatusTesting && h.OnEnterTesting != nil {
 		h.OnEnterTesting(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID, fmt.Sprintf("需求 #%d 开发完成(进度 100%%)进入待测试", req.ID))
+	}
+	if len(completedRuns) > 0 && h.OnWorkflowRunsCompleted != nil {
+		h.OnWorkflowRunsCompleted(completedRuns)
 	}
 	if body.Progress == 100 && h.OnWorkflowSlotFreed != nil {
 		go h.OnWorkflowSlotFreed(p.User.TenantID, req.ProjectID)

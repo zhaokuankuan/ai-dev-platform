@@ -769,6 +769,30 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 	return &sess, nil
 }
 
+// CloseSession destroys the remote PTY, marks the DB TermSession closed, clears running preset state,
+// and notifies subscribed browsers so the UI updates immediately.
+func (h *Hub) CloseSession(agentID, sessionName, reason string) {
+	agentID = strings.TrimSpace(agentID)
+	sessionName = strings.TrimSpace(sessionName)
+	if agentID == "" || sessionName == "" {
+		return
+	}
+	h.SetActivePreset(agentID, sessionName, 0)
+	_ = h.SendFireAndForget(agentID, "session_close", sessionName, nil)
+	now := time.Now()
+	_ = h.db.Model(&model.TermSession{}).
+		Where("agent_id = ? AND name = ?", agentID, sessionName).
+		Updates(map[string]any{
+			"status":          "closed",
+			"cli_state":       "done",
+			"cli_state_since": now,
+		}).Error
+	h.broadcastToBrowsers(agentID, sessionName, map[string]any{
+		"type":   "session_closed",
+		"reason": reason,
+	})
+}
+
 func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)

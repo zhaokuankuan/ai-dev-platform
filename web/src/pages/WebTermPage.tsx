@@ -1,101 +1,133 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Button,
   Card,
   Empty,
   Input,
-  InputNumber,
   Modal,
+  Popconfirm,
   Select,
   SideSheet,
   Space,
   Spin,
-  Switch,
   TabPane,
   Table,
   Tabs,
   Tag,
   TextArea,
   Toast,
+  Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
 import {
   IconClear,
-  IconClock,
+  IconCode,
   IconDelete,
   IconFile,
   IconFolder,
+  IconPlay,
   IconPlus,
   IconRefresh,
   IconSend,
+  IconStop,
   IconTerminal,
 } from '@douyinfe/semi-icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { getStoredToken } from '../api/client';
-import { AgentNode, PresetItem, TermSession, TimedInputItem, v1Api } from '../api/v1';
+import { api, getStoredToken, ProjectItem } from '../api/client';
+import { AgentNode, PresetItem, TermSession, v1Api } from '../api/v1';
 
-const CLI_STATE_META: Record<string, { label: string; color: 'green' | 'orange' | 'red' | 'blue' | 'grey' }> = {
-  working: { label: '运行中', color: 'blue' },
-  asking: { label: '待确认', color: 'red' },
-  waiting: { label: '等待输入', color: 'orange' },
-  error: { label: '异常', color: 'red' },
-  idle: { label: '空闲', color: 'grey' },
-  done: { label: '已完成', color: 'green' },
+const CLI_STATE_META: Record<string, { label: string; color: 'green' | 'orange' | 'red' | 'blue' | 'grey'; tip: string }> = {
+  working: { label: '运行中', color: 'blue', tip: '当前终端正在执行 AI 工作流或命令' },
+  asking: { label: '待确认', color: 'red', tip: '终端正在等待人工确认' },
+  waiting: { label: '等待输入', color: 'orange', tip: '终端正在等待交互输入' },
+  error: { label: '异常', color: 'red', tip: '上一条命令或任务出现异常' },
+  idle: { label: '空闲', color: 'grey', tip: '终端进程在线且未关闭，可继续输入命令或手动关闭' },
+  done: { label: '已完成', color: 'green', tip: '任务已执行完成' },
+  closed: { label: '已关闭', color: 'grey', tip: '终端进程已销毁关闭' },
 };
 
-const TIMED_STATUS_META: Record<string, { label: string; color: 'orange' | 'green' | 'grey' | 'red' }> = {
-  pending: { label: '待执行', color: 'orange' },
-  sent: { label: '已发送', color: 'green' },
-  cancelled: { label: '已取消', color: 'grey' },
-  failed: { label: '发送失败', color: 'red' },
+const TEST_STATUS_LABEL: Record<string, { label: string; color: 'green' | 'orange' | 'red' | 'grey' }> = {
+  healthy: { label: '运行中', color: 'green' },
+  starting: { label: '启动中...', color: 'orange' },
+  unhealthy: { label: '异常', color: 'red' },
+  stopped: { label: '已停止', color: 'grey' },
 };
 
 function renderCliStateTag(s: TermSession) {
-  const isWorkflowRunning = !!(s.active_run_id && (s.cli_state === 'working' || s.cli_state === 'idle'));
-  const key = isWorkflowRunning ? 'working' : s.cli_state || 'idle';
-  const meta = CLI_STATE_META[key] || { label: key || '空闲', color: 'grey' as const };
+  const isClosed = s.status === 'closed';
+  const isWorkflowRunning = !isClosed && !!(s.active_run_id && (s.cli_state === 'working' || s.cli_state === 'idle'));
+  const key = isClosed ? 'closed' : isWorkflowRunning ? 'working' : s.cli_state || 'idle';
+  const meta = CLI_STATE_META[key] || { label: key || '空闲', color: 'grey' as const, tip: '' };
   const spinning = key === 'working';
   return (
-    <Tag size="small" color={meta.color} type={spinning ? 'solid' : 'light'} style={{ flexShrink: 0 }}>
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-        {spinning && <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />}
-        {meta.label}
-      </span>
-    </Tag>
+    <Tooltip content={meta.tip || meta.label}>
+      <Tag size="small" color={meta.color} type={spinning ? 'solid' : 'light'} style={{ flexShrink: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          {spinning && <Spin size="small" style={{ transform: 'scale(0.65)', margin: -4 }} />}
+          {meta.label}
+        </span>
+      </Tag>
+    </Tooltip>
   );
 }
+
+function normPath(p?: string) {
+  return (p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function extractPortTag(url?: string): string {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    return u.port ? ` (${u.port})` : '';
+  } catch {
+    return '';
+  }
+}
+
+function psSingleQuote(val: string): string {
+  return `'${val.replace(/'/g, "''")}'`;
+}
+
+type BusyAction = null | 'clear' | 'restart' | 'close' | 'pty_script' | 'test_start' | 'test_stop';
+type BuiltinKey = null | 'git_status' | 'auto_test' | 'view_logs';
 
 export const WebTermPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [agents, setAgents] = useState<AgentNode[]>([]);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<TermSession[]>([]);
   const [pipeline, setPipeline] = useState<TermSession[]>([]);
   const [presets, setPresets] = useState<PresetItem[]>([]);
-  const [timedInputs, setTimedInputs] = useState<TimedInputItem[]>([]);
   const [activeSess, setActiveSess] = useState<TermSession | null>(null);
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+
+  // Mutual-exclusion action state
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [runningBuiltinKey, setRunningBuiltinKey] = useState<BuiltinKey>(null);
   const [runningPresetId, setRunningPresetId] = useState<number | null>(null);
-  const [sendingPresetId, setSendingPresetId] = useState<number | null>(null);
+  const ptyGuardTimerRef = useRef<number | null>(null);
 
   // Create session modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newAgent, setNewAgent] = useState('');
+  const [newProjectId, setNewProjectId] = useState<number>(0);
   const [newName, setNewName] = useState('');
   const [newWorkdir, setNewWorkdir] = useState('');
   const [newInit, setNewInit] = useState('');
 
   // Preset modal
   const [presetOpen, setPresetOpen] = useState(false);
-  const [presetForm, setPresetForm] = useState({ kind: 'snippet', group_name: '默认', name: '', content: '' });
-
-  // Timed input modal
-  const [timedOpen, setTimedOpen] = useState(false);
-  const [timedContent, setTimedContent] = useState('');
-  const [timedDelay, setTimedDelay] = useState(10);
-  const [timedEnter, setTimedEnter] = useState(true);
+  const [presetForm, setPresetForm] = useState({
+    project_id: 0,
+    kind: 'script',
+    group_name: '项目脚本',
+    name: '',
+    content: '',
+  });
 
   // Remote File Browser drawer
   const [fsOpen, setFsOpen] = useState(false);
@@ -123,19 +155,19 @@ export const WebTermPage: React.FC = () => {
 
   const loadAll = useCallback(async () => {
     try {
-      const [ag, ss, pl, pr, ti] = await Promise.all([
+      const [ag, ps, ss, pl, pr] = await Promise.all([
         v1Api.listAgents(),
+        api.myProjects().catch(() => [] as ProjectItem[]),
         v1Api.listSessions(),
         v1Api.termPipeline(),
         v1Api.listPresets(),
-        v1Api.listTimedInputs(),
       ]);
       const items = ss.items || [];
       setAgents(ag.items || []);
+      setProjects(ps || []);
       setSessions(items);
       setPipeline(pl.items || []);
       setPresets(pr.items || []);
-      setTimedInputs(ti.items || []);
       if (!newAgent && ag.items?.length) setNewAgent(ag.items[0].agent_id);
       if (items.length > 0) {
         let matched: TermSession | undefined;
@@ -150,24 +182,95 @@ export const WebTermPage: React.FC = () => {
             items.find((x) => x.requirement_id === qReq && x.active_run_id) ||
             items.find((x) => x.requirement_id === qReq);
         }
-        if (matched) {
-          setActiveSess(matched);
-        } else if (!activeSess) {
-          setActiveSess(items[0]);
-        } else {
-          // Keep current activeSess metadata refreshed (e.g. cli_state / active_run_id / display_name)
-          const updated = items.find((x) => x.agent_id === activeSess.agent_id && x.name === activeSess.name);
-          if (updated) setActiveSess(updated);
-        }
+        setActiveSess((prev) => {
+          if (matched) return matched;
+          if (!prev) return items[0];
+          const updated = items.find((x) => x.agent_id === prev.agent_id && x.name === prev.name);
+          return updated || items[0];
+        });
+      } else {
+        setActiveSess(null);
       }
     } catch {
       // ignore
     }
-  }, [activeSess, newAgent, qAgent, qReq, qSess]);
+  }, [newAgent, qAgent, qReq, qSess]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Resolve the Project linked to the currently active terminal session
+  const activeProject = useMemo<ProjectItem | null>(() => {
+    if (!activeSess || projects.length === 0) return null;
+    if (activeSess.project_id > 0) {
+      const byId = projects.find((p) => p.id === activeSess.project_id);
+      if (byId) return byId;
+    }
+    const wd = normPath(activeSess.workdir);
+    if (wd) {
+      const byPath = projects.find((p) => {
+        const pw = normPath(p.local_workdir);
+        return pw && (wd === pw || wd.startsWith(pw + '\\'));
+      });
+      if (byPath) return byPath;
+    }
+    return null;
+  }, [activeSess, projects]);
+
+  const effectiveWorkdir = activeSess?.workdir || activeProject?.local_workdir || '';
+  const visibleCustomPresets = useMemo(() => {
+    const pid = activeProject?.id || 0;
+    return presets.filter((pr) => !pr.project_id || pr.project_id === pid);
+  }, [presets, activeProject]);
+
+  // Derived mutual-exclusion state flags
+  const isSessionClosed = !activeSess || activeSess.status === 'closed';
+  const isCliBusy =
+    !isSessionClosed &&
+    !!activeSess &&
+    (activeSess.cli_state === 'working' ||
+      activeSess.cli_state === 'asking' ||
+      activeSess.cli_state === 'waiting' ||
+      !!(activeSess.active_run_id && activeSess.cli_state === 'idle'));
+  const isSessionCtrlLocked = busyAction === 'restart' || busyAction === 'close' || busyAction === 'clear';
+  const isPtyRunning = busyAction === 'pty_script' || runningPresetId !== null || runningBuiltinKey !== null;
+  const isPtyActionsLocked = isSessionClosed || isCliBusy || isPtyRunning || isSessionCtrlLocked;
+
+  const isTestStarting = busyAction === 'test_start' || activeProject?.test_status === 'starting';
+  const isTestStopping = busyAction === 'test_stop';
+  const isTestOpLocked = isTestStarting || isTestStopping;
+  const isTestStopped = activeProject?.test_status === 'stopped';
+  const hasTestStart = !!activeProject?.test_start_cmd;
+  const hasTestStop = !!activeProject?.test_stop_cmd;
+  const portSuffix = extractPortTag(activeProject?.test_env_url);
+
+  const ptyLockReason = isSessionClosed
+    ? '当前终端会话已关闭'
+    : isSessionCtrlLocked
+      ? '正在执行会话控制操作，请等待状态恢复'
+      : isCliBusy || isPtyRunning
+        ? '当前终端正在执行任务，恢复空闲后可点击'
+        : '';
+
+  const clearPtyRunning = useCallback(() => {
+    if (ptyGuardTimerRef.current) {
+      window.clearTimeout(ptyGuardTimerRef.current);
+      ptyGuardTimerRef.current = null;
+    }
+    setRunningPresetId(null);
+    setRunningBuiltinKey(null);
+    setBusyAction((prev) => (prev === 'pty_script' ? null : prev));
+  }, []);
+
+  // Poll live status while any task / test-env deployment is in progress so buttons recover automatically
+  useEffect(() => {
+    if (!isCliBusy && !isPtyRunning && !isTestStarting && !isTestStopping) return;
+    const timer = window.setInterval(() => {
+      loadAll();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isCliBusy, isPtyRunning, isTestStarting, isTestStopping, loadAll]);
 
   const activeAgentId = activeSess?.agent_id || '';
   const activeSessName = activeSess?.name || '';
@@ -175,7 +278,7 @@ export const WebTermPage: React.FC = () => {
   // Mount xterm.js & connect WebSocket when active session identity changes
   useEffect(() => {
     if (!activeAgentId || !activeSessName || !termContainerRef.current) return;
-    setRunningPresetId(null);
+    clearPtyRunning();
 
     if (wsRef.current) {
       wsRef.current.close();
@@ -216,7 +319,11 @@ export const WebTermPage: React.FC = () => {
         if (msg.type === 'pty_out' && typeof msg.data === 'string') {
           term.write(msg.data);
         } else if (msg.type === 'preset_state') {
-          setRunningPresetId(msg.running && msg.preset_id ? Number(msg.preset_id) : null);
+          const running = !!(msg.running && msg.preset_id);
+          setRunningPresetId(running ? Number(msg.preset_id) : null);
+          if (!running) {
+            setBusyAction((prev) => (prev === 'pty_script' ? null : prev));
+          }
         } else if (msg.type === 'cli_state' && typeof msg.state === 'string') {
           const nextState = msg.state;
           setSessions((prev) =>
@@ -225,9 +332,16 @@ export const WebTermPage: React.FC = () => {
           setPipeline((prev) =>
             prev.map((s) => (s.agent_id === activeAgentId && s.name === activeSessName ? { ...s, cli_state: nextState } : s))
           );
+          setActiveSess((prev) =>
+            prev && prev.agent_id === activeAgentId && prev.name === activeSessName ? { ...prev, cli_state: nextState } : prev
+          );
           if (nextState === 'idle' || nextState === 'done' || nextState === 'error') {
-            setRunningPresetId(null);
+            clearPtyRunning();
           }
+        } else if (msg.type === 'session_closed') {
+          clearPtyRunning();
+          Toast.info(msg.reason || '当前终端会话已自动关闭');
+          loadAll();
         }
       } catch {
         term.write(String(ev.data));
@@ -255,7 +369,7 @@ export const WebTermPage: React.FC = () => {
       ws.close();
       term.dispose();
     };
-  }, [activeAgentId, activeSessName]);
+  }, [activeAgentId, activeSessName, clearPtyRunning, loadAll]);
 
   const handleCreateSession = async () => {
     if (!newAgent) {
@@ -264,13 +378,17 @@ export const WebTermPage: React.FC = () => {
     }
     const created = await v1Api.createSession({
       agent_id: newAgent,
+      project_id: newProjectId || undefined,
       name: newName.trim() || undefined,
       workdir: newWorkdir.trim() || undefined,
       init_script: newInit.trim() || undefined,
     });
     setCreateOpen(false);
     setNewName('');
-    setActiveSess(created);
+    setNewProjectId(0);
+    setNewWorkdir('');
+    setNewInit('');
+    selectSession(created);
     loadAll();
   };
 
@@ -286,9 +404,123 @@ export const WebTermPage: React.FC = () => {
     }
   };
 
+  // Run a dynamic project-linked PTY command with mutual-exclusion lock & automatic unlock
+  const runBuiltinPtyScript = async (key: Exclude<BuiltinKey, null>, label: string, cmd: string) => {
+    if (!activeSess || isPtyActionsLocked) return;
+    setBusyAction('pty_script');
+    setRunningBuiltinKey(key);
+    if (ptyGuardTimerRef.current) window.clearTimeout(ptyGuardTimerRef.current);
+    // Safety auto-release for fast commands that finish before agent state poll flips working->idle
+    ptyGuardTimerRef.current = window.setTimeout(() => {
+      setRunningBuiltinKey((cur) => (cur === key ? null : cur));
+      setBusyAction((cur) => (cur === 'pty_script' ? null : cur));
+    }, 8000);
+    try {
+      const res = (await v1Api.sendSessionInput(activeSess.agent_id, activeSess.name, cmd, true)) as { sent?: boolean };
+      if (res?.sent === false) {
+        clearPtyRunning();
+        Toast.error(`发送「${label}」失败，请确认节点在线`);
+      } else {
+        Toast.success(`已向终端投递「${label}」`);
+      }
+    } catch {
+      clearPtyRunning();
+    }
+  };
+
+  const handleGitStatus = () => {
+    const dir = effectiveWorkdir;
+    const cmd = dir
+      ? `chcp 65001 >nul && pushd "${dir}" && git status -s && git diff --stat && popd`
+      : `chcp 65001 >nul && git status -s && git diff --stat`;
+    runBuiltinPtyScript('git_status', '查看仓库改动', cmd);
+  };
+
+  const handleAutoTest = () => {
+    const dir = effectiveWorkdir;
+    const psDir = dir ? `Set-Location ${psSingleQuote(dir)}; ` : '';
+    const cmd = `chcp 65001 >nul && powershell -NoProfile -Command "${psDir}if(Test-Path 'go.mod'){ Write-Host '[TEST] go test ./...'; go test -v ./... } elseif(Test-Path 'package.json'){ Write-Host '[TEST] npm test'; npm test } elseif(Test-Path 'pom.xml'){ Write-Host '[TEST] mvn test'; mvn test } elseif((Test-Path 'pytest.ini') -or (Test-Path 'pyproject.toml')){ Write-Host '[TEST] pytest'; pytest } else { Write-Host '[TEST] python -m unittest -v'; python -m unittest -v }"`;
+    runBuiltinPtyScript('auto_test', '运行自动化自测', cmd);
+  };
+
+  const handleViewLogs = () => {
+    const dir = activeProject?.local_workdir || effectiveWorkdir;
+    if (!dir) {
+      Toast.warning('当前会话未绑定工作目录，无法定位测试服务日志');
+      return;
+    }
+    const logOut = `${dir}\\test_server.log`;
+    const logErr = `${dir}\\test_server.err.log`;
+    const cmd = `chcp 65001 >nul && powershell -NoProfile -Command "if(Test-Path ${psSingleQuote(logOut)}){ Write-Host '--- test_server.log ---'; Get-Content ${psSingleQuote(logOut)} -Tail 25 -Encoding UTF8 } else { Write-Host '[INFO] 未找到 test_server.log' }; if(Test-Path ${psSingleQuote(logErr)}){ Write-Host '--- test_server.err.log ---'; Get-Content ${psSingleQuote(logErr)} -Tail 25 -Encoding UTF8 }"`;
+    runBuiltinPtyScript('view_logs', '查看测试服务日志', cmd);
+  };
+
+  const handleDeployProjectTestEnv = async () => {
+    if (!activeProject || isTestOpLocked || !hasTestStart) return;
+    setBusyAction('test_start');
+    try {
+      await api.deployTestEnv(activeProject.id, activeSess?.requirement_id || undefined, '远端终端快捷启动/重启测试环境');
+      Toast.success(`已触发「${activeProject.name}」启动/重启测试环境`);
+      await loadAll();
+    } finally {
+      setBusyAction((cur) => (cur === 'test_start' ? null : cur));
+    }
+  };
+
+  const handleStopProjectTestEnv = async () => {
+    if (!activeProject || isTestOpLocked || !hasTestStop || isTestStopped) return;
+    setBusyAction('test_stop');
+    try {
+      await api.stopTestEnv(activeProject.id, activeSess?.requirement_id || undefined);
+      Toast.success(`已停止「${activeProject.name}」测试环境`);
+      await loadAll();
+    } finally {
+      setBusyAction((cur) => (cur === 'test_stop' ? null : cur));
+    }
+  };
+
+  const handleClearSession = async () => {
+    if (!activeSess || isPtyActionsLocked) return;
+    setBusyAction('clear');
+    try {
+      await v1Api.clearSession(activeSess.agent_id, activeSess.name);
+      termRef.current?.clear();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRestartSession = async () => {
+    if (!activeSess || isSessionCtrlLocked || isCliBusy || isPtyRunning) return;
+    setBusyAction('restart');
+    try {
+      await v1Api.restartSession(activeSess.agent_id, activeSess.name);
+      termRef.current?.clear();
+      Toast.success('已发送终端重启指令');
+      await loadAll();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCloseSession = async () => {
+    if (!activeSess || isSessionClosed || isSessionCtrlLocked) return;
+    setBusyAction('close');
+    try {
+      await v1Api.closeSession(activeSess.agent_id, activeSess.name);
+      Toast.success(`已关闭会话「${activeSess.display_name || activeSess.name}」`);
+      setActiveSess(null);
+      await loadAll();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const testStatusMeta = activeProject?.test_status ? TEST_STATUS_LABEL[activeProject.test_status] : undefined;
+
   return (
     <div style={{ display: 'flex', gap: 12, height: 'calc(100vh - 96px)' }}>
-      {/* Left Sidebar: Sessions & Pipeline */}
+      {/* Left Sidebar: Sessions & Pipeline (Timed Input removed) */}
       <div
         style={{
           width: 280,
@@ -298,6 +530,7 @@ export const WebTermPage: React.FC = () => {
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          flexShrink: 0,
         }}
       >
         <div style={{ padding: 10, borderBottom: '1px solid var(--semi-color-border)' }}>
@@ -305,7 +538,9 @@ export const WebTermPage: React.FC = () => {
             <Button theme="solid" size="small" icon={<IconPlus />} onClick={() => setCreateOpen(true)}>
               新建终端会话
             </Button>
-            <Button size="small" icon={<IconRefresh />} onClick={loadAll} />
+            <Tooltip content="刷新会话与状态">
+              <Button size="small" icon={<IconRefresh />} onClick={loadAll} />
+            </Tooltip>
           </Space>
         </div>
 
@@ -369,58 +604,38 @@ export const WebTermPage: React.FC = () => {
 
           <TabPane tab={`流水线 (${pipeline.length})`} itemKey="pipeline">
             <div style={{ padding: 8, overflowY: 'auto', maxHeight: 'calc(100vh - 210px)' }}>
-              {pipeline.map((s) => (
-                <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => selectSession(s)}>
-                  <Card bodyStyle={{ padding: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                      <strong
-                        title={s.display_name || s.name}
-                        style={{
-                          fontSize: 12,
-                          lineHeight: 1.35,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          display: '-webkit-box',
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: 'vertical',
-                        }}
-                      >
-                        {s.display_name || s.name}
-                      </strong>
-                      {renderCliStateTag(s)}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
-                      {s.project_name ? `${s.project_name} · ` : ''}
-                      <code>{s.name}</code>
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)' }}>节点: {s.agent_id}</div>
-                  </Card>
-                </div>
-              ))}
-            </div>
-          </TabPane>
-
-          <TabPane tab={`定时 (${timedInputs.filter((x) => x.status === 'pending').length})`} itemKey="timed">
-            <div style={{ padding: 8 }}>
-              {timedInputs.map((ti) => {
-                const tm = TIMED_STATUS_META[ti.status] || { label: ti.status, color: 'grey' as const };
-                return (
-                  <Card key={ti.id} style={{ marginBottom: 6 }} bodyStyle={{ padding: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <Tag size="small" color={tm.color}>
-                        {tm.label}
-                      </Tag>
-                      {ti.status === 'pending' && (
-                        <Button size="small" type="danger" theme="borderless" onClick={() => v1Api.cancelTimedInput(ti.id).then(loadAll)}>
-                          取消
-                        </Button>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 12, marginTop: 4 }}>{ti.content}</div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>{ti.session_name}</div>
-                  </Card>
-                );
-              })}
+              {pipeline.length === 0 ? (
+                <Empty description="暂无活跃流水线" style={{ marginTop: 28 }} />
+              ) : (
+                pipeline.map((s) => (
+                  <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => selectSession(s)}>
+                    <Card bodyStyle={{ padding: 8 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <strong
+                          title={s.display_name || s.name}
+                          style={{
+                            fontSize: 12,
+                            lineHeight: 1.35,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                          }}
+                        >
+                          {s.display_name || s.name}
+                        </strong>
+                        {renderCliStateTag(s)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
+                        {s.project_name ? `${s.project_name} · ` : ''}
+                        <code>{s.name}</code>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)' }}>节点: {s.agent_id}</div>
+                    </Card>
+                  </div>
+                ))
+              )}
             </div>
           </TabPane>
         </Tabs>
@@ -430,6 +645,7 @@ export const WebTermPage: React.FC = () => {
       <div
         style={{
           flex: 1,
+          minWidth: 0,
           border: '1px solid var(--semi-color-border)',
           borderRadius: 8,
           background: 'var(--semi-color-bg-1)',
@@ -438,6 +654,7 @@ export const WebTermPage: React.FC = () => {
           overflow: 'hidden',
         }}
       >
+        {/* Row 1: Session Info & Lifecycle Controls (mutually exclusive) */}
         <div
           style={{
             padding: '8px 12px',
@@ -450,11 +667,7 @@ export const WebTermPage: React.FC = () => {
           }}
         >
           <Space wrap>
-            <strong>
-              {activeSess
-                ? `${activeSess.display_name || activeSess.name}`
-                : '未选择会话'}
-            </strong>
+            <strong>{activeSess ? `${activeSess.display_name || activeSess.name}` : '未选择会话'}</strong>
             {activeSess && (
               <Tag size="small" color="white">
                 {activeSess.agent_id} / {activeSess.name}
@@ -473,39 +686,85 @@ export const WebTermPage: React.FC = () => {
               <Button
                 size="small"
                 icon={<IconFolder />}
+                disabled={busyAction === 'close'}
                 onClick={() => {
                   setFsOpen(true);
-                  loadFS(activeSess.agent_id, activeSess.workdir || '.');
+                  loadFS(activeSess.agent_id, effectiveWorkdir || '.');
                 }}
               >
                 远端文件浏览
               </Button>
-              <Button size="small" icon={<IconClock />} onClick={() => setTimedOpen(true)}>
-                定时输入
-              </Button>
-              <Button size="small" icon={<IconClear />} onClick={() => v1Api.clearSession(activeSess.agent_id, activeSess.name)}>
-                清屏
-              </Button>
-              <Button size="small" icon={<IconRefresh />} onClick={() => v1Api.restartSession(activeSess.agent_id, activeSess.name)}>
-                重启
-              </Button>
-              <Button
-                size="small"
-                type="danger"
-                icon={<IconDelete />}
-                onClick={async () => {
-                  await v1Api.closeSession(activeSess.agent_id, activeSess.name);
-                  setActiveSess(null);
-                  loadAll();
-                }}
+              <Tooltip content={ptyLockReason || '清空当前终端屏幕缓冲区'}>
+                <span>
+                  <Button
+                    size="small"
+                    icon={<IconClear />}
+                    loading={busyAction === 'clear'}
+                    disabled={isPtyActionsLocked}
+                    onClick={handleClearSession}
+                  >
+                    清屏
+                  </Button>
+                </span>
+              </Tooltip>
+              <Tooltip
+                content={
+                  isCliBusy || isPtyRunning
+                    ? '当前会话正在执行任务，恢复空闲后可重启'
+                    : isSessionCtrlLocked
+                      ? '正在执行会话控制操作...'
+                      : '重启当前终端 PTY 会话'
+                }
               >
-                关闭
-              </Button>
+                <span>
+                  <Button
+                    size="small"
+                    icon={<IconRefresh />}
+                    loading={busyAction === 'restart'}
+                    disabled={isSessionCtrlLocked || isCliBusy || isPtyRunning}
+                    onClick={handleRestartSession}
+                  >
+                    重启
+                  </Button>
+                </span>
+              </Tooltip>
+              <Tooltip content={isSessionClosed ? '当前会话已关闭' : isSessionCtrlLocked ? '操作执行中...' : '关闭并销毁该终端会话'}>
+                <span>
+                  {isCliBusy ? (
+                    <Popconfirm
+                      title="当前会话正在运行任务，确认强制关闭？"
+                      content="关闭将立即终止正在执行的进程。"
+                      onConfirm={handleCloseSession}
+                    >
+                      <Button
+                        size="small"
+                        type="danger"
+                        icon={<IconDelete />}
+                        loading={busyAction === 'close'}
+                        disabled={isSessionClosed || isSessionCtrlLocked}
+                      >
+                        关闭
+                      </Button>
+                    </Popconfirm>
+                  ) : (
+                    <Button
+                      size="small"
+                      type="danger"
+                      icon={<IconDelete />}
+                      loading={busyAction === 'close'}
+                      disabled={isSessionClosed || isSessionCtrlLocked}
+                      onClick={handleCloseSession}
+                    >
+                      关闭
+                    </Button>
+                  )}
+                </span>
+              </Tooltip>
             </Space>
           )}
         </div>
 
-        {/* Presets Quick Strip */}
+        {/* Row 2: Project-Linked Action Strip + Project-Scoped Custom Presets (mutually exclusive) */}
         <div
           style={{
             padding: '6px 12px',
@@ -514,39 +773,210 @@ export const WebTermPage: React.FC = () => {
             alignItems: 'center',
             gap: 6,
             overflowX: 'auto',
+            flexWrap: 'wrap',
           }}
         >
-          <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)', flexShrink: 0 }}>预设脚本/片段:</span>
-          {presets.map((pr) => {
-            const isRunning = runningPresetId === pr.id || sendingPresetId === pr.id;
-            return (
+          <Space spacing={6} style={{ flexShrink: 0 }}>
+            <span style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>项目联动脚本:</span>
+            {activeProject ? (
+              <Tag size="small" color="blue" type="light">
+                {activeProject.name}
+              </Tag>
+            ) : (
+              <Tag size="small" color="grey" type="light">
+                通用目录
+              </Tag>
+            )}
+            {testStatusMeta && (
+              <Tag size="small" color={testStatusMeta.color} type="light">
+                测试环境:{testStatusMeta.label}
+              </Tag>
+            )}
+          </Space>
+
+          {/* 1. Git Status (bound to session/project workdir) */}
+          <Tooltip content={ptyLockReason || `查看 ${effectiveWorkdir || '当前目录'} 的 Git 仓库改动`}>
+            <span>
               <Button
-                key={pr.id}
                 size="small"
-                theme={isRunning ? 'solid' : 'light'}
-                type={isRunning ? 'primary' : 'tertiary'}
-                icon={<IconSend />}
-                loading={isRunning}
-                disabled={!activeSess}
-                onClick={async () => {
-                  if (!activeSess) return;
-                  setSendingPresetId(pr.id);
-                  try {
-                    const res = await v1Api.sendPreset(pr.id, activeSess.agent_id, activeSess.name, true);
-                    if ((res as { sent?: boolean })?.sent !== false) {
-                      setRunningPresetId(pr.id);
-                      Toast.success(`已投递预设「${pr.name}」`);
-                    }
-                  } finally {
-                    setSendingPresetId(null);
-                  }
-                }}
+                theme={runningBuiltinKey === 'git_status' ? 'solid' : 'light'}
+                type={runningBuiltinKey === 'git_status' ? 'primary' : 'tertiary'}
+                icon={<IconCode />}
+                loading={runningBuiltinKey === 'git_status'}
+                disabled={isPtyActionsLocked}
+                onClick={handleGitStatus}
               >
-                {isRunning ? `${pr.name}（运行中）` : pr.name}
+                查看仓库改动
               </Button>
+            </span>
+          </Tooltip>
+
+          {/* 2. Stack-aware Automated Self-Test */}
+          <Tooltip content={ptyLockReason || `自动识别 ${activeProject?.name || '当前目录'} 技术栈并运行单元测试`}>
+            <span>
+              <Button
+                size="small"
+                theme={runningBuiltinKey === 'auto_test' ? 'solid' : 'light'}
+                type={runningBuiltinKey === 'auto_test' ? 'primary' : 'tertiary'}
+                icon={<IconSend />}
+                loading={runningBuiltinKey === 'auto_test'}
+                disabled={isPtyActionsLocked}
+                onClick={handleAutoTest}
+              >
+                运行项目自测
+              </Button>
+            </span>
+          </Tooltip>
+
+          {/* 3. Start / Restart Project Test Environment (mutually exclusive with Stop) */}
+          <Tooltip
+            content={
+              !activeProject
+                ? '当前会话未关联项目'
+                : !hasTestStart
+                  ? `项目「${activeProject.name}」未配置测试环境启动命令`
+                  : isTestStarting
+                    ? '测试环境正在启动并执行健康检查，完成后自动恢复可操作'
+                    : isTestStopping
+                      ? '正在停止测试环境，请等待状态恢复'
+                      : `按项目配置启动/重启「${activeProject.name}」测试环境`
+            }
+          >
+            <span>
+              <Button
+                size="small"
+                theme={isTestStarting ? 'solid' : 'light'}
+                type={isTestStarting ? 'primary' : 'secondary'}
+                icon={<IconPlay />}
+                loading={isTestStarting}
+                disabled={!activeProject || !hasTestStart || isTestOpLocked}
+                onClick={handleDeployProjectTestEnv}
+              >
+                {isTestStarting ? `启动测试中${portSuffix}` : `启动/重启测试环境${portSuffix}`}
+              </Button>
+            </span>
+          </Tooltip>
+
+          {/* 4. Stop Project Test Environment (mutually exclusive with Start & disabled when already stopped) */}
+          <Tooltip
+            content={
+              !activeProject
+                ? '当前会话未关联项目'
+                : !hasTestStop
+                  ? `项目「${activeProject.name}」未配置测试环境停止命令`
+                  : isTestStarting
+                    ? '测试环境正在启动中，待启动完成后可停止'
+                    : isTestStopping
+                      ? '正在停止测试环境...'
+                      : isTestStopped
+                        ? '测试环境当前已停止'
+                        : `按项目配置停止「${activeProject.name}」测试环境`
+            }
+          >
+            <span>
+              <Button
+                size="small"
+                theme={isTestStopping ? 'solid' : 'light'}
+                type={isTestStopping ? 'danger' : 'tertiary'}
+                icon={<IconStop />}
+                loading={isTestStopping}
+                disabled={!activeProject || !hasTestStop || isTestOpLocked || isTestStopped}
+                onClick={handleStopProjectTestEnv}
+              >
+                {isTestStopping ? `停止中${portSuffix}` : `停止测试环境${portSuffix}`}
+              </Button>
+            </span>
+          </Tooltip>
+
+          {/* 5. View Project Test Logs */}
+          <Tooltip content={ptyLockReason || `查看 ${activeProject?.local_workdir || effectiveWorkdir || '项目目录'} 的测试服务日志`}>
+            <span>
+              <Button
+                size="small"
+                theme={runningBuiltinKey === 'view_logs' ? 'solid' : 'light'}
+                type={runningBuiltinKey === 'view_logs' ? 'primary' : 'tertiary'}
+                icon={<IconFile />}
+                loading={runningBuiltinKey === 'view_logs'}
+                disabled={isPtyActionsLocked || !effectiveWorkdir}
+                onClick={handleViewLogs}
+              >
+                查看测试日志
+              </Button>
+            </span>
+          </Tooltip>
+
+          {/* Project-Scoped Custom Presets */}
+          {visibleCustomPresets.map((pr) => {
+            const isThisRunning = runningPresetId === pr.id;
+            return (
+              <span key={pr.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                <Tooltip content={ptyLockReason || `投递自定义预设：${pr.name}`}>
+                  <span>
+                    <Button
+                      size="small"
+                      theme={isThisRunning ? 'solid' : 'light'}
+                      type={isThisRunning ? 'primary' : 'tertiary'}
+                      icon={<IconSend />}
+                      loading={isThisRunning}
+                      disabled={isPtyActionsLocked}
+                      onClick={async () => {
+                        if (!activeSess || isPtyActionsLocked) return;
+                        setBusyAction('pty_script');
+                        setRunningPresetId(pr.id);
+                        try {
+                          const res = (await v1Api.sendPreset(pr.id, activeSess.agent_id, activeSess.name, true)) as {
+                            sent?: boolean;
+                          };
+                          if (res?.sent === false) {
+                            clearPtyRunning();
+                            Toast.error(`投递预设「${pr.name}」失败`);
+                          } else {
+                            Toast.success(`已投递预设「${pr.name}」`);
+                            if (ptyGuardTimerRef.current) window.clearTimeout(ptyGuardTimerRef.current);
+                            ptyGuardTimerRef.current = window.setTimeout(() => clearPtyRunning(), 12000);
+                          }
+                        } catch {
+                          clearPtyRunning();
+                        }
+                      }}
+                    >
+                      {isThisRunning ? `${pr.name}（运行中）` : pr.name}
+                    </Button>
+                  </span>
+                </Tooltip>
+                <Popconfirm
+                  title={`删除自定义预设「${pr.name}」？`}
+                  onConfirm={() => v1Api.deletePreset(pr.id).then(loadAll)}
+                >
+                  <Button
+                    size="small"
+                    theme="borderless"
+                    type="tertiary"
+                    icon={<IconDelete size="extra-small" />}
+                    disabled={isThisRunning}
+                    style={{ padding: '0 4px', minWidth: 20 }}
+                    aria-label={`删除预设 ${pr.name}`}
+                  />
+                </Popconfirm>
+              </span>
             );
           })}
-          <Button size="small" theme="borderless" icon={<IconPlus />} onClick={() => setPresetOpen(true)}>
+
+          <Button
+            size="small"
+            theme="borderless"
+            icon={<IconPlus />}
+            onClick={() => {
+              setPresetForm({
+                project_id: activeProject?.id || 0,
+                kind: 'script',
+                group_name: activeProject?.name || '通用',
+                name: '',
+                content: '',
+              });
+              setPresetOpen(true);
+            }}
+          >
             新建预设
           </Button>
         </div>
@@ -579,12 +1009,28 @@ export const WebTermPage: React.FC = () => {
             />
           </div>
           <div style={{ width: '100%' }}>
+            <div>关联项目（可选，自动联动目录与项目脚本）</div>
+            <Select
+              style={{ width: '100%' }}
+              showClear
+              placeholder="不关联项目（通用终端）"
+              value={newProjectId || undefined}
+              onChange={(v) => {
+                const pid = Number(v) || 0;
+                setNewProjectId(pid);
+                const proj = projects.find((p) => p.id === pid);
+                if (proj?.local_workdir) setNewWorkdir(proj.local_workdir);
+              }}
+              optionList={projects.map((p) => ({ value: p.id, label: `${p.name}${p.local_workdir ? ` (${p.local_workdir})` : ''}` }))}
+            />
+          </div>
+          <div style={{ width: '100%' }}>
             <div>会话名称（留空自动生成）</div>
             <Input value={newName} onChange={setNewName} placeholder="例如：dev-main" />
           </div>
           <div style={{ width: '100%' }}>
             <div>工作目录（可选）</div>
-            <Input value={newWorkdir} onChange={setNewWorkdir} placeholder="例如：D:\dp 或 /workspace/app" />
+            <Input value={newWorkdir} onChange={setNewWorkdir} placeholder="例如：E:\git\smart-cs 或 /workspace/app" />
           </div>
           <div style={{ width: '100%' }}>
             <div>启动初始化命令（可选）</div>
@@ -593,9 +1039,9 @@ export const WebTermPage: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* Preset Modal */}
+      {/* Preset Modal (Project-Scoped + Dynamic Variables) */}
       <Modal
-        title="新增预设脚本 / 安全片段"
+        title="新增自定义预设脚本 / 片段"
         visible={presetOpen}
         onCancel={() => setPresetOpen(false)}
         onOk={async () => {
@@ -604,55 +1050,53 @@ export const WebTermPage: React.FC = () => {
             return;
           }
           await v1Api.createPreset(presetForm);
+          Toast.success('自定义预设已保存');
           setPresetOpen(false);
-          setPresetForm({ kind: 'snippet', group_name: '默认', name: '', content: '' });
+          setPresetForm({ project_id: 0, kind: 'script', group_name: '项目脚本', name: '', content: '' });
           loadAll();
         }}
       >
         <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <Select
-            style={{ width: 160 }}
-            value={presetForm.kind}
-            onChange={(v) => setPresetForm({ ...presetForm, kind: String(v) })}
-            optionList={[
-              { value: 'snippet', label: '常用/敏感片段' },
-              { value: 'script', label: '启动脚本' },
-            ]}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, width: '100%' }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>适用项目</div>
+              <Select
+                style={{ width: '100%' }}
+                value={presetForm.project_id}
+                onChange={(v) => setPresetForm({ ...presetForm, project_id: Number(v) || 0 })}
+                optionList={[
+                  { value: 0, label: '全部项目通用' },
+                  ...projects.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>类型</div>
+              <Select
+                style={{ width: '100%' }}
+                value={presetForm.kind}
+                onChange={(v) => setPresetForm({ ...presetForm, kind: String(v) })}
+                optionList={[
+                  { value: 'script', label: '快捷脚本' },
+                  { value: 'snippet', label: '常用片段' },
+                ]}
+              />
+            </div>
+          </div>
+          <Input
+            value={presetForm.name}
+            onChange={(v) => setPresetForm({ ...presetForm, name: v })}
+            placeholder="预设名称（如：编译构建）"
           />
-          <Input value={presetForm.name} onChange={(v) => setPresetForm({ ...presetForm, name: v })} placeholder="预设名称（如：运行单测）" />
-          <TextArea rows={4} value={presetForm.content} onChange={(v) => setPresetForm({ ...presetForm, content: v })} placeholder="输入要投递的命令或敏感文本" />
-        </Space>
-      </Modal>
-
-      {/* Timed Input Modal */}
-      <Modal
-        title="新建定时输入任务"
-        visible={timedOpen}
-        onCancel={() => setTimedOpen(false)}
-        onOk={async () => {
-          if (!activeSess || !timedContent.trim()) return;
-          await v1Api.createTimedInput({
-            agent_id: activeSess.agent_id,
-            session_name: activeSess.name,
-            content: timedContent,
-            send_enter: timedEnter,
-            delay_seconds: timedDelay,
-          });
-          Toast.success(`将在 ${timedDelay} 秒后投递至终端`);
-          setTimedOpen(false);
-          setTimedContent('');
-          loadAll();
-        }}
-      >
-        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <div>延迟秒数</div>
-          <InputNumber value={timedDelay} min={1} onChange={(v) => setTimedDelay(Number(v))} />
-          <div>投递文本</div>
-          <TextArea rows={3} value={timedContent} onChange={setTimedContent} placeholder="到点自动发送给终端的指令" />
-          <Space>
-            <span>自动发送回车</span>
-            <Switch checked={timedEnter} onChange={setTimedEnter} />
-          </Space>
+          <TextArea
+            rows={4}
+            value={presetForm.content}
+            onChange={(v) => setPresetForm({ ...presetForm, content: v })}
+            placeholder="支持动态变量：{{workdir}}（当前工作目录）、{{project_name}}、{{test_env_url}}"
+          />
+          <Typography.Text type="tertiary" size="small">
+            投递时会自动按当前终端会话所属项目替换 {'{{workdir}}'} 等变量，不再写死路径。
+          </Typography.Text>
         </Space>
       </Modal>
 
@@ -679,7 +1123,9 @@ export const WebTermPage: React.FC = () => {
                 >
                   保存修改
                 </Button>
-                <Button size="small" onClick={() => setFsFileView(null)}>返回目录</Button>
+                <Button size="small" onClick={() => setFsFileView(null)}>
+                  返回目录
+                </Button>
               </Space>
             </Space>
             <TextArea

@@ -106,7 +106,7 @@ func (s *Service) SetDevControl(tenantID, userID uint64, userName, mode, reason 
 			}).Error
 			_ = s.db.Model(&model.Requirement{}).Where("id = ?", run.RequirementID).Update("ai_locked", false).Error
 			if run.AgentID != "" && run.SessionName != "" && s.termHub != nil {
-				_ = s.termHub.SendFireAndForget(run.AgentID, "session_close", run.SessionName, nil)
+				s.termHub.CloseSession(run.AgentID, run.SessionName, "全局开发停止开关已强制触发")
 			}
 		}
 	}
@@ -124,6 +124,55 @@ func (s *Service) agentDisplayLabel(tenantID uint64, agentID string) string {
 		}
 	}
 	return agentID
+}
+
+// CloseRunSessionIfDestroyOnDone automatically closes the workflow's terminal session when
+// workflow.DestroyOnDone is enabled (with optional grace delay so trailing CLI output flushes cleanly).
+func (s *Service) CloseRunSessionIfDestroyOnDone(run *model.WorkflowRun, delay time.Duration) {
+	if s == nil || s.termHub == nil || run == nil || run.AgentID == "" || run.SessionName == "" {
+		return
+	}
+	destroy := true
+	if run.WorkflowID > 0 {
+		var wf model.Workflow
+		if err := s.db.Select("id, destroy_on_done").First(&wf, run.WorkflowID).Error; err == nil {
+			destroy = wf.DestroyOnDone
+		}
+	}
+	if !destroy {
+		return
+	}
+	agentID := run.AgentID
+	sessName := run.SessionName
+	runID := run.ID
+	doClose := func() {
+		// Guard: do not close if a newer active WorkflowRun reused the exact same session name
+		var activeCnt int64
+		_ = s.db.Model(&model.WorkflowRun{}).
+			Where("agent_id = ? AND session_name = ? AND id != ? AND status IN ?",
+				agentID, sessName, runID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+			Count(&activeCnt).Error
+		if activeCnt > 0 {
+			return
+		}
+		s.termHub.CloseSession(agentID, sessName, fmt.Sprintf("工作流 Run #%d 已完成，自动关闭终端会话", runID))
+	}
+	if delay > 0 {
+		go func() {
+			time.Sleep(delay)
+			doClose()
+		}()
+	} else {
+		doClose()
+	}
+}
+
+// OnRunsCompleted triggers auto-destroy for completed workflow runs (e.g., via MCP progress=100).
+func (s *Service) OnRunsCompleted(runs []model.WorkflowRun) {
+	for i := range runs {
+		r := runs[i]
+		s.CloseRunSessionIfDestroyOnDone(&r, 5*time.Second)
+	}
 }
 
 // GetUnmetPrereqs returns upstream prerequisite requirements whose code is not yet ready

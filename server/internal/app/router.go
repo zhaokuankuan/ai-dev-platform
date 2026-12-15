@@ -139,6 +139,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	}
 	reqHandler.OnEnterTesting = autoDeployTest
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
+	reqHandler.OnWorkflowRunsCompleted = wfSvc.OnRunsCompleted
 	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	reqHandler.OnAutoCommit = func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error) {
 		if reqID > 0 {
@@ -155,6 +156,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	}
 	mcpSrv.OnEnterTesting = autoDeployTest
 	mcpSrv.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
+	mcpSrv.OnWorkflowRunsCompleted = wfSvc.OnRunsCompleted
 	mcpSrv.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
