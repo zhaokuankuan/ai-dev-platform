@@ -252,9 +252,11 @@ func (c *Client) handleFrame(f Frame) {
 			RepoDir      string `json:"repo_dir"`
 			WorktreePath string `json:"worktree_path"`
 			Branch       string `json:"branch"`
+			BaseBranch   string `json:"base_branch"`
+			FetchOrigin  bool   `json:"fetch_origin"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.CreateWorktree(p.RepoDir, p.WorktreePath, p.Branch)
+		res, err := gitops.CreateWorktree(p.RepoDir, p.WorktreePath, p.Branch, p.BaseBranch, p.FetchOrigin)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_status_diff":
@@ -295,12 +297,27 @@ func (c *Client) handleFrame(f Frame) {
 
 	case "git_ensure_branch":
 		var p struct {
-			RepoDir string `json:"repo_dir"`
-			Branch  string `json:"branch"`
+			RepoDir     string `json:"repo_dir"`
+			Branch      string `json:"branch"`
+			BaseBranch  string `json:"base_branch"`
+			FetchOrigin bool   `json:"fetch_origin"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.EnsureBranch(p.RepoDir, p.Branch)
+		res, err := gitops.EnsureBranch(p.RepoDir, p.Branch, p.BaseBranch, p.FetchOrigin)
 		c.replyRPC(f.ReqID, res, err)
+
+	case "git_clone_or_sync":
+		go func(fr Frame) {
+			var p struct {
+				RepoDir       string `json:"repo_dir"`
+				GitURL        string `json:"git_url"`
+				DefaultBranch string `json:"default_branch"`
+				AutoPull      bool   `json:"auto_pull"`
+			}
+			_ = json.Unmarshal(fr.Payload, &p)
+			res, err := gitops.CloneOrSyncRepo(p.RepoDir, p.GitURL, p.DefaultBranch, p.AutoPull)
+			c.replyRPC(fr.ReqID, res, err)
+		}(f)
 
 	case "http_health_check":
 		var p struct {

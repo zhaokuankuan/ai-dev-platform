@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -316,6 +317,14 @@ func (s *Service) resolveMCPURL(tenantID uint64) string {
 }
 
 func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requirement, laneNo, segNo int, mcpKey string) string {
+	return s.RenderPromptWithTarget(tpl, proj, req, ExecTarget{Workdir: proj.LocalWorkdir}, laneNo, segNo, mcpKey)
+}
+
+func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *model.Requirement, target ExecTarget, laneNo, segNo int, mcpKey string) string {
+	effectiveWorkdir := strings.TrimSpace(target.Workdir)
+	if effectiveWorkdir == "" {
+		effectiveWorkdir = strings.TrimSpace(proj.LocalWorkdir)
+	}
 	var supps []model.RequirementSupplement
 	_ = s.db.Where("requirement_id = ?", req.ID).Order("id ASC").Find(&supps).Error
 	var suppLines []string
@@ -382,7 +391,7 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 		"req_category":    fmt.Sprintf("%d", req.Category),
 		"lane_no":         fmt.Sprintf("%d", laneNo),
 		"segment_no":      fmt.Sprintf("%d", segNo),
-		"workdir":         proj.LocalWorkdir,
+		"workdir":         effectiveWorkdir,
 		"git_branch":      proj.DefaultBranch,
 		"mcp_key":         mcpKey,
 		"mcp_url":         s.resolveMCPURL(req.TenantID),
@@ -422,16 +431,20 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 	// Multi-Repo: inject targeted repos manifest & per-repo CLAUDE.md excerpts
 	targetRepos := s.ResolveRequirementRepos(proj.TenantID, req)
 	if len(targetRepos) > 0 {
-		agentIDForRead, _, _ := s.ResolveOnlineAgentForProject(proj.TenantID, proj, "", proj.TestSessionName)
+		agentIDForRead := strings.TrimSpace(target.AgentID)
+		if agentIDForRead == "" || s.termHub == nil || !s.termHub.IsAgentOnline(agentIDForRead) {
+			agentIDForRead, _, _ = s.ResolveOnlineAgentForProject(proj.TenantID, proj, agentIDForRead, proj.TestSessionName)
+		}
 		var rb strings.Builder
 		rb.WriteString(fmt.Sprintf("\n\n【本次需求涉及的多仓库 / 微服务模块清单（共 %d 个独立 Git 仓库，请严格按各自目录与分支规范改动）】\n", len(targetRepos)))
-		if strings.TrimSpace(proj.LocalWorkdir) != "" {
-			rb.WriteString(fmt.Sprintf("- 工作区总父目录：%s\n", proj.LocalWorkdir))
+		if effectiveWorkdir != "" {
+			rb.WriteString(fmt.Sprintf("- 工作区总父目录：%s\n", effectiveWorkdir))
 		}
 		for idx, rp := range targetRepos {
+			rpDir := ResolveRepoDirForTarget(target, &rp)
 			rb.WriteString(fmt.Sprintf("%d. **%s**（分组:%s · 角色:%s · 技术栈:%s · 默认分支:%s）\n   - 本地仓库路径：`%s`\n",
 				idx+1, rp.Name, fallbackStr(rp.GroupName, "default"), fallbackStr(rp.RoleTag, "service"),
-				fallbackStr(rp.TechStack, "custom"), fallbackStr(rp.DefaultBranch, "main"), rp.LocalWorkdir))
+				fallbackStr(rp.TechStack, "custom"), fallbackStr(rp.DefaultBranch, "main"), rpDir))
 			if rp.BuildCmd != "" {
 				rb.WriteString(fmt.Sprintf("   - 构建命令：`%s`\n", rp.BuildCmd))
 			}
@@ -444,12 +457,12 @@ func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requi
 			if rp.CodingRules != "" {
 				rb.WriteString(fmt.Sprintf("   - 模块规范：%s\n", rp.CodingRules))
 			}
-			if rp.HasClaudeMD && agentIDForRead != "" && idx < 4 {
+			if rp.HasClaudeMD && agentIDForRead != "" && rpDir != "" && idx < 4 {
 				sep := "/"
-				if strings.Contains(rp.LocalWorkdir, "\\") {
+				if strings.Contains(rpDir, "\\") {
 					sep = "\\"
 				}
-				doc := s.ReadAgentFileText(agentIDForRead, strings.TrimRight(rp.LocalWorkdir, `/\`)+sep+"CLAUDE.md")
+				doc := s.ReadAgentFileText(agentIDForRead, strings.TrimRight(rpDir, `/\`)+sep+"CLAUDE.md")
 				if doc != "" {
 					runes := []rune(doc)
 					if len(runes) > 3200 {
@@ -536,13 +549,25 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		laneNo = 1
 	}
 
-	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, project-level for single-repo)
+	// Plan A: Resolve developer's personal workspace (with fallback to project shared node/workdir)
+	target := s.ResolveWorkspaceForUser(tenantID, userID, &proj, &req, preferAgentID)
+
+	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, project-level for single-repo).
+	// In Plan A multi-developer mode, runs executing on DIFFERENT developer machines have isolated local clones
+	// and do not block each other on local filesystem locks.
 	concMode, concLimit := s.projectConcurrencyLimit(&proj)
 	targetRepos := s.ResolveRequirementRepos(tenantID, &req)
 	reqRepoIDs := ParseRepoIDs(req.RepoIDsJSON)
-	var otherActiveRuns []model.WorkflowRun
+	var allOtherActiveRuns []model.WorkflowRun
 	_ = s.db.Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
-		Find(&otherActiveRuns).Error
+		Find(&allOtherActiveRuns).Error
+	otherActiveRuns := make([]model.WorkflowRun, 0, len(allOtherActiveRuns))
+	for _, act := range allOtherActiveRuns {
+		if target.FromUserWorkspace && target.AgentID != "" && strings.TrimSpace(act.AgentID) != "" && strings.TrimSpace(act.AgentID) != target.AgentID {
+			continue
+		}
+		otherActiveRuns = append(otherActiveRuns, act)
+	}
 
 	shouldQueue := false
 	queueReason := ""
@@ -622,16 +647,22 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		}).Error
 		return queuedRun, "", nil
 	}
-	// Strictly enforce project-bound PreferredAgentID (fail fast when pinned node is offline)
+	// Strictly enforce developer's personal workspace node or project-bound PreferredAgentID
 	agentID := ""
-	if strings.TrimSpace(preferAgentID) == "" && strings.TrimSpace(proj.PreferredAgentID) != "" {
+	if target.FromUserWorkspace && target.AgentID != "" {
+		resolvedID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, target.AgentID, "")
+		if err != nil {
+			return nil, "", fmt.Errorf("个人工作区绑定节点不可用：%w", err)
+		}
+		agentID = resolvedID
+	} else if strings.TrimSpace(preferAgentID) == "" && strings.TrimSpace(proj.PreferredAgentID) != "" {
 		resolvedID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", "")
 		if err != nil {
 			return nil, "", err
 		}
 		agentID = resolvedID
 	} else {
-		node, err := s.pickEligibleAgent(tenantID, preferAgentID)
+		node, err := s.pickEligibleAgent(tenantID, target.AgentID)
 		if err != nil {
 			return nil, "", err
 		}
@@ -639,6 +670,7 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 			agentID = node.AgentID
 		}
 	}
+	target.AgentID = agentID
 
 	tempKey, plainKey, err := s.IssueTempMCPKey(tenantID, userID, req.ID, proj.ID, "workflow_temp", fmt.Sprintf("wf-req-%d", req.ID), 12*time.Hour)
 	if err != nil {
@@ -679,8 +711,6 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		return nil, "", err
 	}
 
-	renderedPrompt := s.RenderPrompt(wf.PromptTemplate, &proj, &req, laneNo, 1, plainKey)
-
 	// Lock requirement & transition DevPending -> InDev
 	fromStatus := req.Status
 	req.AILocked = true
@@ -710,6 +740,17 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		}
 	}
 
+	execWorkdir := strings.TrimSpace(target.Workdir)
+	if len(targetRepos) == 1 {
+		if d := ResolveRepoDirForTarget(target, &targetRepos[0]); d != "" {
+			execWorkdir = d
+		}
+	}
+
+	wsHint := ""
+	if target.FromUserWorkspace {
+		wsHint = fmt.Sprintf("，个人工作区：%s", execWorkdir)
+	}
 	_ = s.db.Create(&model.RequirementLog{
 		TenantID:      tenantID,
 		RequirementID: req.ID,
@@ -717,71 +758,75 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		Action:        "workflow_start",
 		FromStatus:    fromStatus,
 		ToStatus:      req.Status,
-		Note:          fmt.Sprintf("启动工作流「%s」 Run #%d（节点：%s，会话：%s，工具：%s，渠道：%s，模型：%s/%s）", wf.Name, run.ID, fallbackStr(agentID, "待节点上线"), sessName, cliTool, channelLabel, fallbackStr(wf.ModelName, "默认"), fallbackStr(wf.Effort, "默认")),
+		Note:          fmt.Sprintf("启动工作流「%s」 Run #%d（节点：%s，会话：%s，工具：%s，渠道：%s，模型：%s/%s%s）", wf.Name, run.ID, fallbackStr(agentID, "待节点上线"), sessName, cliTool, channelLabel, fallbackStr(wf.ModelName, "默认"), fallbackStr(wf.Effort, "默认"), wsHint),
 		CreatedBy:     userID,
 		CreatedByName: userName,
 		CreatedAt:     now,
 	}).Error
 
-	if agentID != "" && s.termHub != nil {
-		execWorkdir := proj.LocalWorkdir
-		if len(targetRepos) == 1 && strings.TrimSpace(targetRepos[0].LocalWorkdir) != "" {
-			execWorkdir = targetRepos[0].LocalWorkdir
-		}
-		if s.termHub.IsAgentOnline(agentID) {
-			if len(targetRepos) > 0 {
-				if proj.GitBranchIsolate {
-					br := fmt.Sprintf("feat/req-%d", req.ID)
-					switched := make([]string, 0, len(targetRepos))
-					for _, rp := range targetRepos {
-						if err := s.EnsureDirBranch(agentID, rp.LocalWorkdir, br); err == nil {
-							switched = append(switched, rp.Name)
-						}
-					}
-					if len(switched) > 0 {
-						_ = s.db.Create(&model.RequirementLog{
-							TenantID:      tenantID,
-							RequirementID: req.ID,
-							ProjectID:     proj.ID,
-							Action:        "git_branch",
-							Note:          fmt.Sprintf("已为涉及仓库 [%s] 自动切换同名需求分支 %s", strings.Join(switched, "、"), br),
-							CreatedBy:     userID,
-							CreatedByName: userName,
-							CreatedAt:     time.Now(),
-						}).Error
+	if agentID != "" && s.termHub != nil && s.termHub.IsAgentOnline(agentID) {
+		if len(targetRepos) > 0 {
+			if proj.GitBranchIsolate {
+				br := fmt.Sprintf("feat/req-%d", req.ID)
+				switched := make([]string, 0, len(targetRepos))
+				for _, rp := range targetRepos {
+					rpDir := ResolveRepoDirForTarget(target, &rp)
+					if err := s.EnsureDirBranchWithBase(agentID, rpDir, br, rp.DefaultBranch, target.AutoSyncGit); err == nil {
+						switched = append(switched, rp.Name)
 					}
 				}
-			} else if strings.TrimSpace(proj.LocalWorkdir) != "" {
-				if concMode == "worktree" {
-					if wtDir, wtBranch, err := s.PrepareWorktree(tenantID, &proj, req.ID, agentID); err == nil && wtDir != "" {
-						execWorkdir = wtDir
-						_ = s.db.Create(&model.RequirementLog{
-							TenantID:      tenantID,
-							RequirementID: req.ID,
-							ProjectID:     proj.ID,
-							Action:        "git_branch",
-							Note:          fmt.Sprintf("已为需求 #%d 创建隔离 Worktree（分支 %s · 目录 %s）", req.ID, wtBranch, wtDir),
-							CreatedBy:     userID,
-							CreatedByName: userName,
-							CreatedAt:     time.Now(),
-						}).Error
-					}
-				} else if proj.GitBranchIsolate {
-					if br, err := s.EnsureReqBranch(tenantID, &proj, req.ID, agentID); err == nil && br != "" {
-						_ = s.db.Create(&model.RequirementLog{
-							TenantID:      tenantID,
-							RequirementID: req.ID,
-							ProjectID:     proj.ID,
-							Action:        "git_branch",
-							Note:          fmt.Sprintf("已自动切换至需求隔离分支 %s", br),
-							CreatedBy:     userID,
-							CreatedByName: userName,
-							CreatedAt:     time.Now(),
-						}).Error
-					}
+				if len(switched) > 0 {
+					_ = s.db.Create(&model.RequirementLog{
+						TenantID:      tenantID,
+						RequirementID: req.ID,
+						ProjectID:     proj.ID,
+						Action:        "git_branch",
+						Note:          fmt.Sprintf("已为涉及仓库 [%s] 自动切换同名需求分支 %s", strings.Join(switched, "、"), br),
+						CreatedBy:     userID,
+						CreatedByName: userName,
+						CreatedAt:     time.Now(),
+					}).Error
+				}
+			}
+		} else if strings.TrimSpace(target.Workdir) != "" {
+			if concMode == "worktree" {
+				if wtDir, wtBranch, err := s.PrepareWorktreeWithDir(&proj, target.Workdir, req.ID, agentID, target.AutoSyncGit); err == nil && wtDir != "" {
+					execWorkdir = wtDir
+					_ = s.db.Create(&model.RequirementLog{
+						TenantID:      tenantID,
+						RequirementID: req.ID,
+						ProjectID:     proj.ID,
+						Action:        "git_branch",
+						Note:          fmt.Sprintf("已为需求 #%d 创建隔离 Worktree（分支 %s · 目录 %s）", req.ID, wtBranch, wtDir),
+						CreatedBy:     userID,
+						CreatedByName: userName,
+						CreatedAt:     time.Now(),
+					}).Error
+				}
+			} else if proj.GitBranchIsolate {
+				if br, err := s.EnsureReqBranchWithDir(&proj, target.Workdir, req.ID, agentID, target.AutoSyncGit); err == nil && br != "" {
+					_ = s.db.Create(&model.RequirementLog{
+						TenantID:      tenantID,
+						RequirementID: req.ID,
+						ProjectID:     proj.ID,
+						Action:        "git_branch",
+						Note:          fmt.Sprintf("已自动切换至需求隔离分支 %s", br),
+						CreatedBy:     userID,
+						CreatedByName: userName,
+						CreatedAt:     time.Now(),
+					}).Error
 				}
 			}
 		}
+	}
+
+	promptTarget := target
+	if execWorkdir != "" && len(targetRepos) == 0 {
+		promptTarget.Workdir = execWorkdir
+	}
+	renderedPrompt := s.RenderPromptWithTarget(wf.PromptTemplate, &proj, &req, promptTarget, laneNo, 1, plainKey)
+
+	if agentID != "" && s.termHub != nil {
 		env := map[string]string{
 			"AIDEV_MCP_KEY":      plainKey,
 			"AIDEV_MCP_URL":      s.resolveMCPURL(tenantID),
@@ -945,8 +990,9 @@ func (s *Service) AutoTriggerForReq(tenantID, userID uint64, userName string, re
 		return nil, nil
 	}
 
-	// Strictly honor project's pinned PreferredAgentID or pick an online eligible agent
-	agentID, _, resolveErr := s.ResolveOnlineAgentForProject(tenantID, &proj, "", "")
+	// Honor developer's personal workspace node first, then project's pinned PreferredAgentID or eligible online agent
+	target, _, resolveErr := s.ResolveOnlineTargetForUser(tenantID, userID, &proj, &req, "", "")
+	agentID := target.AgentID
 	if resolveErr != nil || agentID == "" {
 		note := "项目已开启自动工作流，但当前无在线执行节点；待节点上线后可在详情「工作流」页手动启动"
 		if resolveErr != nil {
@@ -1031,7 +1077,27 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		sessName = slug + "-test"
 	}
 
-	agentID, existingSess, resolveErr := s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	var reqPtr *model.Requirement
+	if reqID > 0 {
+		var r model.Requirement
+		if s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&r).Error == nil {
+			reqPtr = &r
+		}
+	}
+
+	// Prefer project's shared test node/workdir; if project has no shared local_workdir, fall back to developer's workspace.
+	var agentID string
+	var existingSess *model.TermSession
+	var resolveErr error
+	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
+	if testWorkdir != "" || strings.TrimSpace(proj.PreferredAgentID) != "" {
+		agentID, existingSess, resolveErr = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	} else {
+		var target ExecTarget
+		target, existingSess, resolveErr = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", sessName)
+		agentID = target.AgentID
+		testWorkdir = strings.TrimSpace(target.Workdir)
+	}
 	hasExistingSess := existingSess != nil && existingSess.Status == "active"
 	if resolveErr != nil || agentID == "" {
 		errMsg := "当前无在线执行节点，无法启动测试环境"
@@ -1057,7 +1123,7 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 
 	// Ensure the WebTerm session exists without killing an already-live session
 	if !hasExistingSess {
-		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, proj.LocalWorkdir, "", nil); err != nil {
+		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, testWorkdir, "", nil); err != nil {
 			return nil, err
 		}
 		time.Sleep(350 * time.Millisecond)
@@ -1065,9 +1131,31 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		_ = s.db.Model(&existingSess).Update("project_id", proj.ID).Error
 	}
 
+	// Plan A: Before restarting the shared test environment, sync latest default branch from remote Git when configured.
+	if strings.TrimSpace(proj.GitURL) != "" && testWorkdir != "" && s.termHub.IsAgentOnline(agentID) {
+		ctxSync, cancelSync := context.WithTimeout(context.Background(), 25*time.Second)
+		rawSync, syncErr := s.termHub.CallAgentRPC(ctxSync, agentID, "git_clone_or_sync", "", map[string]any{
+			"repo_dir":       testWorkdir,
+			"git_url":        proj.GitURL,
+			"default_branch": proj.DefaultBranch,
+			"auto_pull":      true,
+		})
+		cancelSync()
+		if syncErr == nil {
+			var out map[string]any
+			if json.Unmarshal(rawSync, &out) == nil {
+				if msg, _ := out["message"].(string); msg != "" {
+					s.termHub.AppendOutput(tenantID, agentID, sessName, fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步：%s\r\n", msg))
+				}
+			}
+		} else {
+			s.termHub.AppendOutput(tenantID, agentID, sessName, fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步跳过（将直接使用当前本地代码启动）：%s\r\n", syncErr.Error()))
+		}
+	}
+
 	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
 	s.termHub.AppendOutput(tenantID, agentID, sessName, banner)
-	sendCmd := strings.ReplaceAll(cmd, "{{workdir}}", proj.LocalWorkdir)
+	sendCmd := strings.ReplaceAll(cmd, "{{workdir}}", testWorkdir)
 	if !strings.HasSuffix(sendCmd, "\r") && !strings.HasSuffix(sendCmd, "\n") {
 		sendCmd += "\r"
 	}

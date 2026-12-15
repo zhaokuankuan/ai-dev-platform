@@ -24,6 +24,7 @@ type Handler struct {
 	OnInitLocalRepo   func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
 	OnScanParentRepos func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepoInfo, string, error)
 	OnExecRepoCmd     func(tenantID, userID uint64, userName string, projectID, repoID uint64, action, customCmd string) (map[string]any, error)
+	OnSyncWorkspace   func(tenantID, userID uint64, userName string, projectID uint64, agentID, localWorkdir string, autoPull bool, repoIDs []uint64) (map[string]any, error)
 	OnProjectCreated  func(tenantID, projectID uint64, userName string)
 	IsAgentOnline     func(agentID string) bool
 }
@@ -76,6 +77,12 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/projects/:id/repos/scan", h.ScanParentRepos)
 	rg.POST("/projects/:id/repos/batch-import", h.BatchImportRepos)
 	rg.POST("/projects/:id/repos/:rid/exec", h.ExecRepoCmd)
+
+	// Distributed per-developer local workspaces (Plan A)
+	rg.GET("/projects/:id/workspaces", h.ListWorkspaces)
+	rg.PUT("/projects/:id/workspaces/me", h.UpsertMyWorkspace)
+	rg.DELETE("/projects/:id/workspaces/me", h.DeleteMyWorkspace)
+	rg.POST("/projects/:id/workspaces/me/sync", h.SyncMyWorkspace)
 }
 
 func (h *Handler) MyProjects(c *gin.Context) {
@@ -233,12 +240,19 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		ActiveEpicTitle      string `json:"active_epic_title"`
 		ActiveEpicVersion    string `json:"active_epic_version"`
 		ActiveEpicProgress   int    `json:"active_epic_progress"`
-		PreferredAgentName   string `json:"preferred_agent_name"`
-		PreferredAgentOnline bool   `json:"preferred_agent_online"`
-		CreatorName          string `json:"creator_name"`
-		CanManage            bool   `json:"can_manage"`
-		CanEdit              bool   `json:"can_edit"`
-		CanAssignMember      bool   `json:"can_assign_member"`
+		PreferredAgentName     string `json:"preferred_agent_name"`
+		PreferredAgentOnline   bool   `json:"preferred_agent_online"`
+		MyWorkspaceAgentID     string `json:"my_workspace_agent_id"`
+		MyWorkspaceAgentName   string `json:"my_workspace_agent_name"`
+		MyWorkspaceAgentOnline bool   `json:"my_workspace_agent_online"`
+		MyWorkspaceDir         string `json:"my_workspace_dir"`
+		MyWorkspaceAutoSync    bool   `json:"my_workspace_auto_sync"`
+		MyWorkspaceAutoPush    bool   `json:"my_workspace_auto_push"`
+		WorkspaceCount         int64  `json:"workspace_count"`
+		CreatorName            string `json:"creator_name"`
+		CanManage              bool   `json:"can_manage"`
+		CanEdit                bool   `json:"can_edit"`
+		CanAssignMember        bool   `json:"can_assign_member"`
 	}
 	userNames := h.loadUserNames(p.User.TenantID)
 	var agentNodes []model.AgentNode
@@ -254,11 +268,19 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		}
 		agentNameMap[an.AgentID] = lbl
 	}
+	var myWorkspaces []model.ProjectWorkspace
+	_ = h.db.Where("tenant_id = ? AND user_id = ?", p.User.TenantID, p.User.ID).Find(&myWorkspaces).Error
+	myWSMap := make(map[uint64]model.ProjectWorkspace, len(myWorkspaces))
+	for _, w := range myWorkspaces {
+		myWSMap[w.ProjectID] = w
+	}
+
 	items := make([]projectRow, 0, len(projects))
 	for _, proj := range projects {
-		var mc, repoCnt, rc, ac, dc, ec int64
+		var mc, repoCnt, wsCnt, rc, ac, dc, ec int64
 		h.db.Model(&model.ProjectMember{}).Where("project_id = ?", proj.ID).Count(&mc)
 		h.db.Model(&model.ProjectRepo{}).Where("project_id = ? AND enabled = ?", proj.ID, true).Count(&repoCnt)
+		h.db.Model(&model.ProjectWorkspace{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, proj.ID).Count(&wsCnt)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status != ?", proj.ID, model.ReqStatusDeleted).Count(&rc)
 		h.db.Model(&model.Requirement{}).Where("project_id = ? AND status IN ?", proj.ID, []int{
 			model.ReqStatusReviewPending, model.ReqStatusDevPending, model.ReqStatusInDev, model.ReqStatusPendingRelease, model.ReqStatusTesting,
@@ -308,23 +330,35 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			auth.PermProjectFuncArea,
 			auth.PermProjectArchive,
 		)
+		myWS, hasMyWS := myWSMap[proj.ID]
+		myWSAgentOnline := false
+		if hasMyWS && myWS.AgentID != "" && h.IsAgentOnline != nil {
+			myWSAgentOnline = h.IsAgentOnline(myWS.AgentID)
+		}
 		items = append(items, projectRow{
-			Project:              proj,
-			MemberCount:          mc,
-			RepoCount:            repoCnt,
-			ReqCount:             rc,
-			ActiveReqs:           ac,
-			DocCount:             dc,
-			EpicCount:            ec,
-			ActiveEpicTitle:      epicTitle,
-			ActiveEpicVersion:    epicVer,
-			ActiveEpicProgress:   epicProg,
-			PreferredAgentName:   agentNameMap[proj.PreferredAgentID],
-			PreferredAgentOnline: agentOnline,
-			CreatorName:          userNames[proj.CreatedBy],
-			CanManage:            canManage,
-			CanEdit:              canEdit,
-			CanAssignMember:      canAssignMember,
+			Project:                proj,
+			MemberCount:            mc,
+			RepoCount:              repoCnt,
+			ReqCount:               rc,
+			ActiveReqs:             ac,
+			DocCount:               dc,
+			EpicCount:              ec,
+			ActiveEpicTitle:        epicTitle,
+			ActiveEpicVersion:      epicVer,
+			ActiveEpicProgress:     epicProg,
+			PreferredAgentName:     agentNameMap[proj.PreferredAgentID],
+			PreferredAgentOnline:   agentOnline,
+			MyWorkspaceAgentID:     myWS.AgentID,
+			MyWorkspaceAgentName:   agentNameMap[myWS.AgentID],
+			MyWorkspaceAgentOnline: myWSAgentOnline,
+			MyWorkspaceDir:         myWS.LocalWorkdir,
+			MyWorkspaceAutoSync:    myWS.AutoSyncGit,
+			MyWorkspaceAutoPush:    myWS.AutoPushGit,
+			WorkspaceCount:         wsCnt,
+			CreatorName:            userNames[proj.CreatedBy],
+			CanManage:              canManage,
+			CanEdit:                canEdit,
+			CanAssignMember:        canAssignMember,
 		})
 	}
 	httpx.OK(c, gin.H{"items": items, "total": len(items), "summary": summary})

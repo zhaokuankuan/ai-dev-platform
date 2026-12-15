@@ -149,10 +149,18 @@ export interface ProjectItem {
   repo_count?: number;
   git_url: string;
   default_branch: string;
+  relative_path?: string;
   local_workdir: string;
   preferred_agent_id?: string;
   preferred_agent_name?: string;
   preferred_agent_online?: boolean;
+  my_workspace_agent_id?: string;
+  my_workspace_agent_name?: string;
+  my_workspace_agent_online?: boolean;
+  my_workspace_dir?: string;
+  my_workspace_auto_sync?: boolean;
+  my_workspace_auto_push?: boolean;
+  workspace_count?: number;
   enable_release_stage: boolean;
   skip_review: boolean;
   auto_workflow: boolean;
@@ -202,6 +210,7 @@ export interface ProjectRepo {
   role_tag: 'gateway' | 'service' | 'frontend' | 'sdk' | 'infra' | string;
   git_url: string;
   default_branch: string;
+  relative_path?: string;
   local_workdir: string;
   tech_stack: string;
   build_cmd?: string;
@@ -227,6 +236,77 @@ export interface ProjectMemberView {
   project_role_name: string;
   extra_perms: string[];
   joined_at: string;
+}
+
+export interface ProjectWorkspaceView {
+  id: number;
+  project_id: number;
+  user_id: number;
+  username: string;
+  nickname: string;
+  agent_id: string;
+  agent_name: string;
+  agent_os: string;
+  agent_online: boolean;
+  local_workdir: string;
+  auto_sync_git: boolean;
+  auto_push_git: boolean;
+  last_synced_at?: string;
+  last_sync_msg?: string;
+  is_mine: boolean;
+  updated_at: string;
+}
+
+export interface ProjectWorkspaceAgentOpt {
+  agent_id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  owner_id: number;
+  is_mine: boolean;
+  online: boolean;
+}
+
+export interface ProjectWorkspacesResponse {
+  project_id: number;
+  project_name: string;
+  repo_mode: string;
+  git_url: string;
+  default_branch: string;
+  default_agent_id: string;
+  default_workdir: string;
+  my_workspace: ProjectWorkspaceView | null;
+  workspaces: ProjectWorkspaceView[];
+  available_agents: ProjectWorkspaceAgentOpt[];
+  repos: ProjectRepo[];
+  repo_count: number;
+}
+
+export interface ProjectWorkspaceSyncResult {
+  multi_repo: boolean;
+  agent_id: string;
+  workdir?: string;
+  repo_dir?: string;
+  branch?: string;
+  head_commit?: string;
+  cloned?: boolean;
+  pulled?: boolean;
+  fetched?: boolean;
+  cloned_count?: number;
+  synced_count?: number;
+  failed_count?: number;
+  message: string;
+  results?: {
+    repo_id: number;
+    repo_name: string;
+    repo_dir: string;
+    branch: string;
+    head_commit: string;
+    cloned: boolean;
+    pulled: boolean;
+    message: string;
+    error?: string;
+  }[];
 }
 
 export interface FeatureCategory {
@@ -1017,6 +1097,19 @@ export const api = {
   updateProject: (id: number, data: Partial<ProjectItem>) => http.put<never, ProjectItem>(`/projects/${id}`, data),
   archiveProject: (id: number) => http.post(`/projects/${id}/archive`),
   unarchiveProject: (id: number) => http.post(`/projects/${id}/unarchive`),
+  // Per-Developer Distributed Workspace Mapping (Plan A)
+  listProjectWorkspaces: (pid: number) =>
+    http.get<never, ProjectWorkspacesResponse>(`/projects/${pid}/workspaces`),
+  saveMyProjectWorkspace: (
+    pid: number,
+    data: { agent_id: string; local_workdir: string; auto_sync_git?: boolean; auto_push_git?: boolean }
+  ) => http.put<never, ProjectWorkspaceView>(`/projects/${pid}/workspaces/me`, data),
+  deleteMyProjectWorkspace: (pid: number) =>
+    http.delete<never, { ok: boolean }>(`/projects/${pid}/workspaces/me`),
+  syncMyProjectWorkspace: (
+    pid: number,
+    data?: { agent_id?: string; local_workdir?: string; auto_pull?: boolean; repo_ids?: number[] }
+  ) => http.post<never, ProjectWorkspaceSyncResult>(`/projects/${pid}/workspaces/me/sync`, data || {}),
   deployTestEnv: (id: number, requirement_id?: number, reason?: string) =>
     http.post<never, { triggered: boolean; agent_id: string; session_name: string; test_env_url: string; test_status?: string }>(
       `/projects/${id}/deploy-test-env`,

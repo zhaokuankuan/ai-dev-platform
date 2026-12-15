@@ -28,6 +28,7 @@ import {
   IconApps,
   IconBranch,
   IconDelete,
+  IconDesktop,
   IconEdit,
   IconExternalOpen,
   IconFile,
@@ -56,6 +57,7 @@ import { formatDateTime, REQ_STATUS } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
 import { ProjectBaselineTab } from '../components/ProjectBaselineTab';
 import { ProjectReposTab } from '../components/ProjectReposTab';
+import { ProjectWorkspaceModal, ProjectWorkspacePanel } from '../components/ProjectWorkspaceModal';
 import { useAuthStore } from '../stores/authStore';
 import { useUIStore } from '../stores/uiStore';
 
@@ -150,6 +152,7 @@ export const ProjectsPage: React.FC = () => {
   // Project config & members drawer
   const [manageProj, setManageProj] = useState<ProjectItem | null>(null);
   const [manageTab, setManageTab] = useState<string>('repos');
+  const [workspaceProj, setWorkspaceProj] = useState<ProjectItem | null>(null);
   const [baselineRepoId, setBaselineRepoId] = useState<number | undefined>(undefined);
   const [members, setMembers] = useState<ProjectMemberView[]>([]);
   const [candidates, setCandidates] = useState<{ id: number; username: string; nickname: string }[]>([]);
@@ -797,11 +800,11 @@ export const ProjectsPage: React.FC = () => {
                     {r.description || '暂无项目简介，可在「编辑」中补充项目说明与开发规范'}
                   </div>
 
-                  {/* Separated Repo & Branch Info Box */}
+                  {/* Separated Repo & Branch & Per-Developer Workspace Info Box */}
                   <div className="proj-card-meta-box">
                     <div className="proj-meta-row">
                       <span className="proj-meta-label">
-                        <IconFolder size="small" /> 仓库 / 目录
+                        <IconFolder size="small" /> {r.git_url ? '远端仓库' : '默认目录'}
                       </span>
                       <Tooltip content={repoDisplay}>
                         <span className="proj-meta-value mono">{repoDisplay}</span>
@@ -809,18 +812,64 @@ export const ProjectsPage: React.FC = () => {
                     </div>
                     <div className="proj-meta-row">
                       <span className="proj-meta-label">
-                        <IconBranch size="small" /> 默认分支
+                        <IconDesktop size="small" /> 我的工作区
                       </span>
-                      <Space spacing={6} wrap style={{ justifyContent: 'flex-end', minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, justifyContent: 'flex-end' }}>
+                        {r.my_workspace_dir ? (
+                          <Tooltip content={`节点：${r.my_workspace_agent_name || r.my_workspace_agent_id}（${r.my_workspace_agent_online ? '在线' : '离线'}） · 目录：${r.my_workspace_dir} · 点击修改`}>
+                            <span
+                              className="proj-meta-value mono"
+                              style={{ cursor: 'pointer', color: 'var(--semi-color-primary)' }}
+                              onClick={() => setWorkspaceProj(r)}
+                            >
+                              {r.my_workspace_dir}
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <Typography.Text
+                            link
+                            size="small"
+                            style={{ cursor: 'pointer', fontSize: 12 }}
+                            onClick={() => setWorkspaceProj(r)}
+                          >
+                            未绑定（使用默认 · 点击绑定本机目录）
+                          </Typography.Text>
+                        )}
+                      </div>
+                    </div>
+                    <div className="proj-meta-row">
+                      <span className="proj-meta-label">
+                        <IconBranch size="small" /> 分支 / 节点
+                      </span>
+                      <Space spacing={5} wrap style={{ justifyContent: 'flex-end', minWidth: 0 }}>
                         <Tag size="small" color="cyan" type="light">
                           {r.default_branch || 'main'}
                         </Tag>
-                        {r.preferred_agent_id && (
-                          <Tooltip content={`绑定节点：${r.preferred_agent_name || r.preferred_agent_id}（${r.preferred_agent_online ? '在线' : '离线 · 严控不漂移'}）`}>
-                            <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light">
-                              节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
+                        {r.my_workspace_agent_id ? (
+                          <Tooltip content={`我的工作区节点：${r.my_workspace_agent_name || r.my_workspace_agent_id}（${r.my_workspace_agent_online ? '在线' : '离线'}）`}>
+                            <Tag size="small" color={r.my_workspace_agent_online ? 'green' : 'red'} type="light">
+                              我的节点: {r.my_workspace_agent_name || r.my_workspace_agent_id} ({r.my_workspace_agent_online ? '在线' : '离线'})
                             </Tag>
                           </Tooltip>
+                        ) : (
+                          r.preferred_agent_id && (
+                            <Tooltip content={`项目默认节点：${r.preferred_agent_name || r.preferred_agent_id}（${r.preferred_agent_online ? '在线' : '离线'}）`}>
+                              <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light">
+                                默认节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
+                              </Tag>
+                            </Tooltip>
+                          )
+                        )}
+                        {(r.workspace_count || 0) > 0 && (
+                          <Tag
+                            size="small"
+                            color="indigo"
+                            type="light"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => setWorkspaceProj(r)}
+                          >
+                            工作区 {r.workspace_count} 人
+                          </Tag>
                         )}
                       </Space>
                     </div>
@@ -905,6 +954,15 @@ export const ProjectsPage: React.FC = () => {
                         onClick={() => navigate(`/planning?project_id=${r.id}`)}
                       >
                         全景规划
+                      </Button>
+                      <Button
+                        size="small"
+                        theme="light"
+                        type={r.my_workspace_dir ? 'tertiary' : 'secondary'}
+                        icon={<IconDesktop />}
+                        onClick={() => setWorkspaceProj(r)}
+                      >
+                        工作区
                       </Button>
                       {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
                         <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
@@ -1009,8 +1067,8 @@ export const ProjectsPage: React.FC = () => {
               },
             },
             {
-              title: '代码仓库 / 目录',
-              width: 220,
+              title: '代码仓库 / 我的工作区',
+              width: 245,
               render: (_, r) => {
                 const repoText = r.git_url || r.local_workdir || '';
                 return (
@@ -1024,10 +1082,24 @@ export const ProjectsPage: React.FC = () => {
                         未配置
                       </Typography.Text>
                     )}
-                    {r.preferred_agent_id && (
-                      <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light" style={{ alignSelf: 'flex-start' }}>
-                        绑定节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
-                      </Tag>
+                    {r.my_workspace_dir ? (
+                      <Tooltip content={`我的工作区：${r.my_workspace_agent_name || r.my_workspace_agent_id} · ${r.my_workspace_dir}`}>
+                        <Tag
+                          size="small"
+                          color={r.my_workspace_agent_online ? 'green' : 'red'}
+                          type="light"
+                          style={{ alignSelf: 'flex-start', cursor: 'pointer', maxWidth: 225, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                          onClick={() => setWorkspaceProj(r)}
+                        >
+                          我的: {r.my_workspace_dir}
+                        </Tag>
+                      </Tooltip>
+                    ) : (
+                      r.preferred_agent_id && (
+                        <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light" style={{ alignSelf: 'flex-start' }}>
+                          默认节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
+                        </Tag>
+                      )
                     )}
                   </div>
                 );
@@ -1083,6 +1155,9 @@ export const ProjectsPage: React.FC = () => {
                 <div className="proj-action-bar">
                   <Button size="small" icon={<IconFile />} theme="light" type="primary" onClick={() => navigate(`/planning?project_id=${r.id}`)}>
                     全景规划
+                  </Button>
+                  <Button size="small" icon={<IconDesktop />} theme="light" onClick={() => setWorkspaceProj(r)}>
+                    工作区
                   </Button>
                   {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
                     <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
@@ -1161,19 +1236,19 @@ export const ProjectsPage: React.FC = () => {
             </div>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>
-                {repoMode === 'multi' ? '总工作区说明 / 主仓库地址（可选）' : 'Git 仓库地址（支持 GitLab/GitHub/Gitee）'}
+                {repoMode === 'multi' ? '总工作区说明 / 主仓库 Git 地址（可选）' : '远端 Git 仓库地址（全团队共享真相源，支持 GitHub/GitLab/Gitee）'}
               </div>
               <Input
                 value={gitUrl}
                 onChange={setGitUrl}
-                placeholder={repoMode === 'multi' ? '多仓库模式下在「治理与发布 → 代码仓库」一键扫描导入全部子仓' : 'https://git.example.com/group/repo.git'}
+                placeholder={repoMode === 'multi' ? '多仓库模式下在「治理与发布 → 多仓库」管理各子仓 Git 地址' : 'https://git.example.com/group/repo.git 或 git@github.com:org/repo.git'}
               />
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>
-                {repoMode === 'multi' ? '多仓库工作区总父目录（如 E:\\git\\rayall）' : '节点默认代码目录（可选）'}
+                {repoMode === 'multi' ? '公共/兜底多仓库总父目录（各研发可在「工作区」各自绑定）' : '公共测试 / 兜底代码目录（可选；各研发可在「工作区」绑定本机目录）'}
               </div>
               <Input
                 value={workdir}
@@ -1190,7 +1265,7 @@ export const ProjectsPage: React.FC = () => {
             </div>
           </div>
           <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>绑定执行节点（多机防漂移，离线则严格报错）</div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试 / 兜底执行节点（可选；优先使用各研发「我的工作区」绑定节点）</div>
             <Select
               style={{ width: '100%' }}
               value={preferredAgentId}
@@ -1449,6 +1524,11 @@ export const ProjectsPage: React.FC = () => {
                   setManageTab('baseline');
                 }}
               />
+            </TabPane>
+            <TabPane tab={`团队工作区 (${manageProj.workspace_count || 0})`} itemKey="workspaces">
+              <div style={{ paddingTop: 12 }}>
+                <ProjectWorkspacePanel projectId={manageProj.id} projectName={manageProj.name} onChanged={load} />
+              </div>
             </TabPane>
             <TabPane tab={`成员与双层权限 (${members.length})`} itemKey="members">
               <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -1725,6 +1805,12 @@ export const ProjectsPage: React.FC = () => {
           ))}
         </div>
       </Modal>
+
+      <ProjectWorkspaceModal
+        project={workspaceProj}
+        onClose={() => setWorkspaceProj(null)}
+        onChanged={load}
+      />
     </div>
   );
 };

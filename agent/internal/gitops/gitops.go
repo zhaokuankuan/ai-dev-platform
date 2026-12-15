@@ -42,7 +42,21 @@ func ensureWorktreeGitExcluded(repoDir string) {
 	}
 }
 
-func CreateWorktree(repoDir, worktreePath, branch string) (map[string]any, error) {
+func hasOriginRemote(repoDir string) bool {
+	out, err := runGit(repoDir, "remote", "get-url", "origin")
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func remoteBranchExists(repoDir, branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return false
+	}
+	_, err := runGit(repoDir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	return err == nil
+}
+
+func CreateWorktree(repoDir, worktreePath, branch, baseBranch string, fetchOrigin bool) (map[string]any, error) {
 	if repoDir == "" {
 		repoDir = "."
 	}
@@ -50,6 +64,12 @@ func CreateWorktree(repoDir, worktreePath, branch string) (map[string]any, error
 	fullTarget := worktreePath
 	if !filepath.IsAbs(fullTarget) {
 		fullTarget = filepath.Join(repoDir, worktreePath)
+	}
+	fetched := false
+	if fetchOrigin && hasOriginRemote(repoDir) {
+		if _, err := runGit(repoDir, "fetch", "--prune", "origin"); err == nil {
+			fetched = true
+		}
 	}
 	// Reuse existing worktree cleanly on requirement rework instead of failing.
 	if st, err := os.Stat(fullTarget); err == nil && st.IsDir() {
@@ -62,11 +82,25 @@ func CreateWorktree(repoDir, worktreePath, branch string) (map[string]any, error
 				"worktree_path": fullTarget,
 				"branch":        branch,
 				"reused":        true,
+				"fetched":       fetched,
 				"output":        "reused existing worktree",
 			}, nil
 		}
 	}
-	cmd := exec.Command("git", "-C", repoDir, "worktree", "add", "-B", branch, fullTarget)
+	args := []string{"-C", repoDir, "worktree", "add", "-B", branch, fullTarget}
+	startPoint := ""
+	baseBranch = strings.TrimSpace(baseBranch)
+	if baseBranch != "" {
+		if fetchOrigin && remoteBranchExists(repoDir, baseBranch) {
+			startPoint = "origin/" + baseBranch
+		} else if branchExists(repoDir, baseBranch) {
+			startPoint = baseBranch
+		}
+	}
+	if startPoint != "" {
+		args = append(args, startPoint)
+	}
+	cmd := exec.Command("git", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git worktree add 失败: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -74,6 +108,8 @@ func CreateWorktree(repoDir, worktreePath, branch string) (map[string]any, error
 	return map[string]any{
 		"worktree_path": fullTarget,
 		"branch":        branch,
+		"base_ref":      startPoint,
+		"fetched":       fetched,
 		"output":        strings.TrimSpace(string(out)),
 	}, nil
 }
@@ -90,20 +126,154 @@ func RemoveWorktree(repoDir, worktreePath string) error {
 	return nil
 }
 
-func EnsureBranch(repoDir, branch string) (map[string]any, error) {
+func EnsureBranch(repoDir, branch, baseBranch string, fetchOrigin bool) (map[string]any, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return nil, fmt.Errorf("分支名不能为空")
 	}
+	fetched := false
+	if fetchOrigin && hasOriginRemote(repoDir) {
+		if _, err := runGit(repoDir, "fetch", "--prune", "origin"); err == nil {
+			fetched = true
+		}
+	}
 	out, err := runGit(repoDir, "checkout", branch)
 	if err != nil {
-		out2, err2 := runGit(repoDir, "checkout", "-b", branch)
+		baseBranch = strings.TrimSpace(baseBranch)
+		args := []string{"checkout", "-b", branch}
+		if baseBranch != "" && fetchOrigin && remoteBranchExists(repoDir, baseBranch) {
+			args = append(args, "origin/"+baseBranch)
+		} else if baseBranch != "" && branchExists(repoDir, baseBranch) {
+			args = append(args, baseBranch)
+		}
+		out2, err2 := runGit(repoDir, args...)
 		if err2 != nil {
 			return nil, fmt.Errorf("切换/创建分支 %s 失败: %v (%s)", branch, err2, out2)
 		}
 		out = out2
 	}
-	return map[string]any{"branch": branch, "output": out}, nil
+	return map[string]any{"branch": branch, "fetched": fetched, "output": out}, nil
+}
+
+// CloneOrSyncRepo clones gitURL into repoDir if repoDir is missing/empty, or fetches (and safely fast-forward pulls)
+// an existing local repository so multiple developers & shared test nodes stay in sync via remote Git.
+func CloneOrSyncRepo(repoDir, gitURL, defaultBranch string, autoPull bool) (map[string]any, error) {
+	repoDir = strings.TrimSpace(repoDir)
+	gitURL = strings.TrimSpace(gitURL)
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if repoDir == "" {
+		return nil, fmt.Errorf("本地代码目录不能为空")
+	}
+
+	// Case 1: Existing valid Git repo -> fetch (& optional ff-only pull on default branch)
+	if isValidGitWorktree(repoDir) {
+		if gitURL != "" && !hasOriginRemote(repoDir) {
+			_, _ = runGit(repoDir, "remote", "add", "origin", gitURL)
+		}
+		remoteURL, _ := runGit(repoDir, "remote", "get-url", "origin")
+		remoteURL = strings.TrimSpace(remoteURL)
+		fetched := false
+		pulled := false
+		var notes []string
+
+		if remoteURL != "" {
+			if outFetch, errFetch := runGit(repoDir, "fetch", "--prune", "origin"); errFetch != nil {
+				return nil, fmt.Errorf("拉取远端更新失败 (git fetch origin): %v (%s)", errFetch, outFetch)
+			}
+			fetched = true
+			curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+			if autoPull && curBranch != "" && curBranch != "HEAD" {
+				targetBr := defaultBranch
+				if targetBr == "" {
+					targetBr = curBranch
+				}
+				if curBranch == targetBr && remoteBranchExists(repoDir, targetBr) {
+					dirtyTracked, _ := runGit(repoDir, "status", "--porcelain=v1", "--untracked-files=no")
+					if strings.TrimSpace(dirtyTracked) == "" {
+						if outPull, errPull := runGit(repoDir, "pull", "--ff-only", "origin", targetBr); errPull == nil {
+							pulled = true
+							if strings.TrimSpace(outPull) != "" {
+								notes = append(notes, strings.TrimSpace(outPull))
+							}
+						} else {
+							notes = append(notes, fmt.Sprintf("已 fetch 远端，但本地 %s 存在分叉未自动 fast-forward (%s)", targetBr, strings.TrimSpace(outPull)))
+						}
+					} else {
+						notes = append(notes, "已 fetch 远端，本地存在未提交改动，跳过自动 pull 以免覆盖")
+					}
+				}
+			}
+		} else {
+			notes = append(notes, "本地仓库未配置 origin 远端，跳过远端拉取")
+		}
+
+		curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+		headCommit, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
+		porcelain, _ := runGit(repoDir, "status", "--porcelain=v1")
+		msg := fmt.Sprintf("同步完成（分支 %s · Commit %s）", curBranch, headCommit)
+		if pulled {
+			msg = fmt.Sprintf("已拉取远端最新代码（分支 %s · Commit %s）", curBranch, headCommit)
+		} else if len(notes) > 0 {
+			msg += "：" + strings.Join(notes, "；")
+		}
+		return map[string]any{
+			"repo_dir":    repoDir,
+			"cloned":      false,
+			"fetched":     fetched,
+			"pulled":      pulled,
+			"branch":      curBranch,
+			"head_commit": headCommit,
+			"remote_url":  remoteURL,
+			"clean":       strings.TrimSpace(porcelain) == "",
+			"message":     msg,
+		}, nil
+	}
+
+	// Case 2: Not a git repo yet -> clone from gitURL
+	if gitURL == "" {
+		return nil, fmt.Errorf("目录 %s 尚非 Git 仓库且项目未配置远端 Git 地址，无法一键克隆", repoDir)
+	}
+	if st, err := os.Stat(repoDir); err == nil {
+		if !st.IsDir() {
+			return nil, fmt.Errorf("路径 %s 已存在且不是目录", repoDir)
+		}
+		entries, _ := os.ReadDir(repoDir)
+		if len(entries) > 0 {
+			return nil, fmt.Errorf("目录 %s 非空且不是 Git 仓库，请更换空目录或手动处理", repoDir)
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(repoDir), 0o755); err != nil {
+			return nil, fmt.Errorf("创建父目录失败: %v", err)
+		}
+	}
+
+	var cloneOut []byte
+	var cloneErr error
+	if defaultBranch != "" {
+		cmd := exec.Command("git", "clone", "--branch", defaultBranch, gitURL, repoDir)
+		cloneOut, cloneErr = cmd.CombinedOutput()
+	}
+	if defaultBranch == "" || cloneErr != nil {
+		cmd := exec.Command("git", "clone", gitURL, repoDir)
+		cloneOut, cloneErr = cmd.CombinedOutput()
+	}
+	if cloneErr != nil {
+		return nil, fmt.Errorf("git clone 失败: %v (%s)", cloneErr, strings.TrimSpace(string(cloneOut)))
+	}
+	ensureWorktreeGitExcluded(repoDir)
+	curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
+	headCommit, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
+	return map[string]any{
+		"repo_dir":    repoDir,
+		"cloned":      true,
+		"fetched":     true,
+		"pulled":      true,
+		"branch":      curBranch,
+		"head_commit": headCommit,
+		"remote_url":  gitURL,
+		"clean":       true,
+		"message":     fmt.Sprintf("已从远端克隆完成（分支 %s · Commit %s）", curBranch, headCommit),
+	}, nil
 }
 
 // InitRepo creates repoDir if missing, initializes a Git repository with defaultBranch,

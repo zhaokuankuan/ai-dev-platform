@@ -1368,8 +1368,8 @@ body,
 .proj-action-bar {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  white-space: nowrap;
 }
 
 /* ==================== Rich Markdown Reader (.md-view) ==================== */

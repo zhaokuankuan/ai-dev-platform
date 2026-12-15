@@ -21,14 +21,14 @@ func TestWorktreeDiffCommitMergeAndCleanup(t *testing.T) {
 	wtDir := filepath.Join(repoDir, ".worktrees", "req-10")
 
 	// 1. CreateWorktree + idempotent reuse
-	res1, err := CreateWorktree(repoDir, wtDir, "feat/req-10")
+	res1, err := CreateWorktree(repoDir, wtDir, "feat/req-10", "main", false)
 	if err != nil {
 		t.Fatalf("CreateWorktree failed: %v", err)
 	}
 	if res1["branch"] != "feat/req-10" {
 		t.Fatalf("unexpected branch: %v", res1["branch"])
 	}
-	resReuse, err := CreateWorktree(repoDir, wtDir, "feat/req-10")
+	resReuse, err := CreateWorktree(repoDir, wtDir, "feat/req-10", "main", false)
 	if err != nil {
 		t.Fatalf("CreateWorktree reuse failed: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestWorktreeDiffCommitMergeAndCleanup(t *testing.T) {
 func TestWorktreeAlreadyCommittedStillMerges(t *testing.T) {
 	repoDir := setupTestRepo(t)
 	wtDir := filepath.Join(repoDir, ".worktrees", "req-12")
-	if _, err := CreateWorktree(repoDir, wtDir, "feat/req-12"); err != nil {
+	if _, err := CreateWorktree(repoDir, wtDir, "feat/req-12", "main", false); err != nil {
 		t.Fatalf("CreateWorktree failed: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(wtDir, "e2e.go"), []byte("package e2e\n"), 0o644); err != nil {
@@ -109,7 +109,7 @@ func TestWorktreeAlreadyCommittedStillMerges(t *testing.T) {
 func TestWorktreeMergeConflictSafelyAborts(t *testing.T) {
 	repoDir := setupTestRepo(t)
 	wtDir := filepath.Join(repoDir, ".worktrees", "req-99")
-	if _, err := CreateWorktree(repoDir, wtDir, "feat/req-99"); err != nil {
+	if _, err := CreateWorktree(repoDir, wtDir, "feat/req-99", "main", false); err != nil {
 		t.Fatalf("CreateWorktree failed: %v", err)
 	}
 
@@ -138,5 +138,77 @@ func TestWorktreeMergeConflictSafelyAborts(t *testing.T) {
 	porcelain, _ := runGit(repoDir, "status", "--porcelain=v1")
 	if strings.TrimSpace(porcelain) != "" {
 		t.Fatalf("expected clean main repo after merge --abort, got status: %q", porcelain)
+	}
+}
+
+func TestTwoDevelopersCloneFetchWorktreeAndSync(t *testing.T) {
+	base := t.TempDir()
+	remoteDir := filepath.Join(base, "origin.git")
+	devADir := filepath.Join(base, "devA-repo")
+	devBDir := filepath.Join(base, "devB-repo")
+
+	// Initialize bare remote
+	if err := os.MkdirAll(remoteDir, 0o755); err != nil {
+		t.Fatalf("mkdir remote: %v", err)
+	}
+	if out, err := runGit(remoteDir, "init", "--bare", "-b", "main"); err != nil {
+		if out2, err2 := runGit(remoteDir, "init", "--bare"); err2 != nil {
+			t.Fatalf("git init --bare failed: %v %s / %v %s", err, out, err2, out2)
+		}
+	}
+
+	// Dev A initializes and pushes initial commit to origin
+	if _, err := InitRepo(devADir, "main", "team-proj", remoteDir); err != nil {
+		t.Fatalf("Dev A InitRepo: %v", err)
+	}
+	if out, err := runGit(devADir, "push", "-u", "origin", "main"); err != nil {
+		t.Fatalf("Dev A initial push: %v (%s)", err, out)
+	}
+
+	// Dev B clones into their own local directory using CloneOrSyncRepo
+	cloneRes, err := CloneOrSyncRepo(devBDir, remoteDir, "main", true)
+	if err != nil {
+		t.Fatalf("Dev B CloneOrSyncRepo clone failed: %v", err)
+	}
+	if cloneRes["cloned"] != true || cloneRes["branch"] != "main" {
+		t.Fatalf("unexpected clone result: %+v", cloneRes)
+	}
+
+	// Dev A adds a new file and pushes to origin/main
+	if err := os.WriteFile(filepath.Join(devADir, "from_dev_a.txt"), []byte("v2 from dev A\n"), 0o644); err != nil {
+		t.Fatalf("write devA file: %v", err)
+	}
+	_, _ = runGit(devADir, "add", "-A")
+	if _, err := commitWithFallbackAuthor(devADir, "feat: change from dev A"); err != nil {
+		t.Fatalf("devA commit: %v", err)
+	}
+	if out, err := runGit(devADir, "push", "origin", "main"); err != nil {
+		t.Fatalf("devA push v2: %v (%s)", err, out)
+	}
+
+	// Dev B creates a worktree with fetchOrigin=true WITHOUT manually pulling local main first!
+	// Worktree must automatically start from origin/main and contain from_dev_a.txt!
+	wtB := filepath.Join(devBDir, ".worktrees", "req-20")
+	wtRes, err := CreateWorktree(devBDir, wtB, "feat/req-20", "main", true)
+	if err != nil {
+		t.Fatalf("Dev B CreateWorktree with fetchOrigin failed: %v", err)
+	}
+	if wtRes["fetched"] != true || wtRes["base_ref"] != "origin/main" {
+		t.Fatalf("expected fetched=true and base_ref=origin/main, got %+v", wtRes)
+	}
+	if _, err := os.Stat(filepath.Join(wtB, "from_dev_a.txt")); err != nil {
+		t.Fatalf("expected Dev B worktree to include Dev A's remote commit from_dev_a.txt: %v", err)
+	}
+
+	// Dev B syncs their local main via CloneOrSyncRepo(autoPull=true) -> fast-forwards cleanly
+	syncRes, err := CloneOrSyncRepo(devBDir, remoteDir, "main", true)
+	if err != nil {
+		t.Fatalf("Dev B CloneOrSyncRepo pull failed: %v", err)
+	}
+	if syncRes["cloned"] != false || syncRes["pulled"] != true {
+		t.Fatalf("expected pulled=true, got %+v", syncRes)
+	}
+	if _, err := os.Stat(filepath.Join(devBDir, "from_dev_a.txt")); err != nil {
+		t.Fatalf("expected Dev B main to have from_dev_a.txt after pull: %v", err)
 	}
 }

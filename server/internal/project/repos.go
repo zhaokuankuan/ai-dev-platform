@@ -19,6 +19,7 @@ type ScannedRepoInfo struct {
 	RoleTag         string `json:"role_tag"`
 	GitURL          string `json:"git_url"`
 	DefaultBranch   string `json:"default_branch"`
+	RelativePath    string `json:"relative_path"`
 	LocalWorkdir    string `json:"local_workdir"`
 	TechStack       string `json:"tech_stack"`
 	HasClaudeMD     bool   `json:"has_claude_md"`
@@ -92,6 +93,7 @@ func (h *Handler) CreateRepo(c *gin.Context) {
 		RoleTag       string `json:"role_tag"`
 		GitURL        string `json:"git_url"`
 		DefaultBranch string `json:"default_branch"`
+		RelativePath  string `json:"relative_path"`
 		LocalWorkdir  string `json:"local_workdir"`
 		TechStack     string `json:"tech_stack"`
 		BuildCmd      string `json:"build_cmd"`
@@ -118,6 +120,7 @@ func (h *Handler) CreateRepo(c *gin.Context) {
 	if roleTag == "" {
 		roleTag = "service"
 	}
+	relPath := inferRepoRelativePath(body.RelativePath, body.LocalWorkdir, code, body.Name)
 	repo := model.ProjectRepo{
 		TenantID:      p.User.TenantID,
 		ProjectID:     pid,
@@ -127,6 +130,7 @@ func (h *Handler) CreateRepo(c *gin.Context) {
 		RoleTag:       roleTag,
 		GitURL:        strings.TrimSpace(body.GitURL),
 		DefaultBranch: branch,
+		RelativePath:  relPath,
 		LocalWorkdir:  strings.TrimSpace(body.LocalWorkdir),
 		TechStack:     strings.TrimSpace(body.TechStack),
 		BuildCmd:      strings.TrimSpace(body.BuildCmd),
@@ -169,6 +173,7 @@ func (h *Handler) UpdateRepo(c *gin.Context) {
 		RoleTag       *string `json:"role_tag"`
 		GitURL        *string `json:"git_url"`
 		DefaultBranch *string `json:"default_branch"`
+		RelativePath  *string `json:"relative_path"`
 		LocalWorkdir  *string `json:"local_workdir"`
 		TechStack     *string `json:"tech_stack"`
 		BuildCmd      *string `json:"build_cmd"`
@@ -202,8 +207,14 @@ func (h *Handler) UpdateRepo(c *gin.Context) {
 	if body.DefaultBranch != nil && strings.TrimSpace(*body.DefaultBranch) != "" {
 		repo.DefaultBranch = strings.TrimSpace(*body.DefaultBranch)
 	}
+	if body.RelativePath != nil {
+		repo.RelativePath = strings.TrimSpace(*body.RelativePath)
+	}
 	if body.LocalWorkdir != nil {
 		repo.LocalWorkdir = strings.TrimSpace(*body.LocalWorkdir)
+		if repo.RelativePath == "" {
+			repo.RelativePath = inferRepoRelativePath("", repo.LocalWorkdir, repo.Code, repo.Name)
+		}
 	}
 	if body.TechStack != nil {
 		repo.TechStack = strings.TrimSpace(*body.TechStack)
@@ -358,12 +369,16 @@ func (h *Handler) BatchImportRepos(c *gin.Context) {
 		if roleTag == "" {
 			roleTag = "service"
 		}
+		relPath := inferRepoRelativePath(item.RelativePath, item.LocalWorkdir, code, name)
 		if ex, ok := byCode[strings.ToLower(code)]; ok {
 			ex.Name = name
 			ex.GroupName = strings.TrimSpace(item.GroupName)
 			ex.RoleTag = roleTag
 			ex.GitURL = strings.TrimSpace(item.GitURL)
 			ex.DefaultBranch = branch
+			if relPath != "" {
+				ex.RelativePath = relPath
+			}
 			ex.LocalWorkdir = strings.TrimSpace(item.LocalWorkdir)
 			ex.TechStack = strings.TrimSpace(item.TechStack)
 			ex.HasClaudeMD = item.HasClaudeMD
@@ -381,6 +396,7 @@ func (h *Handler) BatchImportRepos(c *gin.Context) {
 				RoleTag:       roleTag,
 				GitURL:        strings.TrimSpace(item.GitURL),
 				DefaultBranch: branch,
+				RelativePath:  relPath,
 				LocalWorkdir:  strings.TrimSpace(item.LocalWorkdir),
 				TechStack:     strings.TrimSpace(item.TechStack),
 				HasClaudeMD:   item.HasClaudeMD,
@@ -441,4 +457,22 @@ func normalizeRepoMode(mode string, repoCount int) string {
 		return "multi"
 	}
 	return "single"
+}
+
+func inferRepoRelativePath(explicit, localWorkdir, code, name string) string {
+	if t := strings.Trim(strings.TrimSpace(explicit), `/\`); t != "" {
+		return t
+	}
+	wd := strings.TrimRight(strings.TrimSpace(localWorkdir), `/\`)
+	if wd != "" {
+		idx := strings.LastIndexAny(wd, `/\`)
+		if idx >= 0 && idx+1 < len(wd) {
+			return wd[idx+1:]
+		}
+		return wd
+	}
+	if t := strings.TrimSpace(code); t != "" {
+		return t
+	}
+	return strings.TrimSpace(name)
 }

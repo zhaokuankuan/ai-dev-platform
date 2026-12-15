@@ -163,6 +163,7 @@ type ProjectRepo struct {
 	RoleTag       string    `gorm:"size:32;default:'service'" json:"role_tag"` // gateway | service | frontend | sdk | infra
 	GitURL        string    `gorm:"size:512" json:"git_url"`
 	DefaultBranch string    `gorm:"size:64;default:'main'" json:"default_branch"`
+	RelativePath  string    `gorm:"size:256" json:"relative_path"`
 	LocalWorkdir  string    `gorm:"size:512;not null" json:"local_workdir"`
 	TechStack     string    `gorm:"size:64" json:"tech_stack"`
 	BuildCmd      string    `gorm:"type:text" json:"build_cmd"`
@@ -175,6 +176,23 @@ type ProjectRepo struct {
 	Enabled       bool      `gorm:"not null;default:true" json:"enabled"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// ProjectWorkspace binds a developer on a project to their own local Agent node & code directory
+// so multiple developers can collaborate on the same project using distinct local paths + shared Git remote.
+type ProjectWorkspace struct {
+	ID           uint64     `gorm:"primaryKey" json:"id"`
+	TenantID     uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID    uint64     `gorm:"uniqueIndex:idx_proj_ws_user;not null" json:"project_id"`
+	UserID       uint64     `gorm:"uniqueIndex:idx_proj_ws_user;not null" json:"user_id"`
+	AgentID      string     `gorm:"size:64;not null" json:"agent_id"`
+	LocalWorkdir string     `gorm:"size:512;not null" json:"local_workdir"`
+	AutoSyncGit  bool       `gorm:"not null;default:true" json:"auto_sync_git"`
+	AutoPushGit  bool       `gorm:"not null;default:false" json:"auto_push_git"`
+	LastSyncedAt *time.Time `json:"last_synced_at"`
+	LastSyncMsg  string     `gorm:"size:512" json:"last_sync_msg"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type ProjectMember struct {
@@ -446,6 +464,7 @@ func AllModels() []any {
 		&AsyncJob{},
 		&UserFilterPreset{},
 		&ProjectRepo{},
+		&ProjectWorkspace{},
 		&TermLogRecord{},
 		&AgentMetricRecord{},
 	}

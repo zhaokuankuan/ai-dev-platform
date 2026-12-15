@@ -73,6 +73,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	// M3 Services & Handlers (Term WSS Hub, Workflows, Takeover, MCP 2025-06-18)
 	termHub := term.NewHub(db, telemetry, llmSvc)
 	termHandler := term.NewHandler(db, termHub, authSvc, audit, telemetry)
+	termHandler.SetAgentBinDir(cfg.Server.AgentBinDir, cfg.Server.WebDistDir)
 	wfSvc := workflow.NewService(db, termHub)
 	wfHandler := workflow.NewHandler(db, wfSvc, termHub, audit)
 	jobMgr := asyncjob.NewManager(db)
@@ -186,6 +187,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 		return out, agentID, nil
 	}
 	projHandler.OnExecRepoCmd = wfSvc.ExecRepoCmd
+	projHandler.OnSyncWorkspace = wfSvc.SyncUserWorkspace
 	projHandler.IsAgentOnline = termHub.IsAgentOnline
 
 	// Wire SmartChat CLI-mode dispatch into TermHub

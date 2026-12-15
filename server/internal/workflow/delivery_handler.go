@@ -45,7 +45,7 @@ func (h *Handler) getReqGitDiff(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
 	filterRepoID, _ := strconv.ParseUint(c.Query("repo_id"), 10, 64)
-	res, err := h.svc.GetRequirementGitDiff(p.User.TenantID, reqID, filterRepoID, 120*1024)
+	res, err := h.svc.GetRequirementGitDiff(p.User.TenantID, p.User.ID, reqID, filterRepoID, 120*1024)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return

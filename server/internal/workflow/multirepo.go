@@ -262,18 +262,19 @@ func (s *Service) ExecRepoCmd(tenantID, userID uint64, userName string, projectI
 	if cmd == "" {
 		return nil, fmt.Errorf("仓库「%s」尚未配置 %s 命令", repo.Name, action)
 	}
-	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
-	if err != nil || agentID == "" {
+	target, _, err := s.ResolveOnlineTargetForUser(tenantID, userID, &proj, nil, "", proj.TestSessionName)
+	if err != nil || target.AgentID == "" {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("当前无在线执行节点")
 	}
-	cmd = strings.ReplaceAll(cmd, "{{workdir}}", repo.LocalWorkdir)
+	repoDir := ResolveRepoDirForTarget(target, &repo)
+	cmd = strings.ReplaceAll(cmd, "{{workdir}}", repoDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "run_test_cmd", "", map[string]any{
-		"workdir":     repo.LocalWorkdir,
+	raw, err := s.termHub.CallAgentRPC(ctx, target.AgentID, "run_test_cmd", "", map[string]any{
+		"workdir":     repoDir,
 		"command":     cmd,
 		"timeout_sec": 110,
 	})
@@ -288,7 +289,7 @@ func (s *Service) ExecRepoCmd(tenantID, userID uint64, userName string, projectI
 	res["repo_name"] = repo.Name
 	res["action"] = action
 	res["command"] = cmd
-	res["agent_id"] = agentID
+	res["agent_id"] = target.AgentID
 	return res, nil
 }
 
@@ -342,20 +343,26 @@ func (s *Service) ReadAgentFileText(agentID, filePath string) string {
 }
 
 func (s *Service) EnsureDirBranch(agentID, repoDir, branch string) error {
+	return s.EnsureDirBranchWithBase(agentID, repoDir, branch, "", false)
+}
+
+func (s *Service) EnsureDirBranchWithBase(agentID, repoDir, branch, baseBranch string, fetchOrigin bool) error {
 	if s.termHub == nil || agentID == "" || strings.TrimSpace(repoDir) == "" || strings.TrimSpace(branch) == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, err := s.termHub.CallAgentRPC(ctx, agentID, "git_ensure_branch", "", map[string]any{
-		"repo_dir": repoDir,
-		"branch":   branch,
+		"repo_dir":     repoDir,
+		"branch":       branch,
+		"base_branch":  baseBranch,
+		"fetch_origin": fetchOrigin,
 	})
 	return err
 }
 
 // GetRequirementGitDiff supports both single-repo projects (legacy shape) and multi-repo projects (grouped per-repo diff).
-func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, maxBytes int) (map[string]any, error) {
+func (s *Service) GetRequirementGitDiff(tenantID, userID, reqID, filterRepoID uint64, maxBytes int) (map[string]any, error) {
 	var req model.Requirement
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&req).Error; err != nil {
 		return nil, errors.New("需求不存在")
@@ -371,7 +378,7 @@ func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, ma
 
 	// Single-repo backwards compatibility
 	if len(allRepos) == 0 && proj.RepoMode != "multi" {
-		return s.GetProjectGitDiffForReq(tenantID, proj.ID, reqID, maxBytes)
+		return s.GetProjectGitDiffForReqUser(tenantID, userID, proj.ID, reqID, maxBytes)
 	}
 	if len(allRepos) == 0 {
 		return map[string]any{
@@ -381,13 +388,14 @@ func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, ma
 		}, nil
 	}
 
-	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
-	if err != nil || agentID == "" {
+	target, _, err := s.ResolveOnlineTargetForUser(tenantID, userID, &proj, &req, "", proj.TestSessionName)
+	if err != nil || target.AgentID == "" {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("当前无在线执行节点，无法读取代码变更")
 	}
+	agentID := target.AgentID
 
 	boundIDs := ParseRepoIDs(req.RepoIDsJSON)
 	boundSet := map[uint64]bool{}
@@ -449,25 +457,26 @@ func (s *Service) GetRequirementGitDiff(tenantID, reqID, filterRepoID uint64, ma
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
+			resolvedDir := ResolveRepoDirForTarget(target, &rp)
 			item := repoDiffItem{
 				RepoID:        rp.ID,
 				RepoName:      rp.Name,
 				GroupName:     rp.GroupName,
 				RoleTag:       rp.RoleTag,
 				DefaultBranch: rp.DefaultBranch,
-				RepoDir:       rp.LocalWorkdir,
+				RepoDir:       resolvedDir,
 				Clean:         true,
 				Files:         []any{},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			rpcPayload := map[string]any{
-				"repo_dir":       rp.LocalWorkdir,
+				"repo_dir":       resolvedDir,
 				"default_branch": rp.DefaultBranch,
 				"max_diff_bytes": perRepoMax,
 			}
 			if reqID > 0 && strings.TrimSpace(proj.ConcurrencyMode) == "worktree" {
-				rpcPayload["worktree_dir"] = joinRemotePath(rp.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+				rpcPayload["worktree_dir"] = joinRemotePath(resolvedDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
 			}
 			raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "git_status_diff", "", rpcPayload)
 			if rpcErr != nil {
@@ -540,13 +549,14 @@ func (s *Service) CommitRequirementMultiRepo(tenantID, userID uint64, userName s
 		return s.CommitProjectGit(tenantID, userID, userName, proj.ID, req.ID, message, push, targetBranch)
 	}
 
-	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
-	if err != nil || agentID == "" {
+	target, _, err := s.ResolveOnlineTargetForUser(tenantID, userID, &proj, &req, "", proj.TestSessionName)
+	if err != nil || target.AgentID == "" {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("当前无在线执行节点，无法提交代码")
 	}
+	agentID := target.AgentID
 
 	chosenSet := map[uint64]bool{}
 	if len(repoIDs) > 0 {
@@ -595,17 +605,19 @@ func (s *Service) CommitRequirementMultiRepo(tenantID, userID uint64, userName s
 				targetBranch = "main"
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		resolvedDir := ResolveRepoDirForTarget(target, &rp)
+		effectivePush := push || (target.AutoPushGit && strings.TrimSpace(rp.GitURL) != "")
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		commitPayload := map[string]any{
-			"repo_dir": rp.LocalWorkdir,
+			"repo_dir": resolvedDir,
 			"message":  message,
-			"push":     push,
+			"push":     effectivePush,
 			"merge_to": targetBranch,
 		}
 		if reqID > 0 && (strings.TrimSpace(proj.ConcurrencyMode) == "worktree" || proj.GitBranchIsolate) {
 			commitPayload["source_branch"] = fmt.Sprintf("feat/req-%d", reqID)
 			if strings.TrimSpace(proj.ConcurrencyMode) == "worktree" {
-				commitPayload["worktree_dir"] = joinRemotePath(rp.LocalWorkdir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+				commitPayload["worktree_dir"] = joinRemotePath(resolvedDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
 				commitPayload["cleanup_worktree"] = targetBranch != ""
 			}
 		}

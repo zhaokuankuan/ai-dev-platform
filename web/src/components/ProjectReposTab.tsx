@@ -69,6 +69,7 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
     role_tag: 'service',
     git_url: '',
     default_branch: 'main',
+    relative_path: '',
     local_workdir: '',
     tech_stack: 'Go',
     build_cmd: '',
@@ -176,6 +177,7 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
       role_tag: 'service',
       git_url: '',
       default_branch: 'main',
+      relative_path: '',
       local_workdir: scanDir ? `${scanDir.replace(/[\\/]$/, '')}\\` : '',
       tech_stack: 'Go',
       build_cmd: '',
@@ -196,6 +198,7 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
       role_tag: r.role_tag || 'service',
       git_url: r.git_url || '',
       default_branch: r.default_branch || 'main',
+      relative_path: r.relative_path || '',
       local_workdir: r.local_workdir || '',
       tech_stack: r.tech_stack || '',
       build_cmd: r.build_cmd || '',
@@ -208,8 +211,8 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
   };
 
   const handleSaveRepo = async () => {
-    if (!form.name.trim() || !form.local_workdir.trim()) {
-      Toast.warning('请填写仓库名称与本地目录');
+    if (!form.name.trim() || (!form.local_workdir.trim() && !form.git_url.trim())) {
+      Toast.warning('请填写仓库名称，并至少填写本地目录或 Git 远端地址');
       return;
     }
     if (editing) {
@@ -431,21 +434,31 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
               ),
             },
             {
-              title: '本地路径 / Git 地址',
-              render: (_, r) => (
-                <div style={{ fontSize: 11.5, fontFamily: 'ui-monospace, Consolas, monospace', maxWidth: 230 }}>
-                  <Tooltip content={r.local_workdir}>
-                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.local_workdir}</div>
-                  </Tooltip>
-                  {r.git_url && (
-                    <Tooltip content={r.git_url}>
-                      <div style={{ color: 'var(--semi-color-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {r.git_url}
-                      </div>
+              title: '相对路径 / Git 地址',
+              render: (_, r) => {
+                const rel = r.relative_path || r.code || r.name;
+                return (
+                  <div style={{ fontSize: 11.5, fontFamily: 'ui-monospace, Consolas, monospace', maxWidth: 240 }}>
+                    {rel && (
+                      <Tooltip content={`多机相对路径：${rel}（与每位研发的父目录自动拼接）`}>
+                        <div style={{ color: 'var(--semi-color-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          ./{rel}
+                        </div>
+                      </Tooltip>
+                    )}
+                    <Tooltip content={r.local_workdir}>
+                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.local_workdir}</div>
                     </Tooltip>
-                  )}
-                </div>
-              ),
+                    {r.git_url && (
+                      <Tooltip content={r.git_url}>
+                        <div style={{ color: 'var(--semi-color-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {r.git_url}
+                        </div>
+                      </Tooltip>
+                    )}
+                  </div>
+                );
+              },
             },
             {
               title: '操作',
@@ -534,9 +547,15 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
               <Input value={form.tech_stack} onChange={(v) => setForm({ ...form, tech_stack: v })} placeholder="Go / Python / Java" />
             </div>
           </div>
-          <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>Git 远端地址</div>
-            <Input value={form.git_url} onChange={(v) => setForm({ ...form, git_url: v })} placeholder="git@..." />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>相对路径（多机映射用，自动与研发父目录拼接）</div>
+              <Input value={form.relative_path} onChange={(v) => setForm({ ...form, relative_path: v })} placeholder="留空自动提取，如 webapps 或 rayone/gateway" />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>Git 远端地址</div>
+              <Input value={form.git_url} onChange={(v) => setForm({ ...form, git_url: v })} placeholder="git@... 或 https://..." />
+            </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
