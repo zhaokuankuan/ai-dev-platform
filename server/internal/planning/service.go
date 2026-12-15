@@ -22,6 +22,7 @@ type Service struct {
 	reqSvc *requirement.Service
 
 	OnRequirementCreated func(tenantID, userID uint64, userName string, reqID uint64)
+	OnStartWorkflow      func(tenantID, userID uint64, userName string, reqID uint64) error
 	OnDeployEnv          func(tenantID, userID uint64, userName string, envID, reqID, epicID uint64, versionTag, releaseNoteMD, action string) (*model.DeploymentRecord, error)
 }
 
@@ -576,16 +577,17 @@ func (s *Service) AIDecompose(tenantID, userID uint64, userName string, projectI
 }
 
 type BatchCommitReq struct {
-	ProjectID         uint64              `json:"project_id"`
-	EpicID            uint64              `json:"epic_id"`
-	CreateEpic        bool                `json:"create_epic"`
-	EpicTitle         string              `json:"epic_title"`
-	EpicVersionTag    string              `json:"epic_version_tag"`
-	EpicGoalMD        string              `json:"epic_goal_md"`
-	EpicPriority      string              `json:"epic_priority"`
-	DocID             uint64              `json:"doc_id"`
-	SubmitImmediately bool                `json:"submit_immediately"`
-	Items             []DecomposedReqItem `json:"items"`
+	ProjectID           uint64              `json:"project_id"`
+	EpicID              uint64              `json:"epic_id"`
+	CreateEpic          bool                `json:"create_epic"`
+	EpicTitle           string              `json:"epic_title"`
+	EpicVersionTag      string              `json:"epic_version_tag"`
+	EpicGoalMD          string              `json:"epic_goal_md"`
+	EpicPriority        string              `json:"epic_priority"`
+	DocID               uint64              `json:"doc_id"`
+	SubmitImmediately   bool                `json:"submit_immediately"`
+	StartDevImmediately bool                `json:"start_dev_immediately"`
+	Items               []DecomposedReqItem `json:"items"`
 }
 
 func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string, req BatchCommitReq) (map[string]any, error) {
@@ -626,6 +628,7 @@ func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string
 	now := time.Now()
 	idxToReqID := map[int]uint64{}
 	createdReqs := make([]model.Requirement, 0, len(req.Items))
+	hasUpstream := map[uint64]bool{}
 
 	for i, it := range req.Items {
 		if strings.TrimSpace(it.Title) == "" {
@@ -637,7 +640,18 @@ func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string
 		}
 		st := model.ReqStatusDraft
 		var subAt *time.Time
-		if req.SubmitImmediately {
+		var devStartAt *time.Time
+		var devID uint64
+		if req.StartDevImmediately {
+			subAt = &now
+			devID = userID
+			if len(it.DependsOnIndices) == 0 {
+				st = model.ReqStatusInDev
+				devStartAt = &now
+			} else {
+				st = model.ReqStatusDevPending
+			}
+		} else if req.SubmitImmediately {
 			st = requirement.InitialSubmittedStatus(&proj, cat)
 			subAt = &now
 		}
@@ -653,8 +667,10 @@ func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string
 			BillingPoints:   it.BillingPoints,
 			EstimatedDays:   it.EstimatedDays,
 			CreatedBy:       userID,
+			DeveloperID:     devID,
 			StatusChangedAt: now,
 			SubmittedAt:     subAt,
+			DevStartedAt:    devStartAt,
 		}
 		if err := s.db.Create(&r).Error; err != nil {
 			return nil, err
@@ -664,11 +680,18 @@ func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string
 			idx = i + 1
 		}
 		idxToReqID[idx] = r.ID
+		if len(it.DependsOnIndices) > 0 {
+			hasUpstream[r.ID] = true
+		}
 		createdReqs = append(createdReqs, r)
+		note := fmt.Sprintf("由全景规划 AI 拆解批量入库（归属 Epic #%d）", epicID)
+		if req.StartDevImmediately && st == model.ReqStatusInDev {
+			note = fmt.Sprintf("由导入拆解向导一键入库并立即进入开发（归属 Epic #%d）", epicID)
+		}
 		_ = s.db.Create(&model.RequirementLog{
 			TenantID: tenantID, RequirementID: r.ID, ProjectID: proj.ID, Action: "submit",
 			FromStatus: model.ReqStatusDraft, ToStatus: st,
-			Note:      fmt.Sprintf("由全景规划 AI 拆解批量入库（归属 Epic #%d）", epicID),
+			Note:      note,
 			CreatedBy: userID, CreatedByName: userName, CreatedAt: now,
 		}).Error
 	}
@@ -697,19 +720,38 @@ func (s *Service) BatchCommitDecomposed(tenantID, userID uint64, userName string
 		}
 	}
 
-	// Auto-trigger workflow for ready requirements (roots without unfinished prereqs start immediately, others wait in dependency order!)
-	if req.SubmitImmediately && s.OnRequirementCreated != nil {
+	// Trigger workflow for ready requirements
+	startedWorkflows := 0
+	workflowWarnings := make([]string, 0)
+	if req.StartDevImmediately {
+		for _, r := range createdReqs {
+			if hasUpstream[r.ID] {
+				continue
+			}
+			if s.OnStartWorkflow != nil {
+				if err := s.OnStartWorkflow(tenantID, userID, userName, r.ID); err != nil {
+					workflowWarnings = append(workflowWarnings, fmt.Sprintf("#%d: %s", r.ID, err.Error()))
+				} else {
+					startedWorkflows++
+				}
+			} else if s.OnRequirementCreated != nil {
+				s.OnRequirementCreated(tenantID, userID, userName, r.ID)
+			}
+		}
+	} else if req.SubmitImmediately && s.OnRequirementCreated != nil {
 		for _, r := range createdReqs {
 			s.OnRequirementCreated(tenantID, userID, userName, r.ID)
 		}
 	}
 
 	return map[string]any{
-		"epic_id":      epicID,
-		"epic":         createdEpic,
-		"requirements": createdReqs,
-		"count":        len(createdReqs),
-		"prereq_links": prereqCount,
+		"epic_id":           epicID,
+		"epic":              createdEpic,
+		"requirements":      createdReqs,
+		"count":             len(createdReqs),
+		"prereq_links":      prereqCount,
+		"started_workflows": startedWorkflows,
+		"workflow_warnings": workflowWarnings,
 	}, nil
 }
 

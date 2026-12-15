@@ -493,8 +493,11 @@ export const v1Api = {
     http.get<never, { duplicates: { id: number; title: string; status: number; similarity: number }[] }>(
       `/smart-chats/${chatId}/drafts/${no}/duplicates`
     ),
-  enterDraft: (chatId: number, no: number, project_id?: number) =>
-    http.post<never, { requirement_id: number }>(`/smart-chats/${chatId}/drafts/${no}/enter`, { project_id }),
+  enterDraft: (chatId: number, no: number, project_id?: number, opts?: { save_as_draft?: boolean; start_dev?: boolean }) =>
+    http.post<never, { requirement_id: number; workflow_warning?: string }>(`/smart-chats/${chatId}/drafts/${no}/enter`, {
+      project_id,
+      ...opts,
+    }),
   createReqEdit: (chatId: number, data: { requirement_id: number; kind: string; summary: string; content_md?: string; prereq_ids?: number[]; payload_json?: string }) =>
     http.post<never, SmartChatReqEdit>(`/smart-chats/${chatId}/req-edits`, data),
   applyReqEdit: (chatId: number, no: number) => http.post(`/smart-chats/${chatId}/req-edits/${no}/apply`),
@@ -524,6 +527,11 @@ export const v1Api = {
   listSessions: (agent_id?: string) => http.get<never, { items: TermSession[] }>('/term/sessions', { params: agent_id ? { agent_id } : undefined }),
   createSession: (data: { agent_id: string; project_id?: number; name?: string; workdir?: string; init_script?: string; note?: string }) =>
     http.post<never, TermSession>('/term/sessions', data),
+  readSessionScreen: (agentId: string, name: string, lines = 120) =>
+    http.get<never, { screen: string }>(
+      `/term/sessions/${encodeURIComponent(agentId)}/${encodeURIComponent(name)}/screen`,
+      { params: { lines }, silent: true } as any
+    ),
   restartSession: (agentId: string, name: string) => http.post(`/term/sessions/${agentId}/${name}/restart`),
   clearSession: (agentId: string, name: string) => http.post(`/term/sessions/${agentId}/${name}/clear`),
   closeSession: (agentId: string, name: string) => http.delete(`/term/sessions/${agentId}/${name}`),

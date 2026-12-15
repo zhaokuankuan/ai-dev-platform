@@ -8,6 +8,7 @@ import { AppShell } from './layouts/AppShell';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { ProjectWorkspacePage } from './pages/ProjectWorkspacePage';
 import { PlanningPage } from './pages/PlanningPage';
 import { QACenterPage } from './pages/QACenterPage';
 import { SmartChatPage } from './pages/SmartChatPage';
@@ -102,6 +103,7 @@ export const App: React.FC = () => {
           <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsRedirect /></RequirePerm>} />
           <Route path="qa" element={<RequirePerm perm="qa:view"><QACenterPage /></RequirePerm>} />
           <Route path="projects" element={<RequirePerm perm="project:view"><ProjectsPage /></RequirePerm>} />
+          <Route path="projects/:projectId" element={<RequirePerm perm="project:view"><ProjectWorkspacePage /></RequirePerm>} />
           <Route path="smart-chat" element={<RequirePerm perm="requirement:smart_chat"><SmartChatPage /></RequirePerm>} />
           <Route path="smart-chat/share/:token" element={<SmartChatSharePage />} />
           <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />

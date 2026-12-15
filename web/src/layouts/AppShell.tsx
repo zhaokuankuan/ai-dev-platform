@@ -180,24 +180,60 @@ export const AppShell: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const visibleGroups = useMemo(
-    () =>
-      NAV_GROUPS.map((g) => ({
-        ...g,
-        items: g.items
-          .filter((it) => {
-            if (!it.perm) return true;
-            return Array.isArray(it.perm) ? it.perm.some((p) => hasPerm(p)) : hasPerm(it.perm);
-          })
-          .map((it) => {
-            if (it.key !== '/nodes') return it;
-            if (hasPerm('node:governance')) return it;
-            if (hasPerm('node:manage')) return { ...it, text: '执行节点管理' };
-            return { ...it, text: '我的执行节点' };
-          }),
-      })).filter((g) => g.items.length > 0),
-    [hasPerm]
-  );
+  const isAdmin = Boolean(user?.is_system_admin);
+  const visibleGroups = useMemo(() => {
+    const filterItems = (items: NavEntry[]) =>
+      items
+        .filter((it) => {
+          if (!it.perm) return true;
+          return Array.isArray(it.perm) ? it.perm.some((p) => hasPerm(p)) : hasPerm(it.perm);
+        })
+        .map((it) => {
+          if (it.key !== '/nodes') return it;
+          if (hasPerm('node:governance')) return it;
+          if (hasPerm('node:manage')) return { ...it, text: '执行节点管理' };
+          return { ...it, text: '我的执行节点' };
+        });
+
+    // For non-admin developers (e.g. rd_member), consolidate low-frequency tools & usage
+    // into a single clean "我的开发工具" group so the sidebar stays focused on 3 top-level entries.
+    if (!isAdmin && !hasPerm('model:manage') && !hasPerm('im:manage') && !hasPerm('user:view')) {
+      const devGroups: NavGroup[] = [
+        NAV_GROUPS[0], // 项目管理
+        {
+          key: 'group-delivery',
+          title: '项目交付',
+          accent: 'blue',
+          icon: <IconApps />,
+          items: [
+            { key: '/', text: '需求看板', path: '/', icon: <IconApps />, perm: ['dashboard:view', 'requirement:view'] },
+            { key: '/planning', text: '全景需求规划', path: '/planning', icon: <IconFile />, perm: 'planning:view' },
+            { key: '/smart-chat', text: '智能会话', path: '/smart-chat', icon: <IconComment />, perm: 'requirement:smart_chat' },
+            { key: '/qa', text: '质量与测试中心', path: '/qa', icon: <IconTickCircle />, perm: 'qa:view' },
+          ],
+        },
+        {
+          key: 'group-dev-tools',
+          title: '我的开发工具',
+          accent: 'purple',
+          icon: <IconTerminal />,
+          items: [
+            { key: '/nodes', text: '我的执行节点', path: '/nodes', icon: <IconServer /> },
+            { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
+            { key: '/usage', text: 'Token 与额度', path: '/usage', icon: <IconHistogram />, perm: 'usage:view' },
+            { key: '/workflows', text: '工作流引擎 (高级)', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
+            { key: '/mcp', text: 'MCP 接入 (高级)', path: '/mcp', icon: <IconCode />, perm: 'mcp:use' },
+          ],
+        },
+      ];
+      return devGroups.map((g) => ({ ...g, items: filterItems(g.items) })).filter((g) => g.items.length > 0);
+    }
+
+    return NAV_GROUPS.map((g) => ({
+      ...g,
+      items: filterItems(g.items),
+    })).filter((g) => g.items.length > 0);
+  }, [hasPerm, isAdmin]);
 
   const activeEntry = useMemo(() => {
     const all = visibleGroups.flatMap((g) => g.items.map((it) => ({ group: g, item: it })));
@@ -373,7 +409,20 @@ export const AppShell: React.FC = () => {
             {activeEntry && (
               <div className="app-breadcrumb">
                 {activeEntry.group.directPath ? (
-                  <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+                  location.pathname.startsWith('/projects/') ? (
+                    <>
+                      <span
+                        className="app-breadcrumb-group"
+                        onClick={() => navigate('/projects')}
+                      >
+                        {activeEntry.item.text}
+                      </span>
+                      <IconChevronRight size="small" className="app-breadcrumb-sep" />
+                      <span className="app-breadcrumb-page">项目工作台</span>
+                    </>
+                  ) : (
+                    <span className="app-breadcrumb-page">{activeEntry.item.text}</span>
+                  )
                 ) : (
                   <>
                     <span

@@ -75,8 +75,12 @@ export const ProjectWorkspacePanel: React.FC<PanelProps> = ({ projectId, onChang
         setAutoPushGit(!!res.my_workspace.auto_push_git);
       } else {
         const myOnline = res.available_agents.find((a) => a.is_mine && a.online);
+        const myFirst = res.available_agents.find((a) => a.is_mine);
+        const defaultAllowed = res.default_agent_id && res.available_agents.some((a) => a.agent_id === res.default_agent_id)
+          ? res.default_agent_id
+          : '';
         const anyOnline = res.available_agents.find((a) => a.online);
-        setAgentId(myOnline?.agent_id || res.default_agent_id || anyOnline?.agent_id || '');
+        setAgentId(myOnline?.agent_id || myFirst?.agent_id || defaultAllowed || anyOnline?.agent_id || '');
         setLocalWorkdir(res.default_workdir || '');
         setAutoSyncGit(true);
         setAutoPushGit(!!res.git_url);

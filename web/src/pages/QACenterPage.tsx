@@ -98,14 +98,18 @@ const GATE_DECISION_META: Record<string, { label: string; color: 'green' | 'oran
   skipped: { label: '闸门关闭', color: 'grey' },
 };
 
-export const QACenterPage: React.FC = () => {
+interface QACenterPageProps {
+  embeddedProjectId?: number;
+}
+
+export const QACenterPage: React.FC<QACenterPageProps> = ({ embeddedProjectId }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
   const { hasPerm } = useAuthStore();
   const canManageQA = hasPerm('qa:manage');
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [projectId, setProjectId] = useState<number>(selectedProjectId || 0);
+  const [projectId, setProjectId] = useState<number>(embeddedProjectId || selectedProjectId || 0);
   const [activeTab, setActiveTab] = useState('cases');
   const [loading, setLoading] = useState(false);
 
@@ -170,12 +174,16 @@ export const QACenterPage: React.FC = () => {
   useEffect(() => {
     api.myProjects().then((ps) => {
       setProjects(ps);
+      if (embeddedProjectId) {
+        setProjectId(embeddedProjectId);
+        return;
+      }
       if (ps.length > 0) {
         const init = selectedProjectId && ps.some((p) => p.id === selectedProjectId) ? selectedProjectId : ps[0].id;
         setProjectId(init);
       }
     });
-  }, [selectedProjectId]);
+  }, [embeddedProjectId, selectedProjectId]);
 
   const loadAll = useCallback(async () => {
     if (!projectId) return;
@@ -221,7 +229,7 @@ export const QACenterPage: React.FC = () => {
   useEffect(() => {
     const pid = Number(searchParams.get('project_id') || 0);
     const runId = Number(searchParams.get('run_id') || 0);
-    if (pid > 0 && pid !== projectId) {
+    if (!embeddedProjectId && pid > 0 && pid !== projectId) {
       setProjectId(pid);
       setSelectedProjectId(pid);
     }
@@ -486,23 +494,27 @@ export const QACenterPage: React.FC = () => {
   return (
     <div>
       {/* Top Toolbar */}
-      <div className="page-toolbar">
+      <div className="page-toolbar" style={embeddedProjectId ? { padding: '8px 12px', marginBottom: 10 } : undefined}>
         <Space wrap spacing={10}>
-          <Typography.Title heading={4} style={{ margin: 0 }}>
-            质量与测试中心
-          </Typography.Title>
-          <Select
-            style={{ width: 210 }}
-            value={projectId || undefined}
-            placeholder="选择项目"
-            onChange={(v) => {
-              const id = Number(v);
-              setProjectId(id);
-              setSelectedProjectId(id);
-              setSelectedSuiteId(0);
-            }}
-            optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
-          />
+          {!embeddedProjectId && (
+            <>
+              <Typography.Title heading={4} style={{ margin: 0 }}>
+                质量与测试中心
+              </Typography.Title>
+              <Select
+                style={{ width: 210 }}
+                value={projectId || undefined}
+                placeholder="选择项目"
+                onChange={(v) => {
+                  const id = Number(v);
+                  setProjectId(id);
+                  setSelectedProjectId(id);
+                  setSelectedSuiteId(0);
+                }}
+                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+            </>
+          )}
           {currentProject && (
             <Space spacing={14} wrap>
               <Space spacing={6}>

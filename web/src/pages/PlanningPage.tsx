@@ -54,6 +54,7 @@ import {
 import { formatDateTime, REQ_STATUS_META } from '../constants/requirement';
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { MarkdownView } from '../components/MarkdownView';
+import { ImportDecomposeWizardModal } from '../components/ImportDecomposeWizardModal';
 import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
@@ -85,7 +86,11 @@ const normalizeEpicStatus = (s?: string) => {
   return s || 'planning';
 };
 
-export const PlanningPage: React.FC = () => {
+interface PlanningPageProps {
+  embeddedProjectId?: number;
+}
+
+export const PlanningPage: React.FC<PlanningPageProps> = ({ embeddedProjectId }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { selectedProjectId, setSelectedProjectId } = useUIStore();
@@ -93,7 +98,8 @@ export const PlanningPage: React.FC = () => {
   const canManage = hasPerm('planning:manage');
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [projectId, setProjectId] = useState<number>(0);
+  const [projectId, setProjectId] = useState<number>(embeddedProjectId || 0);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('prd');
   const [loading, setLoading] = useState(false);
 
@@ -177,6 +183,11 @@ export const PlanningPage: React.FC = () => {
   const [loadedDecomposeJobId, setLoadedDecomposeJobId] = useState<number | null>(null);
 
   useEffect(() => {
+    if (embeddedProjectId) {
+      setProjectId(embeddedProjectId);
+      api.myProjects().then((ps) => setProjects(ps)).catch(() => {});
+      return;
+    }
     const qPid = Number(searchParams.get('project_id') || 0);
     api.myProjects().then((ps) => {
       setProjects(ps);
@@ -189,7 +200,7 @@ export const PlanningPage: React.FC = () => {
         setSelectedProjectId(init);
       }
     });
-  }, [searchParams, selectedProjectId, setSelectedProjectId]);
+  }, [embeddedProjectId, searchParams, selectedProjectId, setSelectedProjectId]);
 
   const selectDoc = useCallback((d: ProjectDoc | null) => {
     if (!d) {
@@ -651,67 +662,81 @@ export const PlanningPage: React.FC = () => {
   return (
     <div>
       {/* Top Toolbar: Clean project selector & refresh only; tab actions stay inside each tab */}
-      <div className="page-toolbar">
-        <Space wrap spacing={10}>
-          <Typography.Title heading={4} style={{ margin: 0 }}>
-            全景需求规划
-          </Typography.Title>
-          <Select
-            style={{ width: 210 }}
-            value={projectId || undefined}
-            placeholder="选择项目"
-            onChange={(v) => {
-              const id = Number(v);
-              setProjectId(id);
-              setSelectedProjectId(id);
-              setActiveDocId(0);
-            }}
-            optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
-          />
-          <Tag size="small" color="blue" type="light">
-            {docs.length}/5 标准章节 · {epics.length} 个史诗
-          </Tag>
-        </Space>
-        <Space wrap spacing={8}>
-          <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
-            刷新
-          </Button>
-        </Space>
-      </div>
+      {!embeddedProjectId && (
+        <div className="page-toolbar">
+          <Space wrap spacing={10}>
+            <Typography.Title heading={4} style={{ margin: 0 }}>
+              全景需求规划
+            </Typography.Title>
+            <Select
+              style={{ width: 210 }}
+              value={projectId || undefined}
+              placeholder="选择项目"
+              onChange={(v) => {
+                const id = Number(v);
+                setProjectId(id);
+                setSelectedProjectId(id);
+                setActiveDocId(0);
+              }}
+              optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+            />
+            <Tag size="small" color="blue" type="light">
+              {docs.length}/5 标准章节 · {epics.length} 个史诗
+            </Tag>
+          </Space>
+          <Space wrap spacing={8}>
+            {canManage && projectId > 0 && (
+              <Button
+                theme="solid"
+                type="primary"
+                icon={<IconBolt />}
+                onClick={() => setWizardOpen(true)}
+              >
+                导入并拆解向导
+              </Button>
+            )}
+            <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>
+              刷新
+            </Button>
+          </Space>
+        </div>
+      )}
 
       {/* Compact Workflow Guide Strip */}
-      <div
-        style={{
-          marginBottom: 12,
-          padding: '8px 12px',
-          borderRadius: 8,
-          background: 'var(--app-subtle-bg)',
-          border: '1px solid var(--app-border)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 8,
-          fontSize: 12.5,
-          color: 'var(--semi-color-text-2)',
-        }}
-      >
-        <span>
-          <b style={{ color: 'var(--semi-color-text-0)' }}>流转定位：</b>
-          智能会话探讨沉淀 → 本页维护「全景 PRD 章节」与「史诗里程碑」→ 拆解子需求进入「需求看板」研发 → 质量测试中心回归验收 → 归档版本发布说明
-        </span>
-        <Space spacing={6}>
-          <Button size="small" theme="borderless" onClick={() => navigate('/smart-chat')}>
-            去智能会话
-          </Button>
-          <Button size="small" theme="borderless" onClick={() => navigate(`/?project_id=${projectId}`)}>
-            去需求看板
-          </Button>
-          <Button size="small" theme="borderless" onClick={() => navigate(`/qa?project_id=${projectId}`)}>
-            去测试中心
-          </Button>
-        </Space>
-      </div>
+      {!embeddedProjectId && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            borderRadius: 8,
+            background: 'var(--app-subtle-bg)',
+            border: '1px solid var(--app-border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            fontSize: 12.5,
+            color: 'var(--semi-color-text-2)',
+          }}
+        >
+          <span>
+            <b style={{ color: 'var(--semi-color-text-0)' }}>流转定位：</b>
+            智能会话探讨沉淀 → 本页维护「全景 PRD 章节」与「史诗里程碑」→ 拆解子需求进入「需求看板」研发 → 质量测试中心回归验收 → 归档版本发布说明
+          </span>
+          <Space spacing={6}>
+            <Button size="small" theme="borderless" onClick={() => navigate('/smart-chat')}>
+              去智能会话
+            </Button>
+            <Button size="small" theme="borderless" onClick={() => navigate(`/?project_id=${projectId}`)}>
+              去需求看板
+            </Button>
+            <Button size="small" theme="borderless" onClick={() => navigate(`/qa?project_id=${projectId}`)}>
+              去测试中心
+            </Button>
+          </Space>
+        </div>
+      )}
 
       {/* Live Project Background Jobs Strip */}
       {(() => {
@@ -1755,6 +1780,19 @@ export const PlanningPage: React.FC = () => {
         onChanged={loadAll}
         onSelectReq={(id) => setDetailReqId(id)}
       />
+
+      {!embeddedProjectId && (
+        <ImportDecomposeWizardModal
+          visible={wizardOpen}
+          projects={projects}
+          defaultProjectId={projectId || projects[0]?.id}
+          onClose={() => setWizardOpen(false)}
+          onCompleted={() => {
+            loadAll();
+            loadProjectJobs();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -25,6 +25,7 @@ type Handler struct {
 	svc                  *Service
 	audit                *auth.AuditLogger
 	OnRequirementCreated func(tenantID, userID uint64, userName string, reqID uint64)
+	OnStartWorkflow      func(tenantID, userID uint64, userName string, reqID uint64) error
 }
 
 func NewHandler(db *gorm.DB, authSvc *auth.Service, reqSvc *requirement.Service, svc *Service, audit *auth.AuditLogger) *Handler {
@@ -902,6 +903,7 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 	var body struct {
 		ProjectID   uint64 `json:"project_id"`
 		SaveAsDraft bool   `json:"save_as_draft"`
+		StartDev    bool   `json:"start_dev"`
 	}
 	_ = c.ShouldBindJSON(&body)
 	pid := body.ProjectID
@@ -924,7 +926,14 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 	now := time.Now()
 	st := requirement.InitialSubmittedStatus(&proj, d.Category)
 	var subAt *time.Time
-	if body.SaveAsDraft {
+	var devStartAt *time.Time
+	var devID uint64
+	if body.StartDev {
+		st = model.ReqStatusInDev
+		subAt = &now
+		devStartAt = &now
+		devID = p.User.ID
+	} else if body.SaveAsDraft {
 		st = model.ReqStatusDraft
 	} else {
 		subAt = &now
@@ -941,8 +950,10 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 		BillingPoints:   d.BillingPoints,
 		EstimatedDays:   d.EstimatedDays,
 		CreatedBy:       p.User.ID,
+		DeveloperID:     devID,
 		StatusChangedAt: now,
 		SubmittedAt:     subAt,
+		DevStartedAt:    devStartAt,
 	}
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&req).Error; err != nil {
@@ -961,11 +972,17 @@ func (h *Handler) EnterDraft(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "智能会话", "草稿录入需求", fmt.Sprintf("将智能会话 #%d 草稿 #%d 录入为需求 #%d", chat.ID, d.DraftNo, req.ID), "")
-	if req.Status == model.ReqStatusDevPending && h.OnRequirementCreated != nil {
+	workflowWarning := ""
+	if body.StartDev && h.OnStartWorkflow != nil {
+		if wfErr := h.OnStartWorkflow(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID); wfErr != nil {
+			workflowWarning = wfErr.Error()
+		}
+		_ = h.db.First(&req, req.ID).Error
+	} else if req.Status == model.ReqStatusDevPending && h.OnRequirementCreated != nil {
 		h.OnRequirementCreated(p.User.TenantID, p.User.ID, p.User.Nickname, req.ID)
 		_ = h.db.First(&req, req.ID).Error
 	}
-	httpx.OK(c, gin.H{"requirement_id": req.ID, "requirement": req, "draft": d})
+	httpx.OK(c, gin.H{"requirement_id": req.ID, "requirement": req, "draft": d, "workflow_warning": workflowWarning})
 }
 
 // ==================== Req Edit Suggestion Cards ====================

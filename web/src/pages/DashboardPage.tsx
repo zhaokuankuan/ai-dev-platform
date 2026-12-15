@@ -23,6 +23,7 @@ import {
 } from '@douyinfe/semi-ui';
 import {
   IconAlertTriangle,
+  IconBolt,
   IconBookmark,
   IconComment,
   IconDelete,
@@ -44,6 +45,8 @@ import {
 import { RequirementDetailDrawer } from '../components/RequirementDetailDrawer';
 import { RequirementFormModal } from '../components/RequirementFormModal';
 import { SmartChatPreviewModal } from '../components/SmartChatPreviewModal';
+import { ProjectReadinessBar } from '../components/ProjectReadinessBar';
+import { ImportDecomposeWizardModal } from '../components/ImportDecomposeWizardModal';
 import { RequirementsPage } from './RequirementsPage';
 import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
@@ -87,12 +90,19 @@ function formatDeltaBadge(delta?: number, show?: boolean) {
   );
 }
 
-export const DashboardPage: React.FC = () => {
+interface DashboardPageProps {
+  embeddedProjectId?: number;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({ embeddedProjectId }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { selectedProjectId, setSelectedProjectId } = useUIStore();
+  const { selectedProjectId: storeProjectId, setSelectedProjectId } = useUIStore();
+  const selectedProjectId = embeddedProjectId || storeProjectId;
   const { hasPerm } = useAuthStore();
   const canCreateReq = hasPerm('requirement:create');
+  const canManagePlanning = hasPerm('planning:manage');
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [epics, setEpics] = useState<ProjectEpic[]>([]);
   const [epicFilter, setEpicFilter] = useState<number | undefined>(() => {
@@ -137,9 +147,11 @@ export const DashboardPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
-    const qPid = Number(searchParams.get('project_id') || 0);
-    if (qPid > 0 && qPid !== selectedProjectId) {
-      setSelectedProjectId(qPid);
+    if (!embeddedProjectId) {
+      const qPid = Number(searchParams.get('project_id') || 0);
+      if (qPid > 0 && qPid !== selectedProjectId) {
+        setSelectedProjectId(qPid);
+      }
     }
     const qEpic = Number(searchParams.get('epic_id') || 0);
     if (qEpic > 0 && qEpic !== epicFilter) {
@@ -156,7 +168,7 @@ export const DashboardPage: React.FC = () => {
       next.delete('req_id');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams, embeddedProjectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selectedProjectId) {
@@ -325,29 +337,38 @@ export const DashboardPage: React.FC = () => {
       ? Math.round((tokSum.cache_read * 100) / (tokSum.input_tokens + tokSum.cache_read))
       : 0;
 
+  const activeProject = useMemo(
+    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
+    [projects, selectedProjectId]
+  );
+
   return (
     <div>
-      <div className="page-toolbar">
+      <div className="page-toolbar" style={embeddedProjectId ? { padding: '8px 12px', marginBottom: 10 } : undefined}>
         <Space wrap>
-          <Typography.Title heading={4} style={{ margin: 0 }}>
-            需求看板
-          </Typography.Title>
-          <Select
-            style={{ width: 200 }}
-            placeholder="全部可见项目"
-            showClear
-            filter
-            value={selectedProjectId}
-            onChange={(v) => {
-              setSelectedProjectId(v ? Number(v) : undefined);
-              setEpicFilter(undefined);
-              if (searchParams.has('epic_id') || searchParams.has('project_id')) {
-                setSearchParams({}, { replace: true });
-              }
-            }}
-            optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
-          />
-          {!selectedProjectId && projects.length > 1 && tab === 'board' && (
+          {!embeddedProjectId && (
+            <>
+              <Typography.Title heading={4} style={{ margin: 0 }}>
+                需求看板
+              </Typography.Title>
+              <Select
+                style={{ width: 200 }}
+                placeholder="全部可见项目"
+                showClear
+                filter
+                value={selectedProjectId}
+                onChange={(v) => {
+                  setSelectedProjectId(v ? Number(v) : undefined);
+                  setEpicFilter(undefined);
+                  if (searchParams.has('epic_id') || searchParams.has('project_id')) {
+                    setSearchParams({}, { replace: true });
+                  }
+                }}
+                optionList={projects.map((p) => ({ value: p.id, label: p.name }))}
+              />
+            </>
+          )}
+          {!embeddedProjectId && !selectedProjectId && projects.length > 1 && tab === 'board' && (
             <Select
               multiple
               maxTagCount={1}
@@ -447,6 +468,16 @@ export const DashboardPage: React.FC = () => {
           >
             刷新
           </Button>
+          {canManagePlanning && (selectedProjectId || projects.length > 0) && !embeddedProjectId && (
+            <Button
+              theme="light"
+              type="primary"
+              icon={<IconBolt />}
+              onClick={() => setWizardOpen(true)}
+            >
+              导入并拆解
+            </Button>
+          )}
           {canCreateReq && (
             <Button theme="solid" icon={<IconPlus />} onClick={() => setCreateOpen(true)}>
               录入需求
@@ -454,6 +485,10 @@ export const DashboardPage: React.FC = () => {
           )}
         </Space>
       </div>
+
+      {!embeddedProjectId && activeProject && (
+        <ProjectReadinessBar project={activeProject} onWorkspaceChanged={loadAll} />
+      )}
 
       {/* KPI Cards */}
       {summary && (
@@ -1197,6 +1232,19 @@ export const DashboardPage: React.FC = () => {
           setListRefreshTick((n) => n + 1);
         }}
       />
+
+      {!embeddedProjectId && (
+        <ImportDecomposeWizardModal
+          visible={wizardOpen}
+          projects={projects}
+          defaultProjectId={selectedProjectId || projects[0]?.id}
+          onClose={() => setWizardOpen(false)}
+          onCompleted={() => {
+            loadAll();
+            setListRefreshTick((n) => n + 1);
+          }}
+        />
+      )}
     </div>
   );
 };

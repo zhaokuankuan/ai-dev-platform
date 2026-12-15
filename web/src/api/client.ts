@@ -1141,8 +1141,11 @@ export const api = {
     http.post<never, { record: DeploymentRecord; error?: string }>(`/projects/${pid}/environments/${envId}/stop`, { requirement_id }),
   listProjectDeployments: (pid: number) =>
     http.get<never, { items: DeploymentRecord[] }>(`/projects/${pid}/deployments`),
-  reqGitDiff: (reqId: number, repoId?: number) =>
-    http.get<never, GitDiffResp>(`/requirements/${reqId}/git-diff`, { params: repoId ? { repo_id: repoId } : undefined }),
+  reqGitDiff: (reqId: number, repoId?: number, silent = true) =>
+    http.get<never, GitDiffResp>(`/requirements/${reqId}/git-diff`, {
+      params: repoId ? { repo_id: repoId } : undefined,
+      ...(silent ? ({ silent: true } as any) : {}),
+    }),
   reqGitCommit: (reqId: number, data: { message?: string; push?: boolean; merge_to_default?: boolean; repo_ids?: number[] }) =>
     http.post<
       never,
@@ -1359,13 +1362,21 @@ export const api = {
       epic_priority?: string;
       doc_id?: number;
       submit_immediately?: boolean;
+      start_dev_immediately?: boolean;
       items: DecomposedReqItem[];
     }
   ) =>
-    http.post<never, { epic_id: number; count: number; prereq_links: number; requirements: RequirementItem[] }>(
-      `/projects/${pid}/epics/batch-commit`,
-      data
-    ),
+    http.post<
+      never,
+      {
+        epic_id: number;
+        count: number;
+        prereq_links: number;
+        started_workflows?: number;
+        workflow_warnings?: string[];
+        requirements: RequirementItem[];
+      }
+    >(`/projects/${pid}/epics/batch-commit`, data),
   deleteProject: (id: number) => http.delete(`/projects/${id}`),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>

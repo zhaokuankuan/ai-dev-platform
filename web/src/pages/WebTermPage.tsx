@@ -95,8 +95,13 @@ function psSingleQuote(val: string): string {
 type BusyAction = null | 'clear' | 'restart' | 'close' | 'pty_script' | 'test_start' | 'test_stop';
 type BuiltinKey = null | 'git_status' | 'auto_test' | 'view_logs';
 
-export const WebTermPage: React.FC = () => {
+interface WebTermPageProps {
+  embeddedProjectId?: number;
+}
+
+export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [onlyCurrentProject, setOnlyCurrentProject] = useState<boolean>(!!embeddedProjectId);
   const [agents, setAgents] = useState<AgentNode[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<TermSession[]>([]);
@@ -114,7 +119,7 @@ export const WebTermPage: React.FC = () => {
   // Create session modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newAgent, setNewAgent] = useState('');
-  const [newProjectId, setNewProjectId] = useState<number>(0);
+  const [newProjectId, setNewProjectId] = useState<number>(embeddedProjectId || 0);
   const [newName, setNewName] = useState('');
   const [newWorkdir, setNewWorkdir] = useState('');
   const [newInit, setNewInit] = useState('');
@@ -148,10 +153,28 @@ export const WebTermPage: React.FC = () => {
   const selectSession = useCallback(
     (s: TermSession) => {
       setActiveSess(s);
-      setSearchParams({ agent_id: s.agent_id, session: s.name }, { replace: true });
+      if (!embeddedProjectId) {
+        setSearchParams({ agent_id: s.agent_id, session: s.name }, { replace: true });
+      }
     },
-    [setSearchParams]
+    [embeddedProjectId, setSearchParams]
   );
+
+  useEffect(() => {
+    if (embeddedProjectId) {
+      setNewProjectId(embeddedProjectId);
+    }
+  }, [embeddedProjectId]);
+
+  const filteredSessions = useMemo(() => {
+    if (!embeddedProjectId || !onlyCurrentProject) return sessions;
+    return sessions.filter((s) => s.project_id === embeddedProjectId);
+  }, [sessions, embeddedProjectId, onlyCurrentProject]);
+
+  const filteredPipeline = useMemo(() => {
+    if (!embeddedProjectId || !onlyCurrentProject) return pipeline;
+    return pipeline.filter((s) => s.project_id === embeddedProjectId);
+  }, [pipeline, embeddedProjectId, onlyCurrentProject]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -519,7 +542,7 @@ export const WebTermPage: React.FC = () => {
   const testStatusMeta = activeProject?.test_status ? TEST_STATUS_LABEL[activeProject.test_status] : undefined;
 
   return (
-    <div style={{ display: 'flex', gap: 12, height: 'calc(100vh - 96px)' }}>
+    <div style={{ display: 'flex', gap: 12, height: embeddedProjectId ? 'calc(100vh - 240px)' : 'calc(100vh - 96px)', minHeight: 460 }}>
       {/* Left Sidebar: Sessions & Pipeline (Timed Input removed) */}
       <div
         style={{
@@ -542,15 +565,27 @@ export const WebTermPage: React.FC = () => {
               <Button size="small" icon={<IconRefresh />} onClick={loadAll} />
             </Tooltip>
           </Space>
+          {embeddedProjectId && (
+            <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+              <span style={{ color: 'var(--semi-color-text-2)' }}>仅看当前项目会话</span>
+              <Button
+                size="small"
+                theme="light"
+                onClick={() => setOnlyCurrentProject((v) => !v)}
+              >
+                {onlyCurrentProject ? '仅本项目' : '全部会话'}
+              </Button>
+            </div>
+          )}
         </div>
 
         <Tabs size="small" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <TabPane tab={`会话 (${sessions.length})`} itemKey="sessions">
-            <div style={{ padding: 8, overflowY: 'auto', maxHeight: 'calc(100vh - 210px)' }}>
-              {sessions.length === 0 ? (
-                <Empty description="暂无活跃终端会话" style={{ marginTop: 28 }} />
+          <TabPane tab={`会话 (${filteredSessions.length})`} itemKey="sessions">
+            <div style={{ padding: 8, overflowY: 'auto', maxHeight: embeddedProjectId ? 'calc(100vh - 380px)' : 'calc(100vh - 210px)' }}>
+              {filteredSessions.length === 0 ? (
+                <Empty description={embeddedProjectId && onlyCurrentProject ? '本项目暂无活跃终端会话' : '暂无活跃终端会话'} style={{ marginTop: 28 }} />
               ) : (
-                sessions.map((s) => (
+                filteredSessions.map((s) => (
                   <div
                     key={`${s.agent_id}:${s.name}`}
                     onClick={() => selectSession(s)}
@@ -602,12 +637,12 @@ export const WebTermPage: React.FC = () => {
             </div>
           </TabPane>
 
-          <TabPane tab={`流水线 (${pipeline.length})`} itemKey="pipeline">
-            <div style={{ padding: 8, overflowY: 'auto', maxHeight: 'calc(100vh - 210px)' }}>
-              {pipeline.length === 0 ? (
+          <TabPane tab={`流水线 (${filteredPipeline.length})`} itemKey="pipeline">
+            <div style={{ padding: 8, overflowY: 'auto', maxHeight: embeddedProjectId ? 'calc(100vh - 380px)' : 'calc(100vh - 210px)' }}>
+              {filteredPipeline.length === 0 ? (
                 <Empty description="暂无活跃流水线" style={{ marginTop: 28 }} />
               ) : (
-                pipeline.map((s) => (
+                filteredPipeline.map((s) => (
                   <div key={s.id} style={{ marginBottom: 6, cursor: 'pointer' }} onClick={() => selectSession(s)}>
                     <Card bodyStyle={{ padding: 8 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>

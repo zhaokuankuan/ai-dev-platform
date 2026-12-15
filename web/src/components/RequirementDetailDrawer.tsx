@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   Checkbox,
+  Collapsible,
   Divider,
   Input,
   InputNumber,
@@ -22,7 +23,7 @@ import {
   Typography,
   Upload,
 } from '@douyinfe/semi-ui';
-import { IconAlertTriangle, IconComment, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconUpload } from '@douyinfe/semi-icons';
+import { IconAlertTriangle, IconChevronDown, IconChevronUp, IconComment, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
 import { MarkdownView } from './MarkdownView';
@@ -52,14 +53,31 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [deployingTest, setDeployingTest] = useState(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [fixingTestErr, setFixingTestErr] = useState(false);
-  const [confirmAutoCommit, setConfirmAutoCommit] = useState(false);
+  const loadAcceptPrefs = () => {
+    try {
+      const raw = localStorage.getItem('aidev_accept_prefs_v1');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+  const savedPrefs = loadAcceptPrefs();
+  const [confirmAutoCommit, setConfirmAutoCommit] = useState<boolean>(savedPrefs?.autoCommit ?? false);
   const [confirmCommitMsg, setConfirmCommitMsg] = useState('');
-  const [confirmAutoPush, setConfirmAutoPush] = useState(false);
-  const [confirmMergeDef, setConfirmMergeDef] = useState(false);
-  const [confirmSyncPRD, setConfirmSyncPRD] = useState(false);
-  const [confirmPromoteQA, setConfirmPromoteQA] = useState(true);
-  const [confirmAddToSmoke, setConfirmAddToSmoke] = useState(false);
-  const [confirmGenQA, setConfirmGenQA] = useState(false);
+  const [confirmAutoPush, setConfirmAutoPush] = useState<boolean>(savedPrefs?.autoPush ?? false);
+  const [confirmMergeDef, setConfirmMergeDef] = useState<boolean>(savedPrefs?.mergeDef ?? false);
+  const [confirmSyncPRD, setConfirmSyncPRD] = useState<boolean>(savedPrefs?.syncPRD ?? false);
+  const [confirmPromoteQA, setConfirmPromoteQA] = useState<boolean>(savedPrefs?.promoteQA ?? true);
+  const [confirmAddToSmoke, setConfirmAddToSmoke] = useState<boolean>(savedPrefs?.addToSmoke ?? false);
+  const [confirmGenQA, setConfirmGenQA] = useState<boolean>(savedPrefs?.genQA ?? false);
+  const [showAcceptAdvanced, setShowAcceptAdvanced] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<string>('content');
+  const [showModulesSec, setShowModulesSec] = useState(false);
+  const [showPrereqsSec, setShowPrereqsSec] = useState(false);
+  const [showAttachSec, setShowAttachSec] = useState(false);
+  const [showComplexSec, setShowComplexSec] = useState(false);
+  const [runningSelfTest, setRunningSelfTest] = useState(false);
 
   // Action modal state
   const [actionModal, setActionModal] = useState<{
@@ -137,6 +155,19 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
     else setDetail(null);
   }, [reqId, load]);
 
+  // Smart default stage tab based on requirement status when switching requirements
+  useEffect(() => {
+    if (!detail) return;
+    const st = detail.requirement.status;
+    if (st === REQ_STATUS.IN_DEV) setDrawerTab('dev');
+    else if (st === REQ_STATUS.TESTING) setDrawerTab('verify');
+    else setDrawerTab('content');
+    setShowModulesSec(detail.modules.length > 0);
+    setShowPrereqsSec(detail.prereqs.length > 0 || detail.downstream_reqs.length > 0);
+    setShowAttachSec(detail.attachments.length > 0);
+    setShowComplexSec(detail.requirement.exec_mode === 2);
+  }, [detail?.requirement.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const runDirectAction = async (fn: () => Promise<unknown>, okMsg: string) => {
     setBusy(true);
     try {
@@ -180,6 +211,22 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
           await api.releaseReq(id, actionNote.trim());
           break;
         case 'test_confirm':
+          try {
+            localStorage.setItem(
+              'aidev_accept_prefs_v1',
+              JSON.stringify({
+                autoCommit: confirmAutoCommit,
+                autoPush: confirmAutoPush,
+                mergeDef: confirmMergeDef,
+                syncPRD: confirmSyncPRD,
+                promoteQA: confirmPromoteQA,
+                addToSmoke: confirmAddToSmoke,
+                genQA: confirmGenQA,
+              })
+            );
+          } catch {
+            // ignore
+          }
           await api.testConfirm(id, actionNote.trim(), {
             auto_commit: confirmAutoCommit,
             commit_message: confirmCommitMsg.trim() || `feat(req-${id}): ${detail.requirement.title}`,
@@ -876,8 +923,9 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
               />
             </div>
 
-            <Tabs type="line">
-              <TabPane tab="需求正文与补充" itemKey="content">
+            <Tabs type="line" activeKey={drawerTab} onChange={setDrawerTab}>
+              {/* Stage 1: Requirement Definition (Body + Supplements + Modules + Prereqs + Attachments) */}
+              <TabPane tab="① 需求定义" itemKey="content">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
                   {detail.supplements.length > 0 && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -928,7 +976,6 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                     </div>
                   </div>
 
-                  <Divider margin="8px" />
                   <div>
                     <Typography.Text strong>追加补充信息</Typography.Text>
                     <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
@@ -944,249 +991,320 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                       </Button>
                     </div>
                   </div>
-                </div>
-              </TabPane>
 
-              <TabPane tab={`功能模块 (${detail.modules.length})`} itemKey="modules">
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12 }}>
-                  {detail.modules.map((m) => (
-                    <div
-                      key={m.id}
-                      style={{
-                        border: '1px solid var(--app-border)',
-                        borderRadius: 8,
-                        padding: 12,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div>
-                          <b>{m.name}</b>
-                          <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
-                            {m.billing_points} 点 · {m.estimated_days} 天
-                          </Typography.Text>
-                        </div>
-                        <Space>
-                          {req.status === REQ_STATUS.IN_DEV && (
-                            <Button
-                              size="small"
-                              theme="light"
-                              onClick={() =>
-                                runDirectAction(
-                                  () => api.updateModuleProgress(m.id, m.progress >= 100 ? 50 : 100),
-                                  `模块「${m.name}」进度已更新`
-                                )
-                              }
-                            >
-                              {m.progress >= 100 ? '设为 50%' : '标记 100%'}
-                            </Button>
-                          )}
-                          <Button
-                            size="small"
-                            type="danger"
-                            theme="borderless"
-                            icon={<IconDelete />}
-                            onClick={() => runDirectAction(() => api.deleteModule(m.id), '已删除模块')}
-                          />
-                        </Space>
-                      </div>
-                      <Progress percent={m.progress} showInfo />
-                    </div>
-                  ))}
-
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-                    <Input placeholder="新增模块名称" value={modName} onChange={setModName} style={{ flex: 1 }} />
-                    <InputNumber prefix="点数" min={0} step={0.5} value={modPts} onChange={(v) => setModPts(Number(v || 0))} style={{ width: 110 }} />
-                    <InputNumber prefix="天" min={0} step={0.5} value={modDays} onChange={(v) => setModDays(Number(v || 0))} style={{ width: 100 }} />
-                    <Button icon={<IconPlus />} theme="solid" onClick={handleAddModule} disabled={!modName.trim()}>
-                      拆分添加
-                    </Button>
-                  </div>
-                </div>
-              </TabPane>
-
-              <TabPane tab={`前置依赖 (${detail.prereqs.length}/${detail.downstream_reqs.length})`} itemKey="prereqs">
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
-                  <div>
-                    <Typography.Text strong>本需求的前置需求（最多 10 条，自动检测循环依赖）</Typography.Text>
-                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                      <Select
-                        multiple
-                        filter
-                        style={{ flex: 1 }}
-                        placeholder="选择同项目的前置需求"
-                        value={prereqVal}
-                        onChange={(v) => setPrereqVal(v as number[])}
-                        optionList={projectReqs.map((r) => ({
-                          value: r.id,
-                          label: `#${r.id} [${REQ_STATUS_META[r.status]?.name}] ${r.title}`,
-                        }))}
-                      />
-                      <Button theme="solid" onClick={handleSavePrereqs}>
-                        保存前置
-                      </Button>
-                    </div>
-                  </div>
-
-                  {detail.prereqs.length > 0 && (
-                    <div>
-                      <Typography.Text type="tertiary" size="small">上游前置：</Typography.Text>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                        {detail.prereqs.map((p) => (
-                          <Tag key={p.id} color="amber" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(p.id)}>
-                            #{p.id} {p.title} ({REQ_STATUS_META[p.status]?.name})
-                          </Tag>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {detail.downstream_reqs.length > 0 && (
-                    <div>
-                      <Typography.Text type="tertiary" size="small">等待本需求的下游需求：</Typography.Text>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                        {detail.downstream_reqs.map((d) => (
-                          <Tag key={d.id} color="green" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(d.id)}>
-                            #{d.id} {d.title} ({REQ_STATUS_META[d.status]?.name})
-                          </Tag>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </TabPane>
-
-              <TabPane tab={`附件 (${detail.attachments.length})`} itemKey="attachments">
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 12 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                    <Upload
-                      action=""
-                      customRequest={async ({ fileInstance, onSuccess, onError }) => {
-                        try {
-                          await api.uploadAttachment(fileInstance, req.id);
-                          Toast.success('附件上传成功');
-                          onSuccess({});
-                          load();
-                        } catch (e) {
-                          onError({ status: 400 });
-                        }
-                      }}
-                      showUploadList={false}
-                    >
-                      <Button icon={<IconUpload />} theme="light">
-                        上传需求附件
-                      </Button>
-                    </Upload>
-                    {detail.attachments.length > 0 && (
-                      <Button
-                        icon={<IconDownload />}
-                        theme="solid"
-                        type="primary"
-                        loading={downloadingZip}
-                        onClick={handleDownloadBundle}
+                  {/* Collapsible Sub-Sections: Modules / Prereqs / Attachments */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {/* Modules */}
+                    <div style={{ border: '1px solid var(--app-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--app-subtle-bg)' }}>
+                      <div
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                        onClick={() => setShowModulesSec((v) => !v)}
                       >
-                        分阶段打包下载全部 ({detail.attachments.length} 份 .zip)
-                      </Button>
-                    )}
-                  </div>
-
-                  {(() => {
-                    const groups = [
-                      {
-                        key: 'req',
-                        title: '01 · 需求阶段附件',
-                        color: 'blue' as const,
-                        items: detail.attachments.filter((a) => !a.kind || a.kind === 'requirement' || a.kind === 'supplement'),
-                      },
-                      {
-                        key: 'dev',
-                        title: '02 · 开发与验收资料',
-                        color: 'green' as const,
-                        items: detail.attachments.filter((a) => a.kind === 'dev' || a.kind === 'test' || a.kind === 'qa' || a.kind === 'delivery'),
-                      },
-                      {
-                        key: 'inline',
-                        title: '03 · 正文插图与其它',
-                        color: 'purple' as const,
-                        items: detail.attachments.filter(
-                          (a) =>
-                            a.kind &&
-                            !['requirement', 'supplement', 'dev', 'test', 'qa', 'delivery'].includes(a.kind)
-                        ),
-                      },
-                    ].filter((g) => g.items.length > 0);
-
-                    if (groups.length === 0) {
-                      return <Typography.Text type="tertiary">暂无上传附件</Typography.Text>;
-                    }
-
-                    return groups.map((grp) => (
-                      <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <Space spacing={6}>
-                          <Tag size="small" color={grp.color} type="light">{grp.title}</Tag>
-                          <Typography.Text type="tertiary" size="small">{grp.items.length} 份</Typography.Text>
+                          <Typography.Text strong size="small">功能模块拆解</Typography.Text>
+                          <Tag size="small" color={detail.modules.length > 0 ? 'blue' : 'grey'} type="light">{detail.modules.length}</Tag>
                         </Space>
-                        {grp.items.map((a) => (
-                          <div
-                            key={a.id}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              padding: '8px 12px',
-                              border: '1px solid var(--app-border)',
-                              borderRadius: 6,
-                            }}
-                          >
-                            <div>
-                              <b>{a.file_name}</b>
-                              <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
-                                {(a.size_bytes / 1024).toFixed(1)} KB · {a.kind || 'requirement'}
-                              </Typography.Text>
+                        {showModulesSec ? <IconChevronUp size="small" /> : <IconChevronDown size="small" />}
+                      </div>
+                      <Collapsible isOpen={showModulesSec}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
+                          {detail.modules.map((m) => (
+                            <div
+                              key={m.id}
+                              style={{
+                                border: '1px solid var(--app-border)',
+                                borderRadius: 8,
+                                padding: 10,
+                                background: 'var(--app-surface-bg)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div>
+                                  <b>{m.name}</b>
+                                  <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
+                                    {m.billing_points} 点 · {m.estimated_days} 天
+                                  </Typography.Text>
+                                </div>
+                                <Space>
+                                  {req.status === REQ_STATUS.IN_DEV && (
+                                    <Button
+                                      size="small"
+                                      theme="light"
+                                      onClick={() =>
+                                        runDirectAction(
+                                          () => api.updateModuleProgress(m.id, m.progress >= 100 ? 50 : 100),
+                                          `模块「${m.name}」进度已更新`
+                                        )
+                                      }
+                                    >
+                                      {m.progress >= 100 ? '设为 50%' : '标记 100%'}
+                                    </Button>
+                                  )}
+                                  <Button
+                                    size="small"
+                                    type="danger"
+                                    theme="borderless"
+                                    icon={<IconDelete />}
+                                    onClick={() => runDirectAction(() => api.deleteModule(m.id), '已删除模块')}
+                                  />
+                                </Space>
+                              </div>
+                              <Progress percent={m.progress} showInfo />
                             </div>
-                            <Space>
-                              <Button size="small" icon={<IconEyeOpened />} onClick={() => setPreviewAtt(a)}>
-                                预览
+                          ))}
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <Input size="small" placeholder="新增模块名称" value={modName} onChange={setModName} style={{ flex: 1 }} />
+                            <InputNumber size="small" prefix="点" min={0} step={0.5} value={modPts} onChange={(v) => setModPts(Number(v || 0))} style={{ width: 92 }} />
+                            <InputNumber size="small" prefix="天" min={0} step={0.5} value={modDays} onChange={(v) => setModDays(Number(v || 0))} style={{ width: 88 }} />
+                            <Button size="small" icon={<IconPlus />} theme="solid" onClick={handleAddModule} disabled={!modName.trim()}>
+                              添加
+                            </Button>
+                          </div>
+                        </div>
+                      </Collapsible>
+                    </div>
+
+                    {/* Prerequisites */}
+                    <div style={{ border: '1px solid var(--app-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--app-subtle-bg)' }}>
+                      <div
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                        onClick={() => setShowPrereqsSec((v) => !v)}
+                      >
+                        <Space spacing={6}>
+                          <Typography.Text strong size="small">上下游前置依赖</Typography.Text>
+                          <Tag size="small" color={detail.prereqs.length > 0 ? 'amber' : 'grey'} type="light">
+                            上游 {detail.prereqs.length} / 下游 {detail.downstream_reqs.length}
+                          </Tag>
+                        </Space>
+                        {showPrereqsSec ? <IconChevronUp size="small" /> : <IconChevronDown size="small" />}
+                      </div>
+                      <Collapsible isOpen={showPrereqsSec}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <Select
+                              multiple
+                              filter
+                              size="small"
+                              style={{ flex: 1 }}
+                              placeholder="选择同项目的前置需求"
+                              value={prereqVal}
+                              onChange={(v) => setPrereqVal(v as number[])}
+                              optionList={projectReqs.map((r) => ({
+                                value: r.id,
+                                label: `#${r.id} [${REQ_STATUS_META[r.status]?.name}] ${r.title}`,
+                              }))}
+                            />
+                            <Button size="small" theme="solid" onClick={handleSavePrereqs}>
+                              保存前置
+                            </Button>
+                          </div>
+                          {detail.prereqs.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                              <Typography.Text type="tertiary" size="small">上游：</Typography.Text>
+                              {detail.prereqs.map((p) => (
+                                <Tag key={p.id} color="amber" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(p.id)}>
+                                  #{p.id} {p.title} ({REQ_STATUS_META[p.status]?.name})
+                                </Tag>
+                              ))}
+                            </div>
+                          )}
+                          {detail.downstream_reqs.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                              <Typography.Text type="tertiary" size="small">下游：</Typography.Text>
+                              {detail.downstream_reqs.map((d) => (
+                                <Tag key={d.id} color="green" style={{ cursor: 'pointer' }} onClick={() => onSelectReq?.(d.id)}>
+                                  #{d.id} {d.title} ({REQ_STATUS_META[d.status]?.name})
+                                </Tag>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </Collapsible>
+                    </div>
+
+                    {/* Attachments */}
+                    <div style={{ border: '1px solid var(--app-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--app-subtle-bg)' }}>
+                      <div
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                        onClick={() => setShowAttachSec((v) => !v)}
+                      >
+                        <Space spacing={6}>
+                          <Typography.Text strong size="small">附件与原型资料</Typography.Text>
+                          <Tag size="small" color={detail.attachments.length > 0 ? 'cyan' : 'grey'} type="light">{detail.attachments.length}</Tag>
+                        </Space>
+                        {showAttachSec ? <IconChevronUp size="small" /> : <IconChevronDown size="small" />}
+                      </div>
+                      <Collapsible isOpen={showAttachSec}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                            <Upload
+                              action=""
+                              customRequest={async ({ fileInstance, onSuccess, onError }) => {
+                                try {
+                                  await api.uploadAttachment(fileInstance, req.id);
+                                  Toast.success('附件上传成功');
+                                  onSuccess({});
+                                  load();
+                                } catch {
+                                  onError({ status: 400 });
+                                }
+                              }}
+                              showUploadList={false}
+                            >
+                              <Button size="small" icon={<IconUpload />} theme="light">
+                                上传附件
                               </Button>
+                            </Upload>
+                            {detail.attachments.length > 0 && (
                               <Button
                                 size="small"
                                 icon={<IconDownload />}
-                                onClick={() => window.open(`/api/v1/files/${a.file_key}?download=1`, '_blank')}
+                                theme="light"
+                                type="primary"
+                                loading={downloadingZip}
+                                onClick={handleDownloadBundle}
                               >
-                                下载
+                                打包下载全部 ({detail.attachments.length})
                               </Button>
-                            </Space>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    ));
-                  })()}
+                          {detail.attachments.length === 0 ? (
+                            <Typography.Text type="tertiary" size="small">暂无上传附件</Typography.Text>
+                          ) : (
+                            detail.attachments.map((a) => (
+                              <div
+                                key={a.id}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  padding: '6px 10px',
+                                  background: 'var(--app-surface-bg)',
+                                  border: '1px solid var(--app-border)',
+                                  borderRadius: 6,
+                                }}
+                              >
+                                <div>
+                                  <b style={{ fontSize: 12.5 }}>{a.file_name}</b>
+                                  <Typography.Text type="tertiary" size="small" style={{ marginLeft: 8 }}>
+                                    {(a.size_bytes / 1024).toFixed(1)} KB
+                                  </Typography.Text>
+                                </div>
+                                <Space>
+                                  <Button size="small" icon={<IconEyeOpened />} onClick={() => setPreviewAtt(a)}>
+                                    预览
+                                  </Button>
+                                  <Button
+                                    size="small"
+                                    icon={<IconDownload />}
+                                    onClick={() => window.open(`/api/v1/files/${a.file_key}?download=1`, '_blank')}
+                                  >
+                                    下载
+                                  </Button>
+                                </Space>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </Collapsible>
+                    </div>
+                  </div>
                 </div>
               </TabPane>
 
-              <TabPane tab="AI 工作流与接管" itemKey="workflow">
-                <RequirementWorkflowPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
+              {/* Stage 2: AI Development + Embedded Terminal Log + Complex Parallel */}
+              <TabPane tab="② AI 开发与终端" itemKey="dev">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <RequirementWorkflowPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
+                  <div style={{ border: '1px solid var(--app-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--app-subtle-bg)' }}>
+                    <div
+                      style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                      onClick={() => setShowComplexSec((v) => !v)}
+                    >
+                      <Space spacing={6}>
+                        <Typography.Text strong size="small">高级：复杂功能多泳道并行开发</Typography.Text>
+                        {req.exec_mode === 2 && <Tag size="small" color="purple" type="light">并行模式</Tag>}
+                      </Space>
+                      {showComplexSec ? <IconChevronUp size="small" /> : <IconChevronDown size="small" />}
+                    </div>
+                    <Collapsible isOpen={showComplexSec}>
+                      <RequirementComplexPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
+                    </Collapsible>
+                  </div>
+                </div>
               </TabPane>
 
-              <TabPane tab="代码变更 (Git)" itemKey="git_diff">
-                <div style={{ paddingTop: 12 }}>
+              {/* Stage 3: Code Diff + Self-Test & Acceptance */}
+              <TabPane tab={`③ 代码与自测验收 (${detail.test_reports?.length || 0})`} itemKey="verify">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 12 }}>
+                  {/* Quick One-Click Self-Test Strip */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: 'var(--semi-color-primary-light-default)',
+                      border: '1px solid var(--semi-color-primary-light-active)',
+                    }}
+                  >
+                    <Space spacing={6}>
+                      <IconTickCircle style={{ color: 'var(--semi-color-primary)' }} />
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>一站式自测与验收</span>
+                      <Typography.Text type="secondary" size="small">
+                        可直接触发项目自动化回归并在此查看代码 Diff 与验收报告
+                      </Typography.Text>
+                    </Space>
+                    <Space spacing={6}>
+                      <Button
+                        size="small"
+                        theme="solid"
+                        type="primary"
+                        icon={<IconPlay />}
+                        loading={runningSelfTest}
+                        onClick={async () => {
+                          setRunningSelfTest(true);
+                          try {
+                            const res = await api.qaRunTests(detail.project.id, {
+                              requirement_id: req.id,
+                            });
+                            if (res.job) notifyJobStarted(res.job);
+                            Toast.success('已触发本需求自动化回归自测，完成后自动更新验收报告');
+                            load();
+                          } finally {
+                            setRunningSelfTest(false);
+                          }
+                        }}
+                      >
+                        一键运行自动化自测
+                      </Button>
+                      <Button
+                        size="small"
+                        theme="light"
+                        onClick={() => {
+                          onClose();
+                          navigate(`/projects/${detail.project.id}?view=qa`);
+                        }}
+                      >
+                        测试中心 ↗
+                      </Button>
+                    </Space>
+                  </div>
+
                   <RequirementGitDiffTab reqId={req.id} reqTitle={req.title} onCommitted={() => { load(); onChanged(); }} />
-                </div>
-              </TabPane>
-
-              <TabPane tab={`验收报告 (${detail.test_reports?.length || 0})`} itemKey="test_reports">
-                <div style={{ paddingTop: 12 }}>
+                  <Divider margin="4px" />
                   <RequirementTestReportsTab reqId={req.id} initialReports={detail.test_reports} onUpdated={load} />
                 </div>
               </TabPane>
 
-              <TabPane tab="复杂功能并行" itemKey="complex">
-                <RequirementComplexPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
-              </TabPane>
-
-              <TabPane tab={`动态时间线 (${detail.history.length})`} itemKey="history">
+              {/* Stage 4: Timeline */}
+              <TabPane tab={`④ 动态记录 (${detail.history.length})`} itemKey="history">
                 <div style={{ paddingTop: 14 }}>
                   <Timeline>
                     {detail.history.map((h) => (
@@ -1229,53 +1347,75 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             onChange={setActionNote}
           />
           {actionModal?.type === 'test_confirm' && (
-            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <Checkbox checked={confirmSyncPRD} onChange={(e) => setConfirmSyncPRD(!!e.target.checked)}>
-                后台同步本次交付变更到项目全景 PRD（AI 自动反哺活文档）
-              </Checkbox>
-              {(detail?.pending_qa_case_count || 0) > 0 ? (
-                <>
-                  <Checkbox checked={confirmPromoteQA} onChange={(e) => setConfirmPromoteQA(!!e.target.checked)}>
-                    将本需求已生成的 {detail?.pending_qa_case_count} 条 AI 待审用例晋升为正式回归用例
-                  </Checkbox>
-                  {confirmPromoteQA && (
-                    <div style={{ paddingLeft: 22 }}>
-                      <Checkbox checked={confirmAddToSmoke} onChange={(e) => setConfirmAddToSmoke(!!e.target.checked)}>
-                        同时加入项目 P0 冒烟门禁套件
+            <div style={{ border: '1px solid var(--semi-color-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}
+                onClick={() => setShowAcceptAdvanced((v) => !v)}
+              >
+                <Space spacing={5} wrap>
+                  <Typography.Text strong size="small">自动提交与沉淀偏好（已记住上次选择）</Typography.Text>
+                  {confirmAutoCommit && <Tag size="small" color="blue" type="light">自动 Commit</Tag>}
+                  {confirmMergeDef && <Tag size="small" color="cyan" type="light">合并主分支</Tag>}
+                  {confirmAutoPush && <Tag size="small" color="purple" type="light">自动 Push</Tag>}
+                  {confirmSyncPRD && <Tag size="small" color="teal" type="light">反哺 PRD</Tag>}
+                  {(detail?.pending_qa_case_count || 0) > 0 && confirmPromoteQA && <Tag size="small" color="green" type="light">晋升用例</Tag>}
+                </Space>
+                <Button size="small" theme="borderless" icon={showAcceptAdvanced ? <IconChevronUp /> : <IconChevronDown />}>
+                  {showAcceptAdvanced ? '收起' : '调整'}
+                </Button>
+              </div>
+              <Collapsible isOpen={showAcceptAdvanced}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6 }}>
+                  <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-primary-light-default)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Checkbox checked={confirmSyncPRD} onChange={(e) => setConfirmSyncPRD(!!e.target.checked)}>
+                      后台同步本次交付变更到项目全景 PRD（AI 自动反哺活文档）
+                    </Checkbox>
+                    {(detail?.pending_qa_case_count || 0) > 0 ? (
+                      <>
+                        <Checkbox checked={confirmPromoteQA} onChange={(e) => setConfirmPromoteQA(!!e.target.checked)}>
+                          将本需求已生成的 {detail?.pending_qa_case_count} 条 AI 待审用例晋升为正式回归用例
+                        </Checkbox>
+                        {confirmPromoteQA && (
+                          <div style={{ paddingLeft: 22 }}>
+                            <Checkbox checked={confirmAddToSmoke} onChange={(e) => setConfirmAddToSmoke(!!e.target.checked)}>
+                              同时加入项目 P0 冒烟门禁套件
+                            </Checkbox>
+                          </div>
+                        )}
+                      </>
+                    ) : (detail?.total_qa_case_count || 0) === 0 ? (
+                      <Checkbox checked={confirmGenQA} onChange={(e) => setConfirmGenQA(!!e.target.checked)}>
+                        后台为本需求沉淀自动化回归测试用例（结合本次代码变更）
                       </Checkbox>
+                    ) : null}
+                  </div>
+                  {(detail?.project.local_workdir || detail?.project.git_url) && (
+                    <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-bg-2)', border: '1px solid var(--semi-color-border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Checkbox checked={confirmAutoCommit} onChange={(e) => setConfirmAutoCommit(!!e.target.checked)}>
+                        验收通过时自动 Git Commit 本地仓库代码
+                      </Checkbox>
+                      {confirmAutoCommit && (
+                        <>
+                          <Input
+                            size="small"
+                            value={confirmCommitMsg}
+                            onChange={setConfirmCommitMsg}
+                            placeholder="Commit 说明"
+                          />
+                          <Space spacing={14}>
+                            <Checkbox checked={confirmAutoPush} onChange={(e) => setConfirmAutoPush(!!e.target.checked)}>
+                              同步 git push 到远端
+                            </Checkbox>
+                            <Checkbox checked={confirmMergeDef} onChange={(e) => setConfirmMergeDef(!!e.target.checked)}>
+                              合并回默认分支 ({detail.project.default_branch || 'main'})
+                            </Checkbox>
+                          </Space>
+                        </>
+                      )}
                     </div>
                   )}
-                </>
-              ) : (detail?.total_qa_case_count || 0) === 0 ? (
-                <Checkbox checked={confirmGenQA} onChange={(e) => setConfirmGenQA(!!e.target.checked)}>
-                  后台为本需求沉淀自动化回归测试用例（结合本次代码变更）
-                </Checkbox>
-              ) : null}
-            </div>
-          )}
-          {actionModal?.type === 'test_confirm' && detail?.project.local_workdir && (
-            <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <Checkbox checked={confirmAutoCommit} onChange={(e) => setConfirmAutoCommit(!!e.target.checked)}>
-                验收通过时自动 Git Commit 本地仓库代码
-              </Checkbox>
-              {confirmAutoCommit && (
-                <>
-                  <Input
-                    size="small"
-                    value={confirmCommitMsg}
-                    onChange={setConfirmCommitMsg}
-                    placeholder="Commit 说明"
-                  />
-                  <Space spacing={14}>
-                    <Checkbox checked={confirmAutoPush} onChange={(e) => setConfirmAutoPush(!!e.target.checked)}>
-                      同步 git push 到远端
-                    </Checkbox>
-                    <Checkbox checked={confirmMergeDef} onChange={(e) => setConfirmMergeDef(!!e.target.checked)}>
-                      合并回默认分支 ({detail.project.default_branch || 'main'})
-                    </Checkbox>
-                  </Space>
-                </>
-              )}
+                </div>
+              </Collapsible>
             </div>
           )}
         </div>

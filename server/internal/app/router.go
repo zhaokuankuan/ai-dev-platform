@@ -95,8 +95,14 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	reqHandler.OnRequirementReadyForce = func(tenantID, userID uint64, userName string, reqID uint64, force bool) {
 		_, _ = wfSvc.AutoTriggerForReq(tenantID, userID, userName, reqID, force)
 	}
+	startWorkflowDirect := func(tenantID, userID uint64, userName string, reqID uint64) error {
+		_, _, err := wfSvc.StartRun(tenantID, userID, userName, reqID, 0, "", 1)
+		return err
+	}
 	scHandler.OnRequirementCreated = autoTrigger
+	scHandler.OnStartWorkflow = startWorkflowDirect
 	planSvc.OnRequirementCreated = autoTrigger
+	planSvc.OnStartWorkflow = startWorkflowDirect
 	planSvc.OnDeployEnv = wfSvc.ExecuteEnvironmentActionWithMeta
 	reqHandler.OnSyncPRD = func(tenantID, userID uint64, userName string, projectID, reqID uint64) {
 		_, _ = jobMgr.Start(asyncjob.StartSpec{

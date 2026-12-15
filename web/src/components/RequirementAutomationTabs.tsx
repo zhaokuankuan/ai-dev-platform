@@ -58,6 +58,10 @@ function formatRunDuration(startedAt?: string, endedAt?: string, nowMs = Date.no
   return `${hr}小时${remMin}分`;
 }
 
+function stripAnsi(s: string): string {
+  return (s || '').replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '').replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '');
+}
+
 export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () => void }> = ({ reqId, onChanged }) => {
   const navigate = useNavigate();
   const [runs, setRuns] = useState<WorkflowRunItem[]>([]);
@@ -69,13 +73,49 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
   const [takeoverReason, setTakeoverReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showLiveLog, setShowLiveLog] = useState(true);
+  const [liveLogText, setLiveLogText] = useState('');
+  const [liveLogLoading, setLiveLogLoading] = useState(false);
 
   const hasActiveRun = runs.some((r) => r.status === 2 || r.status === 3);
+  const latestLogRun = runs.find((r) => (r.status === 2 || r.status === 3) && r.agent_id && r.session_name)
+    || runs.find((r) => r.agent_id && r.session_name)
+    || null;
+  const canReadLatestLog = !!(
+    latestLogRun?.agent_id &&
+    agents.some((a) => a.agent_id === latestLogRun.agent_id && a.online)
+  );
+
+  const fetchLiveScreen = useCallback(async (quiet = false, force = false) => {
+    if (!latestLogRun?.agent_id || !latestLogRun?.session_name) {
+      setLiveLogText('');
+      return;
+    }
+    if (!force && !canReadLatestLog) {
+      setLiveLogText('');
+      return;
+    }
+    if (!quiet) setLiveLogLoading(true);
+    try {
+      const res = await v1Api.readSessionScreen(latestLogRun.agent_id, latestLogRun.session_name, 90);
+      setLiveLogText(stripAnsi(res.screen || ''));
+    } catch {
+      // ignore offline or foreign node
+    } finally {
+      if (!quiet) setLiveLogLoading(false);
+    }
+  }, [latestLogRun?.agent_id, latestLogRun?.session_name, canReadLatestLog]);
+
   useEffect(() => {
+    if (!showLiveLog || !latestLogRun || !canReadLatestLog) return;
+    fetchLiveScreen(false, false);
     if (!hasActiveRun) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 5000);
+    const t = window.setInterval(() => {
+      setNowMs(Date.now());
+      fetchLiveScreen(true, false);
+    }, 3000);
     return () => window.clearInterval(t);
-  }, [hasActiveRun]);
+  }, [showLiveLog, latestLogRun, hasActiveRun, canReadLatestLog, fetchLiveScreen]);
 
   const load = useCallback(async () => {
     try {
@@ -147,6 +187,66 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
           <Button size="small" icon={<IconRefresh />} onClick={load} />
         </Space>
       </Card>
+
+      {/* Embedded Real-time Terminal Log Preview (no need to jump away to WebTerm) */}
+      {latestLogRun && (
+        <Card
+          title={
+            <Space spacing={6}>
+              <IconTerminal />
+              <span>实时执行终端日志</span>
+              <Tag size="small" color={hasActiveRun ? 'blue' : 'grey'} type={hasActiveRun ? 'solid' : 'light'}>
+                {latestLogRun.session_name}
+              </Tag>
+            </Space>
+          }
+          headerExtraContent={
+            <Space spacing={4}>
+              <Button size="small" theme="borderless" icon={<IconRefresh />} loading={liveLogLoading} onClick={() => fetchLiveScreen(false)}>
+                刷新
+              </Button>
+              <Button size="small" theme="borderless" onClick={() => setShowLiveLog((v) => !v)}>
+                {showLiveLog ? '收起' : '展开'}
+              </Button>
+              <Button
+                size="small"
+                theme="light"
+                type="primary"
+                icon={<IconTerminal />}
+                onClick={() =>
+                  navigate(
+                    `/exec?agent_id=${encodeURIComponent(latestLogRun.agent_id)}&session=${encodeURIComponent(latestLogRun.session_name)}`
+                  )
+                }
+              >
+                放大终端
+              </Button>
+            </Space>
+          }
+          bodyStyle={{ padding: showLiveLog ? 10 : 0 }}
+        >
+          {showLiveLog && (
+            <pre
+              style={{
+                margin: 0,
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: '#0d1117',
+                color: '#d1d5db',
+                fontFamily: 'ui-monospace, Consolas, monospace',
+                fontSize: 11.5,
+                lineHeight: 1.5,
+                maxHeight: 240,
+                overflowY: 'auto',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}
+            >
+              {liveLogText.trim() || '（终端暂无输出或节点当前离线；工作流运行中每 3 秒自动刷新日志）'}
+            </pre>
+          )}
+        </Card>
+      )}
 
       <Card title="人工接管与旁路会话" bodyStyle={{ padding: 12 }}>
         {activeTk ? (

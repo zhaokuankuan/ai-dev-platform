@@ -5,6 +5,7 @@ import {
   Button,
   ButtonGroup,
   Checkbox,
+  Collapsible,
   Dropdown,
   Empty,
   Input,
@@ -26,18 +27,21 @@ import {
 } from '@douyinfe/semi-ui';
 import {
   IconApps,
+  IconBolt,
   IconBranch,
+  IconChevronDown,
+  IconChevronUp,
   IconDelete,
   IconDesktop,
   IconEdit,
   IconExternalOpen,
-  IconFile,
   IconFolder,
   IconList,
   IconMore,
   IconPlay,
   IconPlus,
   IconRefresh,
+  IconSafe,
   IconSetting,
   IconStop,
   IconUserGroup,
@@ -145,6 +149,7 @@ export const ProjectsPage: React.FC = () => {
   const [techStack, setTechStack] = useState('custom');
   const [codingRules, setCodingRules] = useState('');
   const [defaultWorkflowId, setDefaultWorkflowId] = useState<number>(0);
+  const [showAdvancedFlow, setShowAdvancedFlow] = useState(false);
   const [deployingId, setDeployingId] = useState<number | null>(null);
   const [templates, setTemplates] = useState<ProjectStackTemplate[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
@@ -246,8 +251,61 @@ export const ProjectsPage: React.FC = () => {
     Toast.success(`已一键套用「${tpl.name}」配置模板`);
   };
 
+  const activePresetMode =
+    skipReview && autoStartDev && autoWorkflow && autoDeployTest
+      ? 'fast'
+      : !skipReview && enableRelease && qaGateMode === 'block'
+        ? 'strict'
+        : !skipReview && !autoStartDev && gitBranchIsolate
+          ? 'team'
+          : 'custom';
+
+  const applyDeliveryPreset = (mode: 'fast' | 'team' | 'strict') => {
+    if (mode === 'fast') {
+      setEnableRelease(false);
+      setSkipReview(true);
+      setAutoStartDev(true);
+      setAutoWorkflow(true);
+      setAutoDeployTest(true);
+      setAutoSmokeTest(false);
+      setAutoGenTestCases(true);
+      setGitBranchIsolate(true);
+      setWarnPendingTest(false);
+      setQaGateMode('observe');
+      setConcurrencyMode('worktree');
+      Toast.success('已套用「极速自驱模式」：需求入库即自动开发、开发完自动起测试');
+    } else if (mode === 'team') {
+      setEnableRelease(false);
+      setSkipReview(false);
+      setAutoStartDev(false);
+      setAutoWorkflow(true);
+      setAutoDeployTest(true);
+      setAutoSmokeTest(true);
+      setAutoGenTestCases(true);
+      setGitBranchIsolate(true);
+      setWarnPendingTest(true);
+      setQaGateMode('observe');
+      setConcurrencyMode('worktree');
+      Toast.success('已套用「多人协作标准模式」：保留审核、分支隔离与冒烟回归');
+    } else {
+      setEnableRelease(true);
+      setSkipReview(false);
+      setAutoStartDev(false);
+      setAutoWorkflow(true);
+      setAutoDeployTest(true);
+      setAutoSmokeTest(true);
+      setAutoGenTestCases(true);
+      setGitBranchIsolate(true);
+      setWarnPendingTest(true);
+      setQaGateMode('block');
+      setConcurrencyMode('serial');
+      Toast.success('已套用「严格发布管控模式」：全流程审核 + 待上线 + 质量闸门强拦截');
+    }
+  };
+
   const openCreate = () => {
     setEditing(null);
+    setShowAdvancedFlow(false);
     setName('');
     setCode('');
     setDesc('');
@@ -284,6 +342,7 @@ export const ProjectsPage: React.FC = () => {
 
   const openEdit = (p: ProjectItem) => {
     setEditing(p);
+    setShowAdvancedFlow(false);
     setName(p.name);
     setCode(p.code);
     setDesc(p.description);
@@ -763,8 +822,17 @@ export const ProjectsPage: React.FC = () => {
                   <div className="proj-card-head">
                     <div className="proj-card-title-wrap">
                       <span className="proj-card-id">#{r.id}</span>
-                      <Tooltip content={r.name}>
-                        <span className="proj-card-name">{r.name}</span>
+                      <Tooltip content={`点击进入「${r.name}」专属项目工作台`}>
+                        <span
+                          className="proj-card-name"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            setSelectedProjectId(r.id);
+                            navigate(`/projects/${r.id}`);
+                          }}
+                        >
+                          {r.name}
+                        </span>
                       </Tooltip>
                       {r.code && (
                         <Tag size="small" type="light" color="blue" style={{ flexShrink: 0 }}>
@@ -948,12 +1016,15 @@ export const ProjectsPage: React.FC = () => {
                     <div className="proj-card-footer-group">
                       <Button
                         size="small"
-                        theme="light"
+                        theme="solid"
                         type="primary"
-                        icon={<IconFile />}
-                        onClick={() => navigate(`/planning?project_id=${r.id}`)}
+                        icon={<IconApps />}
+                        onClick={() => {
+                          setSelectedProjectId(r.id);
+                          navigate(`/projects/${r.id}`);
+                        }}
                       >
-                        全景规划
+                        进入工作台
                       </Button>
                       <Button
                         size="small"
@@ -1153,8 +1224,17 @@ export const ProjectsPage: React.FC = () => {
               fixed: 'right' as const,
               render: (_, r) => (
                 <div className="proj-action-bar">
-                  <Button size="small" icon={<IconFile />} theme="light" type="primary" onClick={() => navigate(`/planning?project_id=${r.id}`)}>
-                    全景规划
+                  <Button
+                    size="small"
+                    icon={<IconApps />}
+                    theme="solid"
+                    type="primary"
+                    onClick={() => {
+                      setSelectedProjectId(r.id);
+                      navigate(`/projects/${r.id}`);
+                    }}
+                  >
+                    工作台
                   </Button>
                   <Button size="small" icon={<IconDesktop />} theme="light" onClick={() => setWorkspaceProj(r)}>
                     工作区
@@ -1351,113 +1431,179 @@ export const ProjectsPage: React.FC = () => {
               </div>
             </div>
           )}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, paddingTop: 6 }}>
-            <Space>
-              <Switch checked={enableRelease} onChange={setEnableRelease} />
-              <span>启用「待上线」流程环节</span>
-            </Space>
-            <Space>
-              <Switch checked={skipReview} onChange={setSkipReview} />
-              <span>需求免审直通开发待审</span>
-            </Space>
-            <Space>
-              <Switch checked={autoWorkflow} onChange={setAutoWorkflow} />
-              <span>进入开发自动触发工作流</span>
-            </Space>
-            <Space>
-              <Switch checked={autoStartDev} onChange={setAutoStartDev} />
-              <span>开发待审自动进入开发</span>
-            </Space>
-            <Space>
-              <Switch checked={autoDeployTest} onChange={setAutoDeployTest} />
-              <span>开发完成自动启动/重启测试环境</span>
-            </Space>
-            <Space>
-              <Switch checked={autoSmokeTest} onChange={setAutoSmokeTest} />
-              <span>测试环境就绪自动执行冒烟回归</span>
-            </Space>
-            <Space>
-              <Switch checked={autoGenTestCases} onChange={setAutoGenTestCases} />
-              <span>新需求进待测试自动长用例并专项验证</span>
-            </Space>
-            <Space>
-              <Switch checked={gitBranchIsolate} onChange={setGitBranchIsolate} />
-              <span>开工自动切需求分支 (feat/req-ID)</span>
-            </Space>
-            <Space>
-              <Switch checked={warnPendingTest} onChange={setWarnPendingTest} />
-              <span>录入新需求前防呆提醒待测需求</span>
-            </Space>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>三档质量闸门策略</div>
-              <Select
-                style={{ width: '100%' }}
-                value={qaGateMode}
-                onChange={(v) => setQaGateMode(String(v))}
-                optionList={[
-                  { value: 'off', label: '关闭（不执行闸门判定）' },
-                  { value: 'observe', label: '观察期（记录新/旧失败但放行）' },
-                  { value: 'block', label: '强拦截（出现新增失败阻断验收）' },
-                ]}
-              />
+          {/* P0: 3-Preset Delivery Collaboration Modes + Collapsible Advanced Switches */}
+          <div style={{ padding: 12, borderRadius: 10, background: 'var(--semi-color-fill-0)', border: '1px solid var(--semi-color-border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>交付协作模式（一键套用预设，无需逐个勾选开关）</div>
+              <Button
+                size="small"
+                theme="borderless"
+                icon={showAdvancedFlow ? <IconChevronUp /> : <IconChevronDown />}
+                onClick={() => setShowAdvancedFlow((v) => !v)}
+              >
+                {showAdvancedFlow ? '收起高级细项' : '展开高级开关与场景路由'}
+              </Button>
             </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
-              <Select
-                style={{ width: '100%' }}
-                value={concurrencyMode}
-                onChange={(v) => setConcurrencyMode(String(v))}
-                optionList={[
-                  { value: 'serial', label: '串行排队（推荐）' },
-                  { value: 'worktree', label: 'Git Worktree 隔离并行' },
-                  { value: 'parallel', label: '自由并行（不排队）' },
-                ]}
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>兜底默认工作流</div>
-              <Select
-                style={{ width: '100%' }}
-                value={defaultWorkflowId}
-                onChange={(v) => setDefaultWorkflowId(Number(v) || 0)}
-                optionList={[
-                  { value: 0, label: '使用全局默认工作流' },
-                  ...workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name} (${w.model_name || '默认'})` })),
-                ]}
-              />
-            </div>
-          </div>
-
-          {/* P1.3: Per-Scenario Workflow Bindings */}
-          <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 12, fontWeight: 600 }}>
-              场景化多工作流绑定（按需求类型/模式自动路由不同工作流引擎，留空走兜底默认）
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-              {WORKFLOW_SCENARIOS.map((sc) => (
-                <div key={sc.key}>
-                  <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)', marginBottom: 3 }}>{sc.label}</div>
-                  <Select
-                    size="small"
-                    style={{ width: '100%' }}
-                    showClear
-                    placeholder="跟随默认"
-                    value={workflowBindings[sc.key] || undefined}
-                    onChange={(v) => {
-                      setWorkflowBindings((prev) => {
-                        const next = { ...prev };
-                        if (v) next[sc.key] = Number(v);
-                        else delete next[sc.key];
-                        return next;
-                      });
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+              {[
+                {
+                  key: 'fast' as const,
+                  title: '极速自驱模式',
+                  icon: <IconBolt style={{ color: '#2563eb' }} />,
+                  desc: '免审直通开发 · 自动触发 AI · Worktree 并行 · 完结自动启测试',
+                },
+                {
+                  key: 'team' as const,
+                  title: '多人协作模式',
+                  icon: <IconUserGroup style={{ color: '#0d9488' }} />,
+                  desc: '保留审核把关 · 分支隔离并行 · 冒烟回归 · 质量观察期',
+                },
+                {
+                  key: 'strict' as const,
+                  title: '严格发布管控',
+                  icon: <IconSafe style={{ color: '#7c3aed' }} />,
+                  desc: '需求/开发双审 · 待上线流转 · 串行排队 · 质量闸门强拦截',
+                },
+              ].map((m) => {
+                const selected = activePresetMode === m.key;
+                return (
+                  <div
+                    key={m.key}
+                    onClick={() => applyDeliveryPreset(m.key)}
+                    style={{
+                      cursor: 'pointer',
+                      padding: '10px 11px',
+                      borderRadius: 8,
+                      border: selected ? '1.5px solid var(--semi-color-primary)' : '1px solid var(--semi-color-border)',
+                      background: selected ? 'var(--semi-color-primary-light-default)' : 'var(--semi-color-bg-2)',
+                      transition: 'all 0.15s ease',
                     }}
-                    optionList={workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name}` }))}
-                  />
-                </div>
-              ))}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <Space spacing={5}>
+                        {m.icon}
+                        <strong style={{ fontSize: 12.5 }}>{m.title}</strong>
+                      </Space>
+                      {selected && <Tag size="small" color="blue" type="solid">当前</Tag>}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)', lineHeight: 1.45 }}>{m.desc}</div>
+                  </div>
+                );
+              })}
             </div>
+
+            <Collapsible isOpen={showAdvancedFlow}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 8, borderTop: '1px dashed var(--semi-color-border)' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+                  <Space>
+                    <Switch size="small" checked={enableRelease} onChange={setEnableRelease} />
+                    <span style={{ fontSize: 12.5 }}>启用「待上线」流程环节</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={skipReview} onChange={setSkipReview} />
+                    <span style={{ fontSize: 12.5 }}>需求免审直通开发待审</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={autoWorkflow} onChange={setAutoWorkflow} />
+                    <span style={{ fontSize: 12.5 }}>进入开发自动触发工作流</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={autoStartDev} onChange={setAutoStartDev} />
+                    <span style={{ fontSize: 12.5 }}>开发待审自动进入开发</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={autoDeployTest} onChange={setAutoDeployTest} />
+                    <span style={{ fontSize: 12.5 }}>开发完成自动启动/重启测试环境</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={autoSmokeTest} onChange={setAutoSmokeTest} />
+                    <span style={{ fontSize: 12.5 }}>测试环境就绪自动执行冒烟回归</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={autoGenTestCases} onChange={setAutoGenTestCases} />
+                    <span style={{ fontSize: 12.5 }}>新需求进待测试自动长用例并专项验证</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={gitBranchIsolate} onChange={setGitBranchIsolate} />
+                    <span style={{ fontSize: 12.5 }}>开工自动切需求分支 (feat/req-ID)</span>
+                  </Space>
+                  <Space>
+                    <Switch size="small" checked={warnPendingTest} onChange={setWarnPendingTest} />
+                    <span style={{ fontSize: 12.5 }}>录入新需求前防呆提醒待测需求</span>
+                  </Space>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>三档质量闸门策略</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={qaGateMode}
+                      onChange={(v) => setQaGateMode(String(v))}
+                      optionList={[
+                        { value: 'off', label: '关闭（不执行闸门判定）' },
+                        { value: 'observe', label: '观察期（记录新/旧失败但放行）' },
+                        { value: 'block', label: '强拦截（出现新增失败阻断验收）' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={concurrencyMode}
+                      onChange={(v) => setConcurrencyMode(String(v))}
+                      optionList={[
+                        { value: 'serial', label: '串行排队（推荐）' },
+                        { value: 'worktree', label: 'Git Worktree 隔离并行' },
+                        { value: 'parallel', label: '自由并行（不排队）' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>兜底默认工作流</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={defaultWorkflowId}
+                      onChange={(v) => setDefaultWorkflowId(Number(v) || 0)}
+                      optionList={[
+                        { value: 0, label: '使用全局默认工作流' },
+                        ...workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name} (${w.model_name || '默认'})` })),
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                {/* Per-Scenario Workflow Bindings */}
+                <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-bg-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>
+                    场景化多工作流绑定（按需求类型/模式自动路由不同工作流引擎，留空走兜底默认）
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                    {WORKFLOW_SCENARIOS.map((sc) => (
+                      <div key={sc.key}>
+                        <div style={{ fontSize: 11.5, color: 'var(--semi-color-text-2)', marginBottom: 3 }}>{sc.label}</div>
+                        <Select
+                          size="small"
+                          style={{ width: '100%' }}
+                          showClear
+                          placeholder="跟随默认"
+                          value={workflowBindings[sc.key] || undefined}
+                          onChange={(v) => {
+                            setWorkflowBindings((prev) => {
+                              const next = { ...prev };
+                              if (v) next[sc.key] = Number(v);
+                              else delete next[sc.key];
+                              return next;
+                            });
+                          }}
+                          optionList={workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name}` }))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </Collapsible>
           </div>
           <div
             style={{

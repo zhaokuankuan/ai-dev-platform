@@ -445,15 +445,23 @@ export const SmartChatPage: React.FC = () => {
     }
   };
 
-  const handleEnterDraft = async (d: SmartChatDraft) => {
+  const handleEnterDraft = async (d: SmartChatDraft, startDev = false) => {
     if (!chat) return;
     const targetPid = d.project_id || chatProjIds[0] || projects[0]?.id;
     if (!targetPid) {
       Toast.warning('请先创建或关联一个项目');
       return;
     }
-    const res = await v1Api.enterDraft(chat.id, d.no, targetPid);
-    Toast.success(`已正式录入需求 #${res.requirement_id}`);
+    const res = await v1Api.enterDraft(chat.id, d.no, targetPid, { start_dev: startDev });
+    if (startDev) {
+      if (res.workflow_warning) {
+        Toast.warning(`已录入需求 #${res.requirement_id}，但自动启动 AI 开发失败：${res.workflow_warning}`);
+      } else {
+        Toast.success(`已录入需求 #${res.requirement_id} 并启动 AI 开发！`);
+      }
+    } else {
+      Toast.success(`已正式录入需求 #${res.requirement_id}`);
+    }
     loadDetail(chat.id);
   };
 
@@ -1320,9 +1328,14 @@ export const SmartChatPage: React.FC = () => {
                           查看规格 / 编辑
                         </Button>
                         <Button size="small" onClick={() => handleCheckDup(d)}>查重</Button>
-                        <Button size="small" theme="solid" icon={<IconTickCircle />} onClick={() => handleEnterDraft(d)}>
+                        <Button size="small" theme="light" type="primary" icon={<IconTickCircle />} onClick={() => handleEnterDraft(d, false)}>
                           正式入库
                         </Button>
+                        <Tooltip content="直接入库并立即在您的执行节点上启动 AI 自动化开发">
+                          <Button size="small" theme="solid" type="primary" icon={<IconBolt />} onClick={() => handleEnterDraft(d, true)}>
+                            入库并开发
+                          </Button>
+                        </Tooltip>
                         <Button size="small" type="danger" theme="borderless" onClick={() => chat && v1Api.abandonDraft(chat.id, d.no).then(() => loadDetail(chat.id))}>
                           放弃
                         </Button>
