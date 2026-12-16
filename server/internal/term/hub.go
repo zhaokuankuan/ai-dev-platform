@@ -529,6 +529,7 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 			RequirementID uint64 `json:"requirement_id"`
 			SessionName   string `json:"session_name"`
 			ModelName     string `json:"model_name"`
+			EventKey      string `json:"event_key"`
 			InputTokens   int64  `json:"input_tokens"`
 			OutputTokens  int64  `json:"output_tokens"`
 			CacheRead     int64  `json:"cache_read"`
@@ -536,7 +537,15 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 			CacheWrite1h  int64  `json:"cache_write_1h"`
 		}
 		if json.Unmarshal(frame.Payload, &items) == nil && h.telemetry != nil {
+			var ownerID uint64
+			var nodeRow model.AgentNode
+			if h.db.Select("owner_id").Where("tenant_id = ? AND agent_id = ?", ac.tenantID, ac.agentID).First(&nodeRow).Error == nil {
+				ownerID = nodeRow.OwnerID
+			}
 			for _, it := range items {
+				if it.InputTokens+it.OutputTokens+it.CacheRead+it.CacheWrite5m+it.CacheWrite1h <= 0 {
+					continue
+				}
 				usage := llm.Usage{
 					InputTokens:  it.InputTokens,
 					OutputTokens: it.OutputTokens,
@@ -547,6 +556,29 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 				var cost float64
 				if h.llmSvc != nil {
 					cost = h.llmSvc.CalculateCostCNY(ac.tenantID, it.ModelName, usage)
+				}
+				evKey := strings.TrimSpace(it.EventKey)
+				if evKey != "" {
+					var existing model.TokenUsageRecord
+					err := h.db.Where("tenant_id = ? AND agent_id = ? AND event_key = ?", ac.tenantID, ac.agentID, evKey).First(&existing).Error
+					if err == nil {
+						// Deduplicate repeated streaming lines for the same message ID; update only if token totals grew
+						existingTotal := existing.InputTokens + existing.OutputTokens + existing.CacheRead + existing.CacheWrite5m + existing.CacheWrite1h
+						nextTotal := it.InputTokens + it.OutputTokens + it.CacheRead + it.CacheWrite5m + it.CacheWrite1h
+						if nextTotal > existingTotal || it.OutputTokens > existing.OutputTokens {
+							_ = h.db.Model(&existing).Updates(map[string]any{
+								"model_name":     it.ModelName,
+								"input_tokens":   it.InputTokens,
+								"output_tokens":  it.OutputTokens,
+								"cache_read":     it.CacheRead,
+								"cache_write5m":  it.CacheWrite5m,
+								"cache_write1h":  it.CacheWrite1h,
+								"cost_cny":       cost,
+								"recorded_at":    now,
+							}).Error
+						}
+						continue
+					}
 				}
 				_ = h.telemetry.RecordTokenUsage(context.Background(), &model.TokenUsageRecord{
 					TenantID:      ac.tenantID,
@@ -562,6 +594,8 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 					CacheWrite5m:  it.CacheWrite5m,
 					CacheWrite1h:  it.CacheWrite1h,
 					CostCNY:       cost,
+					UserID:        ownerID,
+					EventKey:      evKey,
 					RecordedAt:    now,
 				})
 			}

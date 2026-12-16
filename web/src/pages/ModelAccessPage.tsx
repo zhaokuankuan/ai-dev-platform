@@ -41,6 +41,8 @@ export const ModelAccessPage: React.FC = () => {
   const [testingId, setTestingId] = useState<number | null>(null);
 
   const [priceModal, setPriceModal] = useState(false);
+  const [editingPriceModel, setEditingPriceModel] = useState<string | null>(null);
+  const [recalcBusy, setRecalcBusy] = useState(false);
   const [priceForm, setPriceForm] = useState({
     model_name: '',
     input_per_m: 3,
@@ -51,6 +53,46 @@ export const ModelAccessPage: React.FC = () => {
     currency: 'USD',
     usd_to_cny: 7.25,
   });
+
+  const openCreatePrice = () => {
+    setEditingPriceModel(null);
+    setPriceForm({
+      model_name: '',
+      input_per_m: 3,
+      output_per_m: 15,
+      cache_read_per_m: 0.3,
+      cache_write_5m_per_m: 3.75,
+      cache_write_1h_per_m: 6,
+      currency: 'USD',
+      usd_to_cny: 7.25,
+    });
+    setPriceModal(true);
+  };
+
+  const openEditPrice = (r: ModelPrice) => {
+    setEditingPriceModel(r.model_name);
+    setPriceForm({
+      model_name: r.model_name,
+      input_per_m: r.input_per_m,
+      output_per_m: r.output_per_m,
+      cache_read_per_m: r.cache_read_per_m,
+      cache_write_5m_per_m: r.cache_write_5m_per_m,
+      cache_write_1h_per_m: r.cache_write_1h_per_m,
+      currency: r.currency || 'USD',
+      usd_to_cny: r.usd_to_cny || 7.25,
+    });
+    setPriceModal(true);
+  };
+
+  const handleRecalculateCosts = async () => {
+    setRecalcBusy(true);
+    try {
+      const res = await v1Api.recalculateModelPrices();
+      Toast.success(`已按当前价目表重算历史费用，更新 ${res.updated_count} 条计量记录`);
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -239,9 +281,25 @@ export const ModelAccessPage: React.FC = () => {
         </TabPane>
 
         <TabPane tab={`四类 Token 价目表 (${prices.length})`} itemKey="prices">
-          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
-            <Button theme="solid" size="small" icon={<IconPlus />} onClick={() => setPriceModal(true)}>
-              新增 / 修改价目
+          <Banner
+            type="info"
+            fullMode={false}
+            closeIcon={null}
+            style={{ marginBottom: 12 }}
+            description="计费公式：(非缓存输入 × 输入价 + 输出 × 输出价 + 缓存读 × 缓存读价 + 5m缓存写 × 5m写价 + 1h缓存写 × 1h写价) ÷ 1,000,000，外币按汇率统一折算 CNY。OpenAI/Codex/Gemini 渠道会自动从 prompt_tokens 中剥离 cached_tokens 避免缓存重复计费。"
+          />
+          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Popconfirm
+              title="按当前价目表重算所有历史 Token 费用？"
+              content="会使用当前配置的单价与汇率重新核算已记录的费用。"
+              onConfirm={handleRecalculateCosts}
+            >
+              <Button size="small" theme="light" icon={<IconRefresh />} loading={recalcBusy}>
+                重算历史费用
+              </Button>
+            </Popconfirm>
+            <Button theme="solid" size="small" icon={<IconPlus />} onClick={openCreatePrice}>
+              新增价目
             </Button>
           </div>
           <Table
@@ -255,14 +313,17 @@ export const ModelAccessPage: React.FC = () => {
               { title: '缓存读 (/1M)', dataIndex: 'cache_read_per_m' },
               { title: '5m 缓存写 (/1M)', dataIndex: 'cache_write_5m_per_m' },
               { title: '1h 缓存写 (/1M)', dataIndex: 'cache_write_1h_per_m' },
-              { title: '币种 / 汇率', render: (_, r) => `${r.currency} (${r.usd_to_cny})` },
+              { title: '币种 / 汇率', render: (_, r) => (r.currency === 'CNY' ? 'CNY (直算)' : `${r.currency} (×${r.usd_to_cny})`) },
               {
                 title: '操作',
-                width: 90,
+                width: 110,
                 render: (_, r) => (
-                  <Popconfirm title="删除该模型价目？" onConfirm={() => v1Api.deleteModelPrice(r.id).then(load)}>
-                    <Button size="small" type="danger" icon={<IconDelete />} />
-                  </Popconfirm>
+                  <Space spacing={4}>
+                    <Button size="small" icon={<IconEdit />} onClick={() => openEditPrice(r)} />
+                    <Popconfirm title="删除该模型价目？" onConfirm={() => v1Api.deleteModelPrice(r.id).then(load)}>
+                      <Button size="small" type="danger" icon={<IconDelete />} />
+                    </Popconfirm>
+                  </Space>
                 ),
               },
             ]}
@@ -341,7 +402,13 @@ ANTHROPIC_API_KEY=<你的平台登录 JWT 或通道 Key>
         </Space>
       </Modal>
 
-      <Modal title="配置模型单价（每 100 万 Token）" visible={priceModal} onOk={savePrice} onCancel={() => setPriceModal(false)} width={520}>
+      <Modal
+        title={editingPriceModel ? `编辑模型价目：${editingPriceModel}` : '新增模型单价（每 100 万 Token）'}
+        visible={priceModal}
+        onOk={savePrice}
+        onCancel={() => setPriceModal(false)}
+        width={520}
+      >
         <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
           <div style={{ width: '100%' }}>
             <div style={{ marginBottom: 4 }}>模型名称 *</div>

@@ -275,10 +275,10 @@ func (s *Service) runAPIGeneration(chatID, userID, triggerMsgID uint64) {
 	}
 	_ = s.db.Create(aiMsg).Error
 
-	// Update chat stats & context percent estimate (assuming 128k context window)
-	ctxPct := int(math.Min(99, math.Round(float64(chat.TotalTokens+totalToks)/1280.0)))
-	if ctxPct < 5 {
-		ctxPct = 5
+	// Update chat stats & current-turn context window occupancy (using 200k baseline, not cumulative all-turns sum)
+	ctxPct := int(math.Min(99, math.Round(float64(totalToks)/2000.0)))
+	if ctxPct < 1 {
+		ctxPct = 1
 	}
 	chat.TotalTokens += totalToks
 	chat.TotalCostCNY = math.Round((chat.TotalCostCNY+cost)*10000) / 10000

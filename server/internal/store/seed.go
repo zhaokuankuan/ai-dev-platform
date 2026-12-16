@@ -380,8 +380,12 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		// Claude 系列
 		{TenantID: model.DefaultTenantID, ModelName: "claude-opus-5-5", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-5-5", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-opus-4-7", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-4-6", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "claude-opus-4", InputPerM: 15, OutputPerM: 75, CacheReadPerM: 1.5, CacheWrite5mPerM: 18.75, CacheWrite1hPerM: 30, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "claude-sonnet-4", InputPerM: 3, OutputPerM: 15, CacheReadPerM: 0.3, CacheWrite5mPerM: 3.75, CacheWrite1hPerM: 6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-haiku-4-5", InputPerM: 1.0, OutputPerM: 5.0, CacheReadPerM: 0.1, CacheWrite5mPerM: 1.25, CacheWrite1hPerM: 2.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "claude-haiku-4", InputPerM: 1.0, OutputPerM: 5.0, CacheReadPerM: 0.1, CacheWrite5mPerM: 1.25, CacheWrite1hPerM: 2.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "claude-haiku-3-5", InputPerM: 0.8, OutputPerM: 4, CacheReadPerM: 0.08, CacheWrite5mPerM: 1, CacheWrite1hPerM: 1.6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		// Gemini 系列（含 Antigravity 4/3/2.5 全系）
 		{TenantID: model.DefaultTenantID, ModelName: "gemini-4-neon", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
@@ -401,9 +405,13 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-sol", InputPerM: 2.0, OutputPerM: 12.0, CacheReadPerM: 0.2, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 4.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-astra", InputPerM: 1.5, OutputPerM: 10.0, CacheReadPerM: 0.15, CacheWrite5mPerM: 1.9, CacheWrite1hPerM: 3.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-6-luna", InputPerM: 1.0, OutputPerM: 6.0, CacheReadPerM: 0.1, CacheWrite5mPerM: 1.25, CacheWrite1hPerM: 2.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-5.6-sol", InputPerM: 1.5, OutputPerM: 10.0, CacheReadPerM: 0.15, CacheWrite5mPerM: 1.9, CacheWrite1hPerM: 3.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-5.6-terra", InputPerM: 1.0, OutputPerM: 6.0, CacheReadPerM: 0.1, CacheWrite5mPerM: 1.25, CacheWrite1hPerM: 2.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-5.6-luna", InputPerM: 0.8, OutputPerM: 4.0, CacheReadPerM: 0.08, CacheWrite5mPerM: 1.0, CacheWrite1hPerM: 1.6, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-5.6", InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWrite5mPerM: 1.5, CacheWrite1hPerM: 2.5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "codex", InputPerM: 1.5, OutputPerM: 10.0, CacheReadPerM: 0.15, CacheWrite5mPerM: 1.9, CacheWrite1hPerM: 3.0, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "gpt-4o", InputPerM: 2.5, OutputPerM: 10, CacheReadPerM: 1.25, CacheWrite5mPerM: 2.5, CacheWrite1hPerM: 5, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
+		{TenantID: model.DefaultTenantID, ModelName: "gpt-4o-mini", InputPerM: 0.15, OutputPerM: 0.6, CacheReadPerM: 0.075, CacheWrite5mPerM: 0.15, CacheWrite1hPerM: 0.3, Currency: "USD", USDToCNY: 7.25, Source: "builtin"},
 		// DeepSeek 系列
 		{TenantID: model.DefaultTenantID, ModelName: "deepseek-chat", InputPerM: 2, OutputPerM: 8, CacheReadPerM: 0.5, CacheWrite5mPerM: 2, CacheWrite1hPerM: 4, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},
 		{TenantID: model.DefaultTenantID, ModelName: "deepseek-reasoner", InputPerM: 4, OutputPerM: 16, CacheReadPerM: 1, CacheWrite5mPerM: 4, CacheWrite1hPerM: 8, Currency: "CNY", USDToCNY: 7.25, Source: "builtin"},

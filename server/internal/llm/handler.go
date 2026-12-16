@@ -37,6 +37,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 
 	rg.GET("/model-prices", h.ListPrices)
 	rg.POST("/model-prices", auth.RequireGlobalPerm(auth.PermModelAccess), h.UpsertPrice)
+	rg.POST("/model-prices/recalculate", auth.RequireGlobalPerm(auth.PermModelAccess), h.RecalculatePrices)
 	rg.DELETE("/model-prices/:id", auth.RequireGlobalPerm(auth.PermModelAccess), h.DeletePrice)
 }
 
@@ -319,6 +320,17 @@ func (h *Handler) DeletePrice(c *gin.Context) {
 	httpx.OK(c, gin.H{"ok": true})
 }
 
+func (h *Handler) RecalculatePrices(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	updated, err := h.svc.RecalculateUsageCosts(p.User.TenantID)
+	if err != nil {
+		httpx.InternalError(c, "重算费用失败："+err.Error())
+		return
+	}
+	h.audit.Record(c, "模型接入", "重算历史Token费用", fmt.Sprintf("按当前价目表重算 %d 条历史计量记录", updated), auth.SensitiveConfig)
+	httpx.OK(c, gin.H{"updated_count": updated})
+}
+
 // ==================== Built-in LLM Reverse Proxy Gateway ====================
 
 func (h *Handler) ProxyOpenAI(authSvc *auth.Service) gin.HandlerFunc {
@@ -387,22 +399,64 @@ func (h *Handler) proxyHandler(authSvc *auth.Service, provider, suffix string) g
 		var parsed struct {
 			Model string `json:"model"`
 			Usage struct {
-				PromptTokens             int64 `json:"prompt_tokens"`
-				CompletionTokens         int64 `json:"completion_tokens"`
+				PromptTokens        int64 `json:"prompt_tokens"`
+				CompletionTokens    int64 `json:"completion_tokens"`
+				PromptTokensDetails *struct {
+					CachedTokens int64 `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				PromptCacheHitTokens     int64 `json:"prompt_cache_hit_tokens"`
+				PromptCacheMissTokens    int64 `json:"prompt_cache_miss_tokens"`
 				InputTokens              int64 `json:"input_tokens"`
 				OutputTokens             int64 `json:"output_tokens"`
 				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+				CacheCreation            *struct {
+					Ephemeral5mInputTokens int64 `json:"ephemeral_5m_input_tokens"`
+					Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+				} `json:"cache_creation"`
 			} `json:"usage"`
 		}
 		if json.Unmarshal(respBytes, &parsed) == nil {
-			u := Usage{
-				InputTokens:  parsed.Usage.PromptTokens + parsed.Usage.InputTokens,
-				OutputTokens: parsed.Usage.CompletionTokens + parsed.Usage.OutputTokens,
-				CacheRead:    parsed.Usage.CacheReadInputTokens,
-				CacheWrite5m: parsed.Usage.CacheCreationInputTokens,
+			var u Usage
+			if provider == "anthropic" {
+				cw5m := parsed.Usage.CacheCreationInputTokens
+				var cw1h int64
+				if parsed.Usage.CacheCreation != nil && (parsed.Usage.CacheCreation.Ephemeral5mInputTokens > 0 || parsed.Usage.CacheCreation.Ephemeral1hInputTokens > 0) {
+					cw5m = parsed.Usage.CacheCreation.Ephemeral5mInputTokens
+					cw1h = parsed.Usage.CacheCreation.Ephemeral1hInputTokens
+				}
+				u = Usage{
+					InputTokens:  parsed.Usage.InputTokens,
+					OutputTokens: parsed.Usage.OutputTokens,
+					CacheRead:    parsed.Usage.CacheReadInputTokens,
+					CacheWrite5m: cw5m,
+					CacheWrite1h: cw1h,
+				}
+			} else {
+				cached := parsed.Usage.CacheReadInputTokens
+				if parsed.Usage.PromptTokensDetails != nil && parsed.Usage.PromptTokensDetails.CachedTokens > cached {
+					cached = parsed.Usage.PromptTokensDetails.CachedTokens
+				}
+				if parsed.Usage.PromptCacheHitTokens > cached {
+					cached = parsed.Usage.PromptCacheHitTokens
+				}
+				nonCached := parsed.Usage.PromptTokens
+				if parsed.Usage.PromptCacheMissTokens > 0 {
+					nonCached = parsed.Usage.PromptCacheMissTokens
+				} else if cached > 0 {
+					nonCached = parsed.Usage.PromptTokens - cached
+					if nonCached < 0 {
+						nonCached = 0
+					}
+				}
+				u = Usage{
+					InputTokens:  nonCached,
+					OutputTokens: parsed.Usage.CompletionTokens,
+					CacheRead:    cached,
+					CacheWrite5m: parsed.Usage.CacheCreationInputTokens,
+				}
 			}
-			if u.InputTokens+u.OutputTokens > 0 {
+			if u.InputTokens+u.OutputTokens+u.CacheRead+u.CacheWrite5m+u.CacheWrite1h > 0 {
 				mName := parsed.Model
 				if mName == "" {
 					mName = meta.Model

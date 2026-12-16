@@ -1106,26 +1106,322 @@ body,
   box-shadow: var(--app-shadow-sm);
 }
 
-/* ==================== Login Page ==================== */
+/* ==================== Login Page (Obsidian Dark Aesthetic) ==================== */
 .login-shell {
+  position: relative;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 18% 20%, rgba(37, 99, 235, 0.16), transparent 44%),
-    radial-gradient(circle at 82% 80%, rgba(6, 182, 212, 0.14), transparent 44%),
-    var(--app-content-bg);
-  padding: 24px;
+  padding: 32px 24px;
+  overflow: hidden;
+  background-color: #060911;
+  background-image:
+    radial-gradient(ellipse 65% 55% at 14% 18%, rgba(37, 99, 235, 0.22), transparent 62%),
+    radial-gradient(ellipse 55% 50% at 86% 82%, rgba(6, 182, 212, 0.16), transparent 60%),
+    radial-gradient(ellipse 40% 35% at 50% 0%, rgba(99, 102, 241, 0.12), transparent 55%);
+  color: #f1f5f9;
+}
+
+.login-grid-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(circle at 50% 45%, rgba(0, 0, 0, 0.85), transparent 82%);
+}
+
+.login-stage {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 1020px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(360px, 430px);
+  gap: 52px;
+  align-items: center;
+}
+
+.login-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.login-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 12px;
+  color: #cbd5e1;
+  letter-spacing: 0.01em;
+}
+
+.login-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
+}
+
+.login-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.login-hero-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  background: linear-gradient(135deg, #ffffff 0%, #cbd5e1 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.login-hero-subtitle {
+  margin: 6px 0 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: #94a3b8;
+}
+
+.login-feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.login-feature-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  backdrop-filter: blur(10px);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.login-feature-item:hover {
+  border-color: rgba(96, 165, 250, 0.34);
+  background: rgba(19, 28, 48, 0.76);
+}
+
+.login-feature-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+}
+
+.login-feature-icon.is-blue {
+  background: rgba(37, 99, 235, 0.18);
+  color: #60a5fa;
+  border: 1px solid rgba(96, 165, 250, 0.25);
+}
+
+.login-feature-icon.is-cyan {
+  background: rgba(6, 182, 212, 0.16);
+  color: #22d3ee;
+  border: 1px solid rgba(34, 211, 238, 0.24);
+}
+
+.login-feature-icon.is-emerald {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.24);
+}
+
+.login-feature-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f1f5f9;
+  margin-bottom: 3px;
+}
+
+.login-feature-desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #94a3b8;
 }
 
 .login-card {
+  position: relative;
   width: 100%;
-  max-width: 440px;
-  background: var(--app-surface-bg);
-  border: 1px solid var(--app-border);
-  border-radius: 16px;
-  padding: 34px;
-  box-shadow: 0 20px 54px rgba(15, 23, 42, 0.1);
+  background: rgba(13, 18, 30, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  border-radius: 18px;
+  padding: 32px 30px 26px;
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.login-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.78), rgba(34, 211, 238, 0.7), transparent);
+}
+
+.login-card-mobile-brand {
+  display: none;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.login-card-head {
+  margin-bottom: 18px;
+}
+
+.login-card-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: -0.01em;
+}
+
+.login-card-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.login-field-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+
+/* Scoped dark Semi UI token overrides so LoginPage is always crisp obsidian dark */
+.login-shell .semi-tabs-bar {
+  border-bottom-color: rgba(148, 163, 184, 0.14) !important;
+}
+.login-shell .semi-tabs-tab {
+  color: #94a3b8 !important;
+  font-size: 14px;
+}
+.login-shell .semi-tabs-tab:hover {
+  color: #e2e8f0 !important;
+}
+.login-shell .semi-tabs-tab-active {
+  color: #60a5fa !important;
+  font-weight: 600;
+}
+.login-shell .semi-tabs-bar-line .semi-tabs-tab-active::after,
+.login-shell .semi-tabs-bar .semi-tabs-ink-bar {
+  background-color: #3b82f6 !important;
+}
+.login-shell .semi-input-wrapper {
+  background: #090d16 !important;
+  border: 1px solid rgba(148, 163, 184, 0.18) !important;
+  border-radius: 10px !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.login-shell .semi-input-wrapper:hover {
+  border-color: rgba(148, 163, 184, 0.34) !important;
+}
+.login-shell .semi-input-wrapper-focus {
+  border-color: #3b82f6 !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2) !important;
+}
+.login-shell .semi-input,
+.login-shell .semi-input-wrapper input {
+  color: #f8fafc !important;
+  background: transparent !important;
+}
+.login-shell .semi-input::placeholder {
+  color: #64748b !important;
+}
+.login-shell .semi-input-prefix,
+.login-shell .semi-input-suffix,
+.login-shell .semi-input-modebtn {
+  color: #64748b !important;
+}
+.login-shell .semi-divider {
+  border-color: rgba(148, 163, 184, 0.15) !important;
+}
+.login-shell .semi-divider-with-text .semi-divider-inner-text {
+  color: #64748b !important;
+  font-size: 12px;
+}
+
+.login-submit-btn.semi-button {
+  height: 44px !important;
+  border-radius: 10px !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 55%, #0284c7 100%) !important;
+  border: 1px solid rgba(96, 165, 250, 0.35) !important;
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.32) !important;
+  color: #ffffff !important;
+}
+.login-submit-btn.semi-button:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 12px 30px rgba(37, 99, 235, 0.44) !important;
+}
+
+.login-oauth-btn.semi-button {
+  background: rgba(15, 23, 42, 0.78) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  color: #e2e8f0 !important;
+  border-radius: 10px !important;
+}
+.login-oauth-btn.semi-button:hover {
+  background: rgba(30, 41, 59, 0.9) !important;
+  border-color: rgba(96, 165, 250, 0.4) !important;
+}
+
+.login-card-footer {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(148, 163, 184, 0.11);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+@media (max-width: 920px) {
+  .login-stage {
+    grid-template-columns: 1fr;
+    max-width: 440px;
+    gap: 24px;
+  }
+  .login-hero {
+    display: none;
+  }
+  .login-card-mobile-brand {
+    display: flex;
+  }
 }
 
 /* ==================== Projects Card & List Layout ==================== */

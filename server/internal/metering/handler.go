@@ -3,16 +3,46 @@ package metering
 import (
 	"encoding/json"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 
 	"ai-dev-platform/server/internal/auth"
 	"ai-dev-platform/server/internal/httpx"
+	"ai-dev-platform/server/internal/llm"
 	"ai-dev-platform/server/internal/model"
 	"ai-dev-platform/server/internal/store"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+func normalizeTopSource(src string) string {
+	switch src {
+	case "llm_proxy":
+		return "llm_proxy"
+	case "cli_jsonl":
+		return "cli_jsonl"
+	default:
+		// All platform-invoked AI calls (SmartChat, PRD merge/import/bootstrap/sync, Epic decompose, QA AI, etc.)
+		// belong under api_engine so source cards always reconcile 100% with the grand total.
+		return "api_engine"
+	}
+}
+
+var sourceDetailLabels = map[string]string{
+	"api_engine":              "智能会话对话 (API)",
+	"smartchat_draft_extract": "会话需求提炼",
+	"prd_smart_merge":         "全景 PRD 智能融合",
+	"prd_import_doc":          "文档导入解析",
+	"prd_bootstrap":           "PRD 反推生成",
+	"prd_sync":                "需求验收反哺 PRD",
+	"epic_decompose":          "史诗 AI 拆解",
+	"release_note_polish":     "发布说明润色",
+	"qa_ai_gen":               "QA AI 生成用例",
+	"qa_calibrate":            "QA 用例自愈校准",
+	"llm_proxy":               "LLM 反向代理网关",
+	"cli_jsonl":               "节点 CLI 采集",
+}
 
 const SettingKeyAPIPrefer = "api_prefer_policy"
 
@@ -59,16 +89,20 @@ func (h *Handler) overview(c *gin.Context) {
 	since := parseDays(c, 30)
 	var rows []model.TokenUsageRecord
 	_ = h.db.Where("tenant_id = ? AND recorded_at >= ?", p.User.TenantID, since).Find(&rows).Error
+	var prices []model.ModelPrice
+	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Find(&prices).Error
 
 	type bucket struct {
-		Source       string  `json:"source"`
-		InputTokens  int64   `json:"input_tokens"`
-		OutputTokens int64   `json:"output_tokens"`
-		CacheRead    int64   `json:"cache_read"`
-		CacheWrite   int64   `json:"cache_write"`
-		TotalTokens  int64   `json:"total_tokens"`
-		CostCNY      float64 `json:"cost_cny"`
-		Records      int     `json:"records"`
+		Source        string  `json:"source"`
+		InputTokens   int64   `json:"input_tokens"`
+		OutputTokens  int64   `json:"output_tokens"`
+		CacheRead     int64   `json:"cache_read"`
+		CacheWrite    int64   `json:"cache_write"`
+		TotalTokens   int64   `json:"total_tokens"`
+		CostCNY       float64 `json:"cost_cny"`
+		CacheSavedCNY float64 `json:"cache_saved_cny"`
+		CacheHitPct   float64 `json:"cache_hit_pct"`
+		Records       int     `json:"records"`
 	}
 	bySource := map[string]*bucket{
 		"api_engine": {Source: "api_engine"},
@@ -79,32 +113,44 @@ func (h *Handler) overview(c *gin.Context) {
 	for _, r := range rows {
 		cw := r.CacheWrite5m + r.CacheWrite1h
 		tt := r.InputTokens + r.OutputTokens + r.CacheRead + cw
+		var saved float64
+		if r.CacheRead > 0 {
+			if pr, ok := llm.MatchPriceInList(prices, r.ModelName); ok {
+				saved = llm.ComputeCacheSavedFromPrice(pr, r.CacheRead)
+			}
+		}
 		total.InputTokens += r.InputTokens
 		total.OutputTokens += r.OutputTokens
 		total.CacheRead += r.CacheRead
 		total.CacheWrite += cw
 		total.TotalTokens += tt
 		total.CostCNY += r.CostCNY
+		total.CacheSavedCNY += saved
 		total.Records++
 
-		b, ok := bySource[r.Source]
-		if !ok {
-			b = &bucket{Source: r.Source}
-			bySource[r.Source] = b
-		}
+		topKey := normalizeTopSource(r.Source)
+		b := bySource[topKey]
 		b.InputTokens += r.InputTokens
 		b.OutputTokens += r.OutputTokens
 		b.CacheRead += r.CacheRead
 		b.CacheWrite += cw
 		b.TotalTokens += tt
 		b.CostCNY += r.CostCNY
+		b.CacheSavedCNY += saved
 		b.Records++
 	}
-	total.CostCNY = math.Round(total.CostCNY*10000) / 10000
+	finalize := func(b *bucket) {
+		b.CostCNY = math.Round(b.CostCNY*10000) / 10000
+		b.CacheSavedCNY = math.Round(b.CacheSavedCNY*10000) / 10000
+		if denom := b.InputTokens + b.CacheRead; denom > 0 {
+			b.CacheHitPct = math.Round(float64(b.CacheRead)*1000/float64(denom)) / 10
+		}
+	}
+	finalize(&total)
 	sources := make([]bucket, 0, len(bySource))
 	for _, k := range []string{"api_engine", "llm_proxy", "cli_jsonl"} {
 		b := bySource[k]
-		b.CostCNY = math.Round(b.CostCNY*10000) / 10000
+		finalize(b)
 		sources = append(sources, *b)
 	}
 
@@ -149,7 +195,7 @@ func (h *Handler) series(c *gin.Context) {
 		tt := r.InputTokens + r.OutputTokens + r.CacheRead + r.CacheWrite5m + r.CacheWrite1h
 		pt.TotalTokens += tt
 		pt.CostCNY += r.CostCNY
-		switch r.Source {
+		switch normalizeTopSource(r.Source) {
 		case "api_engine":
 			pt.APIEngine += tt
 		case "llm_proxy":
@@ -182,6 +228,18 @@ func (h *Handler) byDimension(c *gin.Context) {
 			projNames[pr.ID] = pr.Name
 		}
 	}
+	userNames := map[uint64]string{}
+	if dim == "user" {
+		var users []model.User
+		_ = h.db.Where("tenant_id = ?", p.User.TenantID).Find(&users).Error
+		for _, u := range users {
+			if u.Nickname != "" {
+				userNames[u.ID] = u.Nickname + " (" + u.Username + ")"
+			} else {
+				userNames[u.ID] = u.Username
+			}
+		}
+	}
 
 	type dimItem struct {
 		Key          string  `json:"key"`
@@ -192,6 +250,8 @@ func (h *Handler) byDimension(c *gin.Context) {
 		CacheWrite   int64   `json:"cache_write"`
 		TotalTokens  int64   `json:"total_tokens"`
 		CostCNY      float64 `json:"cost_cny"`
+		Records      int     `json:"records"`
+		CacheHitPct  float64 `json:"cache_hit_pct"`
 	}
 	agg := map[string]*dimItem{}
 	for _, r := range rows {
@@ -206,6 +266,15 @@ func (h *Handler) byDimension(c *gin.Context) {
 			} else {
 				lbl = "项目 #" + k
 			}
+		case "user":
+			k = strconv.FormatUint(r.UserID, 10)
+			if r.UserID == 0 {
+				lbl = "系统 / 未归属用户"
+			} else if n, ok := userNames[r.UserID]; ok {
+				lbl = n
+			} else {
+				lbl = "用户 #" + k
+			}
 		case "agent":
 			k = r.AgentID
 			if k == "" {
@@ -216,7 +285,7 @@ func (h *Handler) byDimension(c *gin.Context) {
 			}
 		case "source":
 			k = r.Source
-			lbl = map[string]string{"api_engine": "内置 API 引擎", "llm_proxy": "LLM 反向代理", "cli_jsonl": "节点 CLI JSONL"}[k]
+			lbl = sourceDetailLabels[k]
 			if lbl == "" {
 				lbl = k
 			}
@@ -243,12 +312,22 @@ func (h *Handler) byDimension(c *gin.Context) {
 		it.CacheWrite += cw
 		it.TotalTokens += r.InputTokens + r.OutputTokens + r.CacheRead + cw
 		it.CostCNY += r.CostCNY
+		it.Records++
 	}
 	out := make([]dimItem, 0, len(agg))
 	for _, v := range agg {
 		v.CostCNY = math.Round(v.CostCNY*10000) / 10000
+		if denom := v.InputTokens + v.CacheRead; denom > 0 {
+			v.CacheHitPct = math.Round(float64(v.CacheRead)*1000/float64(denom)) / 10
+		}
 		out = append(out, *v)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CostCNY != out[j].CostCNY {
+			return out[i].CostCNY > out[j].CostCNY
+		}
+		return out[i].TotalTokens > out[j].TotalTokens
+	})
 	httpx.OK(c, gin.H{"dim": dim, "items": out})
 }
 

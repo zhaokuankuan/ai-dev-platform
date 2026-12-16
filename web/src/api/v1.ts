@@ -441,6 +441,7 @@ export const v1Api = {
     http.post<never, { ok: boolean; latency_ms: number; reply?: string; error?: string }>('/model-channels/test', data),
   listModelPrices: () => http.get<never, ModelPrice[]>('/model-prices'),
   upsertModelPrice: (data: Partial<ModelPrice>) => http.post<never, ModelPrice>('/model-prices', data),
+  recalculateModelPrices: () => http.post<never, { updated_count: number }>('/model-prices/recalculate'),
   deleteModelPrice: (id: number) => http.delete(`/model-prices/${id}`),
 
   // M2: SmartChat
@@ -674,8 +675,29 @@ export const v1Api = {
   // M4: Metering & Quotas
   usageOverview: (days = 30) =>
     http.get<never, {
-      total: { input_tokens: number; output_tokens: number; cache_read: number; cache_write: number; total_tokens: number; cost_cny: number; records: number };
-      by_source: { source: string; input_tokens: number; output_tokens: number; cache_read: number; cache_write: number; total_tokens: number; cost_cny: number; records: number }[];
+      total: {
+        input_tokens: number;
+        output_tokens: number;
+        cache_read: number;
+        cache_write: number;
+        total_tokens: number;
+        cost_cny: number;
+        cache_saved_cny?: number;
+        cache_hit_pct?: number;
+        records: number;
+      };
+      by_source: {
+        source: string;
+        input_tokens: number;
+        output_tokens: number;
+        cache_read: number;
+        cache_write: number;
+        total_tokens: number;
+        cost_cny: number;
+        cache_saved_cny?: number;
+        cache_hit_pct?: number;
+        records: number;
+      }[];
       clickhouse_enabled: boolean;
     }>('/usage/overview', { params: { days } }),
   usageSeries: (days = 14) =>
@@ -684,10 +706,24 @@ export const v1Api = {
       { params: { days } }
     ),
   usageByDimension: (dim: string, days = 30) =>
-    http.get<never, { dim: string; items: { key: string; label: string; input_tokens: number; output_tokens: number; cache_read: number; cache_write: number; total_tokens: number; cost_cny: number }[] }>(
-      '/usage/by-dimension',
-      { params: { dim, days } }
-    ),
+    http.get<
+      never,
+      {
+        dim: string;
+        items: {
+          key: string;
+          label: string;
+          input_tokens: number;
+          output_tokens: number;
+          cache_read: number;
+          cache_write: number;
+          total_tokens: number;
+          cost_cny: number;
+          records?: number;
+          cache_hit_pct?: number;
+        }[];
+      }
+    >('/usage/by-dimension', { params: { dim, days } }),
   listPlanLimits: () => http.get<never, { items: PlanQuotaItem[] }>('/usage/plan-limits'),
   upsertPlanLimit: (data: Partial<PlanQuotaItem>) => http.post<never, PlanQuotaItem>('/usage/plan-limits', data),
   getAPIPrefer: () =>

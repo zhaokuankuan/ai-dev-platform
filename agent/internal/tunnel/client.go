@@ -55,7 +55,7 @@ func NewClient(serverURL, agentID, deviceToken, stateDir string) *Client {
 		DeviceToken: deviceToken,
 		StateDir:    stateDir,
 		syncer:      syncer.New(stateDir),
-		collector:   collector.New(),
+		collector:   collector.NewWithStateDir(stateDir),
 	}
 	c.ptyMgr = pty.NewManager(
 		func(sess, data string) {

@@ -69,31 +69,136 @@ func (s *Service) ResolveChannel(tenantID, channelID uint64) (*model.ModelChanne
 	return &ch, nil
 }
 
-func (s *Service) CalculateCostCNY(tenantID uint64, modelName string, u Usage) float64 {
-	var price model.ModelPrice
-	err := s.db.Where("tenant_id = ? AND model_name = ?", tenantID, modelName).First(&price).Error
-	if err != nil {
-		// Prefix match fallback
-		var all []model.ModelPrice
-		_ = s.db.Where("tenant_id = ?", tenantID).Find(&all).Error
-		matched := false
-		lower := strings.ToLower(modelName)
-		for _, p := range all {
-			if strings.Contains(lower, strings.ToLower(p.ModelName)) {
-				price = p
-				matched = true
+// NormalizeModelName strips provider namespaces (e.g. "anthropic/", "openai/")
+// and routing tags (e.g. ":free") so pricing lookups match consistently.
+func NormalizeModelName(modelName string) string {
+	s := strings.ToLower(strings.TrimSpace(modelName))
+	if idx := strings.LastIndex(s, "/"); idx >= 0 && idx < len(s)-1 {
+		s = s[idx+1:]
+	}
+	if idx := strings.Index(s, ":"); idx > 0 {
+		s = s[:idx]
+	}
+	return strings.TrimSpace(s)
+}
+
+func stripEffortAndDateSuffix(s string) string {
+	for _, suf := range []string{"-xhigh", "-high", "-medium", "-low", "-tiered", "-sonar", "-latest", "-thinking", "-preview"} {
+		if strings.HasSuffix(s, suf) && len(s) > len(suf)+2 {
+			s = strings.TrimSuffix(s, suf)
+		}
+	}
+	// Strip trailing -YYYYMMDD date stamp
+	if len(s) > 9 && s[len(s)-9] == '-' {
+		allDigit := true
+		for _, ch := range s[len(s)-8:] {
+			if ch < '0' || ch > '9' {
+				allDigit = false
 				break
 			}
 		}
-		if !matched {
-			return 0
+		if allDigit {
+			s = s[:len(s)-9]
 		}
 	}
-	raw := (float64(u.InputTokens)*price.InputPerM +
-		float64(u.OutputTokens)*price.OutputPerM +
-		float64(u.CacheRead)*price.CacheReadPerM +
-		float64(u.CacheWrite5m)*price.CacheWrite5mPerM +
-		float64(u.CacheWrite1h)*price.CacheWrite1hPerM) / 1_000_000.0
+	return s
+}
+
+// MatchPriceInList resolves the best pricing row for modelName deterministically:
+// 1) exact match (raw or normalized), 2) exact match after stripping effort/date suffix,
+// 3) longest prefix match, 4) longest substring match, 5) family fallback.
+func MatchPriceInList(all []model.ModelPrice, modelName string) (*model.ModelPrice, bool) {
+	rawLower := strings.ToLower(strings.TrimSpace(modelName))
+	norm := NormalizeModelName(modelName)
+	stripped := stripEffortAndDateSuffix(norm)
+	if norm == "" {
+		return nil, false
+	}
+
+	// Pass 1: exact match
+	for i := range all {
+		pn := NormalizeModelName(all[i].ModelName)
+		if pn == rawLower || pn == norm {
+			return &all[i], true
+		}
+	}
+	// Pass 2: exact match after stripping effort/date suffix
+	if stripped != norm {
+		for i := range all {
+			pn := NormalizeModelName(all[i].ModelName)
+			if pn == stripped {
+				return &all[i], true
+			}
+		}
+	}
+	// Pass 3: longest prefix match (prefer most specific model name, e.g. gpt-6.3-astra over gpt-6)
+	var bestPrefix *model.ModelPrice
+	bestPrefixLen := -1
+	for i := range all {
+		pn := NormalizeModelName(all[i].ModelName)
+		if pn == "" {
+			continue
+		}
+		if (strings.HasPrefix(norm, pn) || strings.HasPrefix(stripped, pn)) && len(pn) > bestPrefixLen {
+			bestPrefix = &all[i]
+			bestPrefixLen = len(pn)
+		}
+	}
+	if bestPrefix != nil {
+		return bestPrefix, true
+	}
+	// Pass 4: longest substring match
+	var bestSub *model.ModelPrice
+	bestSubLen := -1
+	for i := range all {
+		pn := NormalizeModelName(all[i].ModelName)
+		if len(pn) < 3 {
+			continue
+		}
+		if (strings.Contains(norm, pn) || strings.Contains(stripped, pn)) && len(pn) > bestSubLen {
+			bestSub = &all[i]
+			bestSubLen = len(pn)
+		}
+	}
+	if bestSub != nil {
+		return bestSub, true
+	}
+	// Pass 5: family fallback (e.g. claude-haiku-4-5 -> claude-haiku-3-5 if newer row missing)
+	familyPrefixes := []string{"claude-opus", "claude-sonnet", "claude-haiku", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3", "gemini-2.5", "gpt-6", "gpt-5", "gpt-4o", "deepseek-reasoner", "deepseek"}
+	for _, fam := range familyPrefixes {
+		if strings.Contains(norm, fam) {
+			var famBest *model.ModelPrice
+			for i := range all {
+				pn := NormalizeModelName(all[i].ModelName)
+				if strings.HasPrefix(pn, fam) {
+					famBest = &all[i]
+					break
+				}
+			}
+			if famBest != nil {
+				return famBest, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// ComputeCostFromPrice calculates CNY cost from a matched ModelPrice and non-overlapping Usage counts.
+// Keeps 6 decimal places per call so tiny flash requests do not underflow to 0.
+func ComputeCostFromPrice(price *model.ModelPrice, u Usage) float64 {
+	if price == nil {
+		return 0
+	}
+	inTok := math.Max(0, float64(u.InputTokens))
+	outTok := math.Max(0, float64(u.OutputTokens))
+	crTok := math.Max(0, float64(u.CacheRead))
+	cw5Tok := math.Max(0, float64(u.CacheWrite5m))
+	cw1Tok := math.Max(0, float64(u.CacheWrite1h))
+	raw := (inTok*price.InputPerM +
+		outTok*price.OutputPerM +
+		crTok*price.CacheReadPerM +
+		cw5Tok*price.CacheWrite5mPerM +
+		cw1Tok*price.CacheWrite1hPerM) / 1_000_000.0
 	if strings.EqualFold(price.Currency, "USD") {
 		fx := price.USDToCNY
 		if fx <= 0 {
@@ -101,7 +206,69 @@ func (s *Service) CalculateCostCNY(tenantID uint64, modelName string, u Usage) f
 		}
 		raw *= fx
 	}
-	return math.Round(raw*10000) / 10000
+	return math.Round(raw*1_000_000) / 1_000_000
+}
+
+// ComputeCacheSavedFromPrice estimates CNY saved by prompt caching relative to full input price.
+func ComputeCacheSavedFromPrice(price *model.ModelPrice, cacheRead int64) float64 {
+	if price == nil || cacheRead <= 0 {
+		return 0
+	}
+	diffPerM := price.InputPerM - price.CacheReadPerM
+	if diffPerM <= 0 {
+		return 0
+	}
+	saved := (float64(cacheRead) * diffPerM) / 1_000_000.0
+	if strings.EqualFold(price.Currency, "USD") {
+		fx := price.USDToCNY
+		if fx <= 0 {
+			fx = 7.25
+		}
+		saved *= fx
+	}
+	return math.Round(saved*1_000_000) / 1_000_000
+}
+
+func (s *Service) CalculateCostCNY(tenantID uint64, modelName string, u Usage) float64 {
+	var all []model.ModelPrice
+	_ = s.db.Where("tenant_id = ?", tenantID).Find(&all).Error
+	price, ok := MatchPriceInList(all, modelName)
+	if !ok {
+		return 0
+	}
+	return ComputeCostFromPrice(price, u)
+}
+
+// RecalculateUsageCosts re-computes CostCNY on stored TokenUsageRecord rows using current model_prices.
+func (s *Service) RecalculateUsageCosts(tenantID uint64) (int64, error) {
+	var all []model.ModelPrice
+	if err := s.db.Where("tenant_id = ?", tenantID).Find(&all).Error; err != nil {
+		return 0, err
+	}
+	var rows []model.TokenUsageRecord
+	if err := s.db.Where("tenant_id = ?", tenantID).Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	var updated int64
+	for _, r := range rows {
+		price, ok := MatchPriceInList(all, r.ModelName)
+		if !ok {
+			continue
+		}
+		nextCost := ComputeCostFromPrice(price, Usage{
+			InputTokens:  r.InputTokens,
+			OutputTokens: r.OutputTokens,
+			CacheRead:    r.CacheRead,
+			CacheWrite5m: r.CacheWrite5m,
+			CacheWrite1h: r.CacheWrite1h,
+		})
+		if math.Abs(nextCost-r.CostCNY) > 1e-7 {
+			if err := s.db.Model(&model.TokenUsageRecord{}).Where("id = ?", r.ID).Update("cost_cny", nextCost).Error; err == nil {
+				updated++
+			}
+		}
+	}
+	return updated, nil
 }
 
 func (s *Service) RecordUsage(ctx context.Context, tenantID, projectID, reqID, userID uint64, source, modelName string, u Usage) float64 {
@@ -216,8 +383,15 @@ func (s *Service) callOpenAIStream(
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
-				PromptTokens     int64 `json:"prompt_tokens"`
-				CompletionTokens int64 `json:"completion_tokens"`
+				PromptTokens        int64 `json:"prompt_tokens"`
+				CompletionTokens    int64 `json:"completion_tokens"`
+				PromptTokensDetails *struct {
+					CachedTokens int64 `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				PromptCacheHitTokens     int64 `json:"prompt_cache_hit_tokens"`
+				PromptCacheMissTokens    int64 `json:"prompt_cache_miss_tokens"`
+				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
@@ -231,12 +405,32 @@ func (s *Service) callOpenAIStream(
 			}
 		}
 		if ev.Usage != nil {
-			usage.InputTokens = ev.Usage.PromptTokens
+			cached := ev.Usage.CacheReadInputTokens
+			if ev.Usage.PromptTokensDetails != nil && ev.Usage.PromptTokensDetails.CachedTokens > cached {
+				cached = ev.Usage.PromptTokensDetails.CachedTokens
+			}
+			if ev.Usage.PromptCacheHitTokens > cached {
+				cached = ev.Usage.PromptCacheHitTokens
+			}
+			// OpenAI/DeepSeek/Gemini-compatible prompt_tokens INCLUDES cached_tokens;
+			// subtract cached so cached tokens are billed at CacheReadPerM and never double-counted.
+			nonCached := ev.Usage.PromptTokens
+			if ev.Usage.PromptCacheMissTokens > 0 {
+				nonCached = ev.Usage.PromptCacheMissTokens
+			} else if cached > 0 {
+				nonCached = ev.Usage.PromptTokens - cached
+				if nonCached < 0 {
+					nonCached = 0
+				}
+			}
+			usage.InputTokens = nonCached
 			usage.OutputTokens = ev.Usage.CompletionTokens
+			usage.CacheRead = cached
+			usage.CacheWrite5m = ev.Usage.CacheCreationInputTokens
 		}
 	}
 	content := sb.String()
-	if usage.InputTokens == 0 {
+	if usage.InputTokens+usage.CacheRead == 0 && usage.OutputTokens == 0 {
 		usage = estimateUsage(messages, content)
 	}
 	cost := s.CalculateCostCNY(ch.TenantID, modelName, usage)
@@ -298,6 +492,10 @@ func (s *Service) callAnthropic(
 			OutputTokens             int64 `json:"output_tokens"`
 			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheCreation            *struct {
+				Ephemeral5mInputTokens int64 `json:"ephemeral_5m_input_tokens"`
+				Ephemeral1hInputTokens int64 `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
 		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
@@ -311,11 +509,18 @@ func (s *Service) callAnthropic(
 	if onDelta != nil && text != "" {
 		onDelta(text)
 	}
+	cw5m := res.Usage.CacheCreationInputTokens
+	var cw1h int64
+	if res.Usage.CacheCreation != nil && (res.Usage.CacheCreation.Ephemeral5mInputTokens > 0 || res.Usage.CacheCreation.Ephemeral1hInputTokens > 0) {
+		cw5m = res.Usage.CacheCreation.Ephemeral5mInputTokens
+		cw1h = res.Usage.CacheCreation.Ephemeral1hInputTokens
+	}
 	u := Usage{
 		InputTokens:  res.Usage.InputTokens,
 		OutputTokens: res.Usage.OutputTokens,
 		CacheRead:    res.Usage.CacheReadInputTokens,
-		CacheWrite5m: res.Usage.CacheCreationInputTokens,
+		CacheWrite5m: cw5m,
+		CacheWrite1h: cw1h,
 	}
 	cost := s.CalculateCostCNY(ch.TenantID, modelName, u)
 	return &StreamResult{Content: text, ModelName: modelName, Usage: u, CostCNY: cost, Duration: time.Since(start)}, nil

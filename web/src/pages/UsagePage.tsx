@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Banner,
   Button,
   Card,
   InputNumber,
@@ -18,9 +19,9 @@ import { IconRefresh } from '@douyinfe/semi-icons';
 import { PlanQuotaItem, v1Api } from '../api/v1';
 
 const SOURCE_LABELS: Record<string, string> = {
-  api_engine: '内置 API 引擎',
+  api_engine: '平台内置 AI 引擎',
   llm_proxy: 'LLM 反向代理',
-  cli_jsonl: '节点 CLI JSONL',
+  cli_jsonl: '节点 CLI 采集',
 };
 
 export const UsagePage: React.FC = () => {
@@ -28,7 +29,20 @@ export const UsagePage: React.FC = () => {
   const [dim, setDim] = useState('model');
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof v1Api.usageOverview>> | null>(null);
   const [series, setSeries] = useState<{ date: string; api_engine: number; llm_proxy: number; cli_jsonl: number; total_tokens: number; cost_cny: number }[]>([]);
-  const [dimRows, setDimRows] = useState<{ key: string; label: string; input_tokens: number; output_tokens: number; cache_read: number; cache_write: number; total_tokens: number; cost_cny: number }[]>([]);
+  const [dimRows, setDimRows] = useState<
+    {
+      key: string;
+      label: string;
+      input_tokens: number;
+      output_tokens: number;
+      cache_read: number;
+      cache_write: number;
+      total_tokens: number;
+      cost_cny: number;
+      records?: number;
+      cache_hit_pct?: number;
+    }[]
+  >([]);
   const [quotas, setQuotas] = useState<PlanQuotaItem[]>([]);
   const [apiPref, setApiPref] = useState({
     enabled: true,
@@ -96,6 +110,15 @@ export const UsagePage: React.FC = () => {
         </Space>
       </div>
 
+      {/* Billing Formula & Dedup Notice */}
+      <Banner
+        type="info"
+        fullMode={false}
+        closeIcon={null}
+        style={{ marginBottom: 14 }}
+        description="精确四类分档计费：非缓存输入 + 缓存命中(折价) + 5m/1h缓存写 + 输出，自动按模型价目表与汇率折算 CNY；平台内置 AI（智能会话 / PRD 融合 / 文档导入 / AI 拆解 / QA 生成）已统一汇总入「平台内置 AI 引擎」，节点 CLI 已启用 message.id 幂等去重。"
+      />
+
       {/* KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 12, marginBottom: 16 }}>
         <Card>
@@ -104,7 +127,7 @@ export const UsagePage: React.FC = () => {
             {(overview?.total.total_tokens || 0).toLocaleString()}
           </Typography.Title>
           <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-            入 {(overview?.total.input_tokens || 0).toLocaleString()} / 出 {(overview?.total.output_tokens || 0).toLocaleString()}
+            入 {(overview?.total.input_tokens || 0).toLocaleString()} / 出 {(overview?.total.output_tokens || 0).toLocaleString()} · {overview?.total.records || 0} 次
           </div>
         </Card>
         <Card>
@@ -113,7 +136,8 @@ export const UsagePage: React.FC = () => {
             ¥ {(overview?.total.cost_cny || 0).toFixed(4)}
           </Typography.Title>
           <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)', marginTop: 4 }}>
-            缓存命中 {(overview?.total.cache_read || 0).toLocaleString()} tokens
+            缓存命中 {(overview?.total.cache_hit_pct || 0).toFixed(1)}%
+            {(overview?.total.cache_saved_cny || 0) > 0 && ` · 省 ¥${(overview?.total.cache_saved_cny || 0).toFixed(2)}`}
           </div>
         </Card>
         {(overview?.by_source || []).map((src) => (
@@ -165,7 +189,8 @@ export const UsagePage: React.FC = () => {
                 optionList={[
                   { value: 'model', label: '按模型' },
                   { value: 'project', label: '按项目' },
-                  { value: 'source', label: '按数据来源' },
+                  { value: 'user', label: '按用户' },
+                  { value: 'source', label: '按业务场景' },
                   { value: 'agent', label: '按执行节点' },
                   { value: 'requirement', label: '按需求' },
                 ]}
@@ -179,12 +204,14 @@ export const UsagePage: React.FC = () => {
               dataSource={dimRows}
               columns={[
                 { title: '维度项', dataIndex: 'label', render: (v) => <strong>{v}</strong> },
-                { title: '输入', dataIndex: 'input_tokens', render: (v) => Number(v).toLocaleString() },
+                { title: '调用数', dataIndex: 'records', width: 75, render: (v) => Number(v || 0).toLocaleString() },
+                { title: '非缓存输入', dataIndex: 'input_tokens', render: (v) => Number(v).toLocaleString() },
                 { title: '输出', dataIndex: 'output_tokens', render: (v) => Number(v).toLocaleString() },
                 { title: '缓存读', dataIndex: 'cache_read', render: (v) => Number(v).toLocaleString() },
                 { title: '缓存写', dataIndex: 'cache_write', render: (v) => Number(v).toLocaleString() },
+                { title: '缓存命中率', dataIndex: 'cache_hit_pct', width: 95, render: (v) => `${Number(v || 0).toFixed(1)}%` },
                 { title: '合计 Token', dataIndex: 'total_tokens', render: (v) => Number(v).toLocaleString() },
-                { title: '折算费用 (CNY)', dataIndex: 'cost_cny', render: (v) => `¥ ${Number(v).toFixed(4)}` },
+                { title: '折算费用 (CNY)', dataIndex: 'cost_cny', render: (v) => <strong>¥ {Number(v).toFixed(4)}</strong> },
               ]}
             />
           </Card>

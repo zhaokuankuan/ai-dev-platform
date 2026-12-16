@@ -391,6 +391,7 @@ type TokenUsageRecord struct {
 	CacheWrite1h  int64     `gorm:"not null;default:0" json:"cache_write_1h"`
 	CostCNY       float64   `gorm:"not null;default:0" json:"cost_cny"`
 	UserID        uint64    `gorm:"index;not null;default:0" json:"user_id"`
+	EventKey      string    `gorm:"size:128;index" json:"event_key"`
 	RecordedAt    time.Time `gorm:"index" json:"recorded_at"`
 }
 
