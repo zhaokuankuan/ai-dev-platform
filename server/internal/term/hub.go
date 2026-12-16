@@ -793,6 +793,10 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 		name = "s-" + randomHex(4)
 	}
 	now := time.Now()
+	initialState := "idle"
+	if strings.TrimSpace(initScript) != "" {
+		initialState = "working"
+	}
 	var sess model.TermSession
 	err := h.db.Where("agent_id = ? AND name = ?", agentID, name).First(&sess).Error
 	if err != nil {
@@ -805,7 +809,7 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 			RequirementID: reqID,
 			Workdir:       workdir,
 			Status:        "active",
-			CLIState:      "idle",
+			CLIState:      initialState,
 			CLIStateSince: &now,
 			InitScript:    initScript,
 		}
@@ -814,6 +818,8 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 		}
 	} else {
 		sess.Status = "active"
+		sess.CLIState = initialState
+		sess.CLIStateSince = &now
 		if workdir != "" {
 			sess.Workdir = workdir
 		}
@@ -834,6 +840,12 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 			"rows":        32,
 			"env":         env,
 		})
+		// 会话重建后再次刷新活跃时间戳与状态，防止被替换的旧进程滞后上报的 done 误判新会话已退出
+		h.MarkSessionActivity(agentID, name)
+		afterNow := time.Now()
+		_ = h.db.Model(&model.TermSession{}).
+			Where("agent_id = ? AND name = ?", agentID, name).
+			Updates(map[string]any{"status": "active", "cli_state": initialState, "cli_state_since": afterNow}).Error
 	} else {
 		h.AppendOutput(tenantID, agentID, name, fmt.Sprintf("[AI自动化开发平台 WebTerm] 会话 %s 已登记（节点 %s 当前离线，上线后自动接入 PTY）\r\n", name, agentID))
 	}

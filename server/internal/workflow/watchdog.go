@@ -111,11 +111,41 @@ func (s *Service) OnTermCLIState(agentID, sessionName, state string) {
 	if agentID == "" || sessionName == "" {
 		return
 	}
+	eventAt := time.Now()
 	grace := s.ExitedProcessGrace
 	if grace <= 0 {
 		grace = DefaultExitedProcessGrace
 	}
 	time.Sleep(grace)
+
+	// 保护 1：若在宽限期内同名会话已被新 Run 重建/恢复运行或产生新输出，说明本次 done 来自被替换的旧进程，绝不误杀新 Run。
+	quietTol := 500 * time.Millisecond
+	if half := grace / 2; half < quietTol {
+		quietTol = half
+	}
+	activityCutoff := eventAt.Add(quietTol)
+	if s.termHub != nil {
+		if lastOut, ok := s.termHub.LastActivityAt(agentID, sessionName); ok && lastOut.After(activityCutoff) {
+			return
+		}
+	}
+	var sess model.TermSession
+	if err := s.db.Select("status, cli_state, cli_state_since").
+		Where("agent_id = ? AND name = ?", agentID, sessionName).
+		Order("id DESC").First(&sess).Error; err == nil {
+		if sess.Status == "active" && sess.CLIState == "working" {
+			return
+		}
+		if sess.Status == "active" && sess.CLIState != "" && sess.CLIState != "done" && sess.CLIStateSince != nil && sess.CLIStateSince.After(eventAt) {
+			return
+		}
+	}
+	var laterLog model.TermLogRecord
+	if err := s.db.Select("recorded_at").
+		Where("agent_id = ? AND session_name = ? AND direction = ? AND recorded_at > ?", agentID, sessionName, "out", activityCutoff).
+		Order("id DESC").First(&laterLog).Error; err == nil && laterLog.RecordedAt.After(activityCutoff) {
+		return
+	}
 
 	var activeRuns []model.WorkflowRun
 	if err := s.db.Where("agent_id = ? AND session_name = ? AND status IN ?", agentID, sessionName, []int{model.WfRunStarting, model.WfRunRunning}).
@@ -126,9 +156,18 @@ func (s *Service) OnTermCLIState(agentID, sessionName, state string) {
 	msg := "工作流终端进程已退出但未汇报完成，已自动转为待介入并释放并发槽位（请查看终端日志或点击重试）"
 	freedProjects := make(map[string][2]uint64)
 	for i := range activeRuns {
-		if s.releaseRunToAttention(&activeRuns[i], 2, msg, "workflow_process_exited", now) && activeRuns[i].ProjectID > 0 {
-			k := fmt.Sprintf("%d:%d", activeRuns[i].TenantID, activeRuns[i].ProjectID)
-			freedProjects[k] = [2]uint64{activeRuns[i].TenantID, activeRuns[i].ProjectID}
+		run := &activeRuns[i]
+		// 保护 2：不释放启动时间晚于本次 done 事件的新 Run
+		runStart := run.CreatedAt
+		if run.StartedAt != nil && !run.StartedAt.IsZero() {
+			runStart = *run.StartedAt
+		}
+		if runStart.After(eventAt) {
+			continue
+		}
+		if s.releaseRunToAttention(run, 2, msg, "workflow_process_exited", now) && run.ProjectID > 0 {
+			k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+			freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
 		}
 	}
 	for _, tp := range freedProjects {

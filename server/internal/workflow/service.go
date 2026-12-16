@@ -681,6 +681,7 @@ func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, 
 		}
 	}
 	target.AgentID = agentID
+	s.applyNodeWorkspaceFallback(tenantID, &proj, &target)
 
 	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, per-node cap for single-repo).
 	// Runs executing on DIFFERENT developer machines have isolated local clones and never block each other.
@@ -795,13 +796,23 @@ func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, 
 	sessName := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
 	now := time.Now()
 	// Mark any superseded active runs on the same requirement & session as reset so only the latest run shows as running
-	_ = s.db.Model(&model.WorkflowRun{}).
-		Where("tenant_id = ? AND requirement_id = ? AND session_name = ? AND status IN ?", tenantID, req.ID, sessName, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
-		Updates(map[string]any{
-			"status":       model.WfRunReset,
-			"block_reason": "已被新的工作流运行替代",
-			"ended_at":     &now,
-		}).Error
+	var supersededRuns []model.WorkflowRun
+	_ = s.db.Where("tenant_id = ? AND requirement_id = ? AND session_name = ? AND status IN ?", tenantID, req.ID, sessName, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+		Find(&supersededRuns).Error
+	if len(supersededRuns) > 0 {
+		_ = s.db.Model(&model.WorkflowRun{}).
+			Where("tenant_id = ? AND requirement_id = ? AND session_name = ? AND status IN ?", tenantID, req.ID, sessName, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+			Updates(map[string]any{
+				"status":       model.WfRunReset,
+				"block_reason": "已被新的工作流运行替代",
+				"ended_at":     &now,
+			}).Error
+		for _, oldRun := range supersededRuns {
+			if oldRun.TempMCPKeyID > 0 && oldRun.TempMCPKeyID != tempKey.ID {
+				_ = s.db.Model(&model.MCPKey{}).Where("id = ?", oldRun.TempMCPKeyID).Update("enabled", false).Error
+			}
+		}
+	}
 
 	status := model.WfRunStarting
 	if agentID != "" && s.termHub != nil && s.termHub.IsAgentOnline(agentID) {

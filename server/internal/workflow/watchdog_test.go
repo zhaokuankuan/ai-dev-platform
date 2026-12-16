@@ -238,3 +238,121 @@ func TestForceStartQueuedRun(t *testing.T) {
 		t.Fatalf("expected forced run to bypass queue, got status=%d", forced.Status)
 	}
 }
+
+func TestOnTermCLIStateDoneRaceProtection(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+	svc.ExitedProcessGrace = 80 * time.Millisecond
+
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", ConcurrencyMode: "worktree"}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "Codex", Kind: "general", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+	req := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Req 19", Status: model.ReqStatusInDev, AILocked: true}
+	db.Create(&req)
+
+	// 场景 1：旧进程退出上报 done 后，同名会话已恢复 working（被新 Run 替代），绝不能误杀新 Run 及其 TempMCPKey
+	keyNew := model.MCPKey{TenantID: 1, KeyHash: "h_new", KeyPrefix: "mk_n", Enabled: true}
+	db.Create(&keyNew)
+	now := time.Now()
+	runNew := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: req.ID,
+		AgentID: "ag-win", SessionName: "wf-r19-l1", Status: model.WfRunRunning,
+		TempMCPKeyID: keyNew.ID, StartedAt: &now,
+	}
+	db.Create(&runNew)
+	db.Create(&model.TermSession{
+		TenantID: 1, AgentID: "ag-win", Name: "wf-r19-l1", Status: "active",
+		CLIState: "working", CLIStateSince: &now,
+	})
+
+	svc.OnTermCLIState("ag-win", "wf-r19-l1", "done")
+
+	var gotNew model.WorkflowRun
+	db.First(&gotNew, runNew.ID)
+	if gotNew.Status != model.WfRunRunning {
+		t.Fatalf("expected restarted running run to survive stale done event, got status=%d reason=%q", gotNew.Status, gotNew.BlockReason)
+	}
+	var gotKeyNew model.MCPKey
+	db.First(&gotKeyNew, keyNew.ID)
+	if !gotKeyNew.Enabled {
+		t.Fatalf("expected restarted run's TempMCPKey to stay enabled")
+	}
+
+	// 场景 2：终端确实退出（cli_state 保持 done 且宽限期内无新输出），仍应正常释放为待介入并吊销临时 Key
+	db.Model(&model.TermSession{}).Where("agent_id = ? AND name = ?", "ag-win", "wf-r19-l1").
+		Updates(map[string]any{"cli_state": "done", "cli_state_since": time.Now()})
+
+	svc.OnTermCLIState("ag-win", "wf-r19-l1", "done")
+
+	db.First(&gotNew, runNew.ID)
+	if gotNew.Status != model.WfRunAttention {
+		t.Fatalf("expected genuinely exited run to transition to Attention, got status=%d", gotNew.Status)
+	}
+	db.First(&gotKeyNew, keyNew.ID)
+	if gotKeyNew.Enabled {
+		t.Fatalf("expected genuinely exited run's TempMCPKey to be disabled")
+	}
+}
+
+func TestStartRunAdminAutoPickUsesNodeWorkspaceAndRevokesSupersededKey(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+
+	admin := model.User{TenantID: 1, Username: "admin", Nickname: "Admin", IsSeedAdmin: true}
+	dev := model.User{TenantID: 1, Username: "dev", Nickname: "Dev"}
+	db.Create(&admin)
+	db.Create(&dev)
+
+	proj := model.Project{
+		TenantID: 1, Name: "LIZI", Code: "lizi",
+		LocalWorkdir: `E:\git\LIZI`, ConcurrencyMode: "worktree",
+	}
+	db.Create(&proj)
+	node := model.AgentNode{
+		TenantID: 1, AgentID: "ag-colleague", OwnerID: dev.ID,
+		Name: "LAPTOP", OS: "windows", Online: true, Enabled: true,
+	}
+	db.Create(&node)
+	db.Create(&model.ProjectWorkspace{
+		TenantID: 1, ProjectID: proj.ID, UserID: dev.ID,
+		AgentID: node.AgentID, LocalWorkdir: `D:\漏扫代码`, AutoSyncGit: true,
+	})
+	wf := model.Workflow{
+		TenantID: 1, Name: "Codex", Kind: "general", CLITool: "codex",
+		PromptTemplate: "WORKDIR={{workdir}}", Enabled: true, IsDefault: true,
+	}
+	db.Create(&wf)
+	req := model.Requirement{
+		TenantID: 1, ProjectID: proj.ID, Title: "Req 19",
+		Status: model.ReqStatusInDev, DeveloperID: dev.ID,
+	}
+	db.Create(&req)
+
+	// 第一次启动：admin 未指定节点，自动选到 ag-colleague 后必须命中其 ProjectWorkspace 目录 D:\漏扫代码
+	run1, prompt1, err := svc.StartRun(1, admin.ID, "Admin", req.ID, wf.ID, "", 1)
+	if err != nil {
+		t.Fatalf("first StartRun failed: %v", err)
+	}
+	if run1.AgentID != node.AgentID {
+		t.Fatalf("expected auto-picked agent %s, got %s", node.AgentID, run1.AgentID)
+	}
+	if prompt1 != `WORKDIR=D:\漏扫代码` {
+		t.Fatalf("expected target node workspace dir D:\\漏扫代码, got %q", prompt1)
+	}
+
+	// 第二次启动替代 run1：run1 的旧 TempMCPKey 应被吊销，run2 的新 TempMCPKey 保持启用
+	run2, _, err := svc.StartRun(1, admin.ID, "Admin", req.ID, wf.ID, "", 1)
+	if err != nil {
+		t.Fatalf("second StartRun failed: %v", err)
+	}
+	var key1, key2 model.MCPKey
+	db.First(&key1, run1.TempMCPKeyID)
+	db.First(&key2, run2.TempMCPKeyID)
+	if key1.Enabled {
+		t.Fatalf("expected superseded run1 TempMCPKey #%d to be disabled", key1.ID)
+	}
+	if !key2.Enabled {
+		t.Fatalf("expected active run2 TempMCPKey #%d to remain enabled", key2.ID)
+	}
+}

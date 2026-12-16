@@ -1,6 +1,10 @@
 package pty
 
-import "testing"
+import (
+	"sync"
+	"testing"
+	"time"
+)
 
 func TestClassifyLineAndStateRecovery(t *testing.T) {
 	// False positives that previously triggered error/asking must be ignored
@@ -61,5 +65,35 @@ func TestClassifyLineAndStateRecovery(t *testing.T) {
 	}
 	if len(transitions) != 3 {
 		t.Fatalf("expected 3 transitions (error, working, idle), got %v", transitions)
+	}
+}
+
+func TestRecreateSessionDoesNotEmitStaleDone(t *testing.T) {
+	var mu sync.Mutex
+	var states []string
+	mgr := NewManager(nil, func(_ string, st string) {
+		mu.Lock()
+		states = append(states, st)
+		mu.Unlock()
+	})
+	defer mgr.CloseAll()
+
+	if err := mgr.Create("wf-race", "", "", nil); err != nil {
+		t.Fatalf("first Create failed: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	// Recreate with same session name -> old process killed must NOT emit "done"
+	if err := mgr.Create("wf-race", "", "echo hello", nil); err != nil {
+		t.Fatalf("second Create failed: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, st := range states {
+		if st == "done" {
+			t.Fatalf("expected no stale done state on session recreate, got states=%v", states)
+		}
 	}
 }

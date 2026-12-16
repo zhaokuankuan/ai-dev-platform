@@ -32,6 +32,7 @@ type Session struct {
 	resizeFn func(cols, rows int)
 	realPTY  bool
 	closed   bool
+	procGen  uint64
 	state    string
 	hadErr   bool
 }
@@ -93,6 +94,8 @@ func (m *Manager) startSessionProc(s *Session) error {
 	s.realPTY = realPTY
 	s.closed = false
 	s.hadErr = false
+	s.procGen++
+	myGen := s.procGen
 	cmd := s.cmd
 	s.mu.Unlock()
 
@@ -114,6 +117,12 @@ func (m *Manager) startSessionProc(s *Session) error {
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
+				s.mu.Lock()
+				stale := s.closed || s.procGen != myGen
+				s.mu.Unlock()
+				if stale {
+					break
+				}
 				chunk := string(buf[:n])
 				if !realPTY {
 					// Normalize LF to CRLF for piped shell xterm.js rendering
@@ -136,6 +145,19 @@ func (m *Manager) startSessionProc(s *Session) error {
 	go func() {
 		if cmd != nil {
 			_ = cmd.Wait()
+		}
+		// 若会话已被 Create/Restart/Close 主动关闭或替换，不再上报滞后的 done 状态，避免服务端误杀新 Run
+		s.mu.Lock()
+		stale := s.closed || s.procGen != myGen
+		s.mu.Unlock()
+		if stale {
+			return
+		}
+		m.mu.RLock()
+		isCurrent := m.sessions[s.Name] == s
+		m.mu.RUnlock()
+		if !isCurrent {
+			return
 		}
 		if m.onOut != nil {
 			m.onOut(s.Name, "\r\n\x1b[33m[会话进程已退出]\x1b[0m\r\n")

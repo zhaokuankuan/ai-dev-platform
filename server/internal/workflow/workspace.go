@@ -270,6 +270,27 @@ func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *mo
 	return target
 }
 
+// applyNodeWorkspaceFallback 在管理员自动选定执行节点后，按目标节点反查其已绑定的项目工作区目录，
+// 避免将项目全局默认目录（可能属于另一台机器）误下发到已配置个人目录的执行节点。
+func (s *Service) applyNodeWorkspaceFallback(tenantID uint64, proj *model.Project, target *ExecTarget) {
+	if s == nil || s.db == nil || proj == nil || target == nil {
+		return
+	}
+	agentID := strings.TrimSpace(target.AgentID)
+	if target.FromUserWorkspace || !target.AllowAnyNode || agentID == "" {
+		return
+	}
+	var ws model.ProjectWorkspace
+	if s.db.Where("tenant_id = ? AND project_id = ? AND agent_id = ?", tenantID, proj.ID, agentID).
+		Order("updated_at DESC").First(&ws).Error == nil && strings.TrimSpace(ws.LocalWorkdir) != "" {
+		target.Workdir = strings.TrimSpace(ws.LocalWorkdir)
+		target.FromUserWorkspace = true
+		target.WorkspaceUserID = ws.UserID
+		target.AutoSyncGit = ws.AutoSyncGit
+		target.AutoPushGit = ws.AutoPushGit
+	}
+}
+
 // ResolveOnlineTargetForUser resolves the ExecTarget AND verifies an online, owner-authorized Agent node is available.
 func (s *Service) ResolveOnlineTargetForUser(tenantID, actorUserID uint64, proj *model.Project, req *model.Requirement, preferAgentID, preferSessName string) (ExecTarget, *model.TermSession, error) {
 	target := s.ResolveWorkspaceForUser(tenantID, actorUserID, proj, req, preferAgentID)
@@ -290,6 +311,7 @@ func (s *Service) ResolveOnlineTargetForUser(tenantID, actorUserID uint64, proj 
 			return target, nil, err
 		}
 		target.AgentID = agentID
+		s.applyNodeWorkspaceFallback(tenantID, proj, &target)
 		return target, sess, nil
 	}
 
@@ -305,6 +327,7 @@ func (s *Service) ResolveOnlineTargetForUser(tenantID, actorUserID uint64, proj 
 		return target, nil, errors.New("当前无在线执行节点")
 	}
 	target.AgentID = node.AgentID
+	s.applyNodeWorkspaceFallback(tenantID, proj, &target)
 	var existingSess *model.TermSession
 	if strings.TrimSpace(preferSessName) != "" {
 		var es model.TermSession
