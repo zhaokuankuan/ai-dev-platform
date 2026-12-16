@@ -1093,26 +1093,29 @@ export const ProjectsPage: React.FC = () => {
                           仓库 ({r.repo_count || 0})
                         </Button>
                       )}
+                      {r.test_env_url && (
+                        <Tooltip content={`在新标签页打开测试环境：${r.test_env_url}`}>
+                          <Button
+                            size="small"
+                            theme="light"
+                            type="secondary"
+                            icon={<IconExternalOpen />}
+                            onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
+                          >
+                            打开测试环境
+                          </Button>
+                        </Tooltip>
+                      )}
                       {r.test_start_cmd && (
                         <Button
                           size="small"
-                          type="secondary"
+                          type="tertiary"
                           theme="light"
                           icon={<IconPlay />}
                           loading={deployingId === r.id}
                           onClick={() => handleQuickStartTest(r)}
                         >
                           启测试
-                        </Button>
-                      )}
-                      {r.test_env_url && !canManageRow(r) && (
-                        <Button
-                          size="small"
-                          theme="borderless"
-                          icon={<IconExternalOpen />}
-                          onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
-                        >
-                          打开测试
                         </Button>
                       )}
                     </div>
@@ -1292,6 +1295,17 @@ export const ProjectsPage: React.FC = () => {
                   <Button size="small" icon={<IconDesktop />} theme="light" onClick={() => setWorkspaceProj(r)}>
                     工作区
                   </Button>
+                  {r.test_env_url && (
+                    <Button
+                      size="small"
+                      icon={<IconExternalOpen />}
+                      theme="light"
+                      type="secondary"
+                      onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
+                    >
+                      打开测试
+                    </Button>
+                  )}
                   {(r.repo_mode === 'multi' || (r.repo_count || 0) > 0) && (
                     <Button size="small" icon={<IconBranch />} theme="light" type="secondary" onClick={() => openManage(r, 'repos')}>
                       仓库 ({r.repo_count || 0})

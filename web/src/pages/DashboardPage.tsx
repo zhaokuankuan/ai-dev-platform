@@ -27,6 +27,7 @@ import {
   IconBookmark,
   IconComment,
   IconDelete,
+  IconExternalOpen,
   IconLink,
   IconPlus,
   IconRefresh,
@@ -337,10 +338,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ embeddedProjectId 
       ? Math.round((tokSum.cache_read * 100) / (tokSum.input_tokens + tokSum.cache_read))
       : 0;
 
-  const activeProject = useMemo(
-    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null),
-    [projects, selectedProjectId]
-  );
+  const activeProject = useMemo(() => {
+    if (selectedProjectId) return projects.find((p) => p.id === selectedProjectId) || null;
+    return projects.length === 1 ? projects[0] : null;
+  }, [projects, selectedProjectId]);
 
   return (
     <div>
@@ -468,6 +469,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ embeddedProjectId 
           >
             刷新
           </Button>
+          {!embeddedProjectId && activeProject?.test_env_url && (
+            <Button
+              theme="light"
+              type="secondary"
+              icon={<IconExternalOpen />}
+              onClick={() => window.open(activeProject.test_env_url, '_blank', 'noopener,noreferrer')}
+            >
+              打开测试环境
+            </Button>
+          )}
           {canManagePlanning && (selectedProjectId || projects.length > 0) && !embeddedProjectId && (
             <Button
               theme="light"

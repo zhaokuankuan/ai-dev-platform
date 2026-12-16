@@ -201,16 +201,22 @@ export const ProjectWorkspacePage: React.FC = () => {
           {project.test_env_url && (
             <Tag
               size="small"
-              color={testHealthy ? 'green' : project.test_status === 'unhealthy' ? 'red' : 'grey'}
+              color={testHealthy ? 'green' : project.test_status === 'unhealthy' ? 'red' : project.test_status === 'starting' ? 'blue' : 'grey'}
               type={testHealthy ? 'solid' : 'light'}
-              style={{ cursor: testHealthy ? 'pointer' : 'default' }}
+              style={{ cursor: 'pointer' }}
               onClick={() => {
-                if (testHealthy && project.test_env_url) {
-                  window.open(project.test_env_url, '_blank');
+                if (project.test_env_url) {
+                  window.open(project.test_env_url, '_blank', 'noopener,noreferrer');
                 }
               }}
             >
-              {testHealthy ? '测试环境运行中 ↗' : project.test_status === 'unhealthy' ? '测试环境异常' : '测试环境已停'}
+              {testHealthy
+                ? '测试环境运行中 ↗'
+                : project.test_status === 'starting'
+                  ? '测试环境启动中...'
+                  : project.test_status === 'unhealthy'
+                    ? '测试环境异常 ↗'
+                    : '测试环境 ↗'}
             </Tag>
           )}
         </Space>
@@ -235,29 +241,28 @@ export const ProjectWorkspacePage: React.FC = () => {
           >
             我的工作区
           </Button>
+          {project.test_env_url && (
+            <Button
+              size="small"
+              theme="solid"
+              type="secondary"
+              icon={<IconExternalOpen />}
+              onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
+            >
+              打开测试环境
+            </Button>
+          )}
           {project.test_start_cmd && (
-            testHealthy && project.test_env_url ? (
-              <Button
-                size="small"
-                theme="light"
-                type="secondary"
-                icon={<IconExternalOpen />}
-                onClick={() => window.open(project.test_env_url, '_blank')}
-              >
-                打开测试
-              </Button>
-            ) : (
-              <Button
-                size="small"
-                theme="light"
-                type="warning"
-                icon={<IconPlay />}
-                loading={testActionLoading}
-                onClick={handleStartTestEnv}
-              >
-                启动测试环境
-              </Button>
-            )
+            <Button
+              size="small"
+              theme="light"
+              type={testHealthy ? 'tertiary' : 'warning'}
+              icon={<IconPlay />}
+              loading={testActionLoading}
+              onClick={handleStartTestEnv}
+            >
+              {testHealthy ? '重启测试环境' : '启动测试环境'}
+            </Button>
           )}
           <Button
             size="small"

@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Space, Tag, Tooltip, Typography } from '@douyinfe/semi-ui';
+import { Button, Space, Tag, Toast, Tooltip, Typography } from '@douyinfe/semi-ui';
 import {
   IconAlertTriangle,
   IconDesktop,
+  IconExternalOpen,
   IconPlay,
   IconRefresh,
   IconServer,
   IconSetting,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
-import { ProjectItem } from '../api/client';
+import { api, ProjectItem } from '../api/client';
 import { AgentNode, v1Api } from '../api/v1';
 import { ProjectWorkspaceModal } from './ProjectWorkspaceModal';
 
@@ -29,6 +30,7 @@ export const ProjectReadinessBar: React.FC<Props> = ({
   const [myAgents, setMyAgents] = useState<AgentNode[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
+  const [startingTest, setStartingTest] = useState(false);
 
   const loadAgents = useCallback(async () => {
     try {
@@ -82,11 +84,62 @@ export const ProjectReadinessBar: React.FC<Props> = ({
                 工作区：{project.my_workspace_dir || project.local_workdir}
               </Tag>
             </Tooltip>
-            <Tag size="small" color={project.test_status === 'healthy' ? 'green' : 'cyan'} type="light">
-              测试环境：{project.test_status === 'healthy' ? '运行中' : '已配置'}
+            <Tag
+              size="small"
+              color={
+                project.test_status === 'healthy'
+                  ? 'green'
+                  : project.test_status === 'starting'
+                    ? 'blue'
+                    : project.test_status === 'unhealthy'
+                      ? 'red'
+                      : 'cyan'
+              }
+              type="light"
+            >
+              测试环境：
+              {project.test_status === 'healthy'
+                ? '运行中'
+                : project.test_status === 'starting'
+                  ? '启动中...'
+                  : project.test_status === 'unhealthy'
+                    ? '待重启'
+                    : '已配置'}
             </Tag>
           </Space>
-          <Space spacing={4}>
+          <Space spacing={4} wrap>
+            {project.test_env_url && (
+              <Button
+                size="small"
+                theme="light"
+                type="secondary"
+                icon={<IconExternalOpen />}
+                onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
+              >
+                打开测试环境
+              </Button>
+            )}
+            {project.test_start_cmd && (
+              <Button
+                size="small"
+                theme="borderless"
+                type="primary"
+                icon={<IconPlay />}
+                loading={startingTest}
+                onClick={async () => {
+                  setStartingTest(true);
+                  try {
+                    const res = await api.deployTestEnv(project.id, undefined, '环境就绪条一键启动/重启测试环境');
+                    Toast.success(`已触发测试环境启动/重启（会话 ${res.session_name}），正在自动探测状态`);
+                    onWorkspaceChanged?.();
+                  } finally {
+                    setStartingTest(false);
+                  }
+                }}
+              >
+                {project.test_status === 'healthy' ? '重启测试' : '启动测试'}
+              </Button>
+            )}
             <Button size="small" theme="borderless" icon={<IconDesktop />} onClick={() => setWsOpen(true)}>
               切换工作区
             </Button>

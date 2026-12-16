@@ -1178,7 +1178,7 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 
 	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
 	s.termHub.AppendOutput(tenantID, agentID, sessName, banner)
-	sendCmd := strings.ReplaceAll(cmd, "{{workdir}}", testWorkdir)
+	sendCmd := normalizePTYCommand(strings.ReplaceAll(cmd, "{{workdir}}", testWorkdir))
 	if !strings.HasSuffix(sendCmd, "\r") && !strings.HasSuffix(sendCmd, "\n") {
 		sendCmd += "\r"
 	}

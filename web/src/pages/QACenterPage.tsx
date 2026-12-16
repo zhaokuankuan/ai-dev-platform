@@ -27,6 +27,7 @@ import {
   IconBolt,
   IconDelete,
   IconEdit,
+  IconExternalOpen,
   IconImage,
   IconPlay,
   IconPlus,
@@ -547,6 +548,30 @@ export const QACenterPage: React.FC<QACenterPageProps> = ({ embeddedProjectId })
           )}
         </Space>
         <Space wrap spacing={8}>
+          {currentProject?.test_env_url && (
+            <Button
+              icon={<IconExternalOpen />}
+              type="secondary"
+              theme="light"
+              onClick={() => window.open(currentProject.test_env_url, '_blank', 'noopener,noreferrer')}
+            >
+              打开测试环境
+            </Button>
+          )}
+          {currentProject?.test_start_cmd && (
+            <Button
+              icon={<IconPlay />}
+              type="tertiary"
+              theme="light"
+              onClick={async () => {
+                const res = await api.deployTestEnv(currentProject.id, undefined, '质量中心一键启动/重启测试环境');
+                Toast.success(`已触发测试环境启动/重启（会话 ${res.session_name}），正在自动探测状态`);
+                loadAll();
+              }}
+            >
+              {currentProject.test_status === 'healthy' ? '重启测试环境' : '启动测试环境'}
+            </Button>
+          )}
           <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadQAJobs(); }} loading={loading} disabled={!projectId}>
             刷新
           </Button>

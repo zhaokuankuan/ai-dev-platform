@@ -616,8 +616,37 @@ func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[str
 	return res, nil
 }
 
+func normalizePTYCommand(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "powershell") || strings.HasPrefix(low, "pwsh") || strings.HasPrefix(low, "chcp ") || strings.HasPrefix(low, "cmd ") {
+		parts := strings.Split(s, "\n")
+		cleaned := make([]string, 0, len(parts))
+		for _, p := range parts {
+			t := strings.TrimSpace(p)
+			if t != "" {
+				cleaned = append(cleaned, t)
+			}
+		}
+		return strings.Join(cleaned, " ")
+	}
+	return s
+}
+
 func (s *Service) probeTestEnvAsync(tenantID, projectID, reqID uint64) {
-	waits := []time.Duration{3 * time.Second, 3 * time.Second, 4 * time.Second}
+	waits := []time.Duration{
+		3 * time.Second,
+		4 * time.Second,
+		5 * time.Second,
+		6 * time.Second,
+		8 * time.Second,
+		10 * time.Second,
+	}
 	for idx, d := range waits {
 		time.Sleep(d)
 		isLast := idx == len(waits)-1
@@ -682,7 +711,7 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 		time.Sleep(350 * time.Millisecond)
 	}
 	s.termHub.AppendOutput(tenantID, agentID, sessName, "\r\n[AI自动化开发平台] 执行停止测试环境命令\r\n")
-	cmd = strings.ReplaceAll(cmd, "{{workdir}}", proj.LocalWorkdir)
+	cmd = normalizePTYCommand(strings.ReplaceAll(cmd, "{{workdir}}", proj.LocalWorkdir))
 	if !strings.HasSuffix(cmd, "\r") && !strings.HasSuffix(cmd, "\n") {
 		cmd += "\r"
 	}
