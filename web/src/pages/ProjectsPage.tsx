@@ -31,6 +31,7 @@ import {
   IconBranch,
   IconChevronDown,
   IconChevronUp,
+  IconCloud,
   IconDelete,
   IconDesktop,
   IconEdit,
@@ -116,10 +117,12 @@ export const ProjectsPage: React.FC = () => {
   const [code, setCode] = useState('');
   const [desc, setDesc] = useState('');
   const [repoMode, setRepoMode] = useState<'single' | 'multi'>('single');
+  const [sourceMode, setSourceMode] = useState<'remote_git' | 'local_only'>('remote_git');
   const [gitUrl, setGitUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [workdir, setWorkdir] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState('');
+  const [showTestEnvConfig, setShowTestEnvConfig] = useState(false);
   const [agentOptions, setAgentOptions] = useState<
     { agent_id: string; name: string; hostname: string; os: string; online: boolean }[]
   >([]);
@@ -306,10 +309,12 @@ export const ProjectsPage: React.FC = () => {
   const openCreate = () => {
     setEditing(null);
     setShowAdvancedFlow(false);
+    setShowTestEnvConfig(false);
     setName('');
     setCode('');
     setDesc('');
     setRepoMode('single');
+    setSourceMode('remote_git');
     setGitUrl('');
     setBranch('main');
     setWorkdir('');
@@ -346,11 +351,22 @@ export const ProjectsPage: React.FC = () => {
     setName(p.name);
     setCode(p.code);
     setDesc(p.description);
-    setRepoMode(p.repo_mode === 'multi' || (p.repo_count || 0) > 0 ? 'multi' : 'single');
+    const nextRepoMode = p.repo_mode === 'multi' || (p.repo_count || 0) > 0 ? 'multi' : 'single';
+    const nextSourceMode: 'remote_git' | 'local_only' =
+      p.source_mode === 'remote_git' || p.source_mode === 'local_only'
+        ? p.source_mode
+        : p.git_url
+          ? 'remote_git'
+          : nextRepoMode === 'multi' && (p.repo_count || 0) > 0
+            ? 'remote_git'
+            : 'local_only';
+    setRepoMode(nextRepoMode);
+    setSourceMode(nextSourceMode);
     setGitUrl(p.git_url);
     setBranch(p.default_branch || 'main');
     setWorkdir(p.local_workdir || '');
     setPreferredAgentId(p.preferred_agent_id || '');
+    setShowTestEnvConfig(Boolean(p.test_env_url || p.test_start_cmd || p.preferred_agent_id));
     setInitMemberIds([]);
     setInitMemberRoleId(0);
     setRepoInitMsg('');
@@ -382,12 +398,22 @@ export const ProjectsPage: React.FC = () => {
       Toast.warning('请填写项目名称');
       return;
     }
+    if (repoMode === 'single' && sourceMode === 'remote_git' && !gitUrl.trim()) {
+      Toast.warning('单仓远端 Git 模式请填写远端 Git 仓库地址（若暂未托管远端，请切换为「仅本地目录开发」）');
+      return;
+    }
+    if (sourceMode === 'local_only' && !workdir.trim()) {
+      Toast.warning(repoMode === 'multi' ? '仅本地多仓模式请填写本地多仓总父目录' : '仅本地目录模式请填写本地代码目录');
+      return;
+    }
+    const effectiveGitUrl = repoMode === 'single' && sourceMode === 'remote_git' ? gitUrl.trim() : '';
     const payload = {
       name: name.trim(),
       code: code.trim(),
       description: desc.trim(),
       repo_mode: repoMode,
-      git_url: gitUrl.trim(),
+      source_mode: sourceMode,
+      git_url: effectiveGitUrl,
       default_branch: branch.trim() || 'main',
       local_workdir: workdir.trim(),
       preferred_agent_id: preferredAgentId,
@@ -815,7 +841,19 @@ export const ProjectsPage: React.FC = () => {
           <div className="proj-card-grid">
             {items.map((r) => {
               const testMeta = r.test_status ? TEST_STATUS_META[r.test_status] : undefined;
-              const repoDisplay = r.git_url || r.local_workdir || '未配置代码仓库 / 本地目录';
+              const isMulti = r.repo_mode === 'multi' || (r.repo_count || 0) > 0;
+              const isRemoteGit =
+                r.source_mode === 'remote_git' ||
+                (r.source_mode !== 'local_only' && (!!r.git_url || (isMulti && (r.repo_count || 0) > 0)));
+              const sourceDetail = isMulti
+                ? isRemoteGit
+                  ? (r.repo_count || 0) > 0
+                    ? `共 ${r.repo_count} 个独立子仓（按子仓维护 Git）`
+                    : '待在「工作区与仓库」导入或添加子仓'
+                  : r.local_workdir || '未填写本地总父目录'
+                : isRemoteGit
+                  ? r.git_url || '未填写远端 Git 地址'
+                  : r.local_workdir || '未填写本地代码目录';
               return (
                 <div key={r.id} className="proj-card">
                   {/* Card Header: Name on Left, Statuses cleanly separated on Right */}
@@ -868,31 +906,49 @@ export const ProjectsPage: React.FC = () => {
                     {r.description || '暂无项目简介，可在「编辑」中补充项目说明与开发规范'}
                   </div>
 
-                  {/* Separated Repo & Branch & Per-Developer Workspace Info Box */}
+                  {/* Clean 2-Layer Summary: Project Source Definition vs My Local Workspace */}
                   <div className="proj-card-meta-box">
                     <div className="proj-meta-row">
                       <span className="proj-meta-label">
-                        <IconFolder size="small" /> {r.git_url ? '远端仓库' : '默认目录'}
+                        {isRemoteGit ? <IconCloud size="small" /> : <IconFolder size="small" />}
+                        {isMulti ? '多仓源码' : isRemoteGit ? '远端 Git' : '本地目录'}
                       </span>
-                      <Tooltip content={repoDisplay}>
-                        <span className="proj-meta-value mono">{repoDisplay}</span>
-                      </Tooltip>
+                      <Space spacing={5} style={{ minWidth: 0, justifyContent: 'flex-end' }}>
+                        <Tag size="small" color={isRemoteGit ? 'blue' : 'orange'} type="light" style={{ flexShrink: 0 }}>
+                          {isRemoteGit ? '团队远端 Git' : '仅本地目录'}
+                        </Tag>
+                        {!isMulti && (
+                          <Tag size="small" color="cyan" type="light" style={{ flexShrink: 0 }}>
+                            {r.default_branch || 'main'}
+                          </Tag>
+                        )}
+                        <Tooltip content={sourceDetail}>
+                          <span className="proj-meta-value mono">{sourceDetail}</span>
+                        </Tooltip>
+                      </Space>
                     </div>
                     <div className="proj-meta-row">
                       <span className="proj-meta-label">
-                        <IconDesktop size="small" /> 我的工作区
+                        <IconDesktop size="small" /> 我的本机
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, justifyContent: 'flex-end' }}>
+                      <Space spacing={5} style={{ minWidth: 0, justifyContent: 'flex-end' }}>
                         {r.my_workspace_dir ? (
-                          <Tooltip content={`节点：${r.my_workspace_agent_name || r.my_workspace_agent_id}（${r.my_workspace_agent_online ? '在线' : '离线'}） · 目录：${r.my_workspace_dir} · 点击修改`}>
-                            <span
-                              className="proj-meta-value mono"
-                              style={{ cursor: 'pointer', color: 'var(--semi-color-primary)' }}
-                              onClick={() => setWorkspaceProj(r)}
-                            >
-                              {r.my_workspace_dir}
-                            </span>
-                          </Tooltip>
+                          <>
+                            {r.my_workspace_agent_id && (
+                              <Tag size="small" color={r.my_workspace_agent_online ? 'green' : 'red'} type="light" style={{ flexShrink: 0 }}>
+                                {r.my_workspace_agent_name || r.my_workspace_agent_id} ({r.my_workspace_agent_online ? '在线' : '离线'})
+                              </Tag>
+                            )}
+                            <Tooltip content={`我的工作区目录：${r.my_workspace_dir} · 点击修改或同步`}>
+                              <span
+                                className="proj-meta-value mono"
+                                style={{ cursor: 'pointer', color: 'var(--semi-color-primary)' }}
+                                onClick={() => setWorkspaceProj(r)}
+                              >
+                                {r.my_workspace_dir}
+                              </span>
+                            </Tooltip>
+                          </>
                         ) : (
                           <Typography.Text
                             link
@@ -900,43 +956,18 @@ export const ProjectsPage: React.FC = () => {
                             style={{ cursor: 'pointer', fontSize: 12 }}
                             onClick={() => setWorkspaceProj(r)}
                           >
-                            未绑定（使用默认 · 点击绑定本机目录）
+                            未绑定本机目录 → 去绑定
                           </Typography.Text>
-                        )}
-                      </div>
-                    </div>
-                    <div className="proj-meta-row">
-                      <span className="proj-meta-label">
-                        <IconBranch size="small" /> 分支 / 节点
-                      </span>
-                      <Space spacing={5} wrap style={{ justifyContent: 'flex-end', minWidth: 0 }}>
-                        <Tag size="small" color="cyan" type="light">
-                          {r.default_branch || 'main'}
-                        </Tag>
-                        {r.my_workspace_agent_id ? (
-                          <Tooltip content={`我的工作区节点：${r.my_workspace_agent_name || r.my_workspace_agent_id}（${r.my_workspace_agent_online ? '在线' : '离线'}）`}>
-                            <Tag size="small" color={r.my_workspace_agent_online ? 'green' : 'red'} type="light">
-                              我的节点: {r.my_workspace_agent_name || r.my_workspace_agent_id} ({r.my_workspace_agent_online ? '在线' : '离线'})
-                            </Tag>
-                          </Tooltip>
-                        ) : (
-                          r.preferred_agent_id && (
-                            <Tooltip content={`项目默认节点：${r.preferred_agent_name || r.preferred_agent_id}（${r.preferred_agent_online ? '在线' : '离线'}）`}>
-                              <Tag size="small" color={r.preferred_agent_online ? 'green' : 'red'} type="light">
-                                默认节点: {r.preferred_agent_name || r.preferred_agent_id} ({r.preferred_agent_online ? '在线' : '离线'})
-                              </Tag>
-                            </Tooltip>
-                          )
                         )}
                         {(r.workspace_count || 0) > 0 && (
                           <Tag
                             size="small"
                             color="indigo"
                             type="light"
-                            style={{ cursor: 'pointer' }}
+                            style={{ cursor: 'pointer', flexShrink: 0 }}
                             onClick={() => setWorkspaceProj(r)}
                           >
-                            工作区 {r.workspace_count} 人
+                            {r.workspace_count} 人已绑
                           </Tag>
                         )}
                       </Space>
@@ -1301,108 +1332,253 @@ export const ProjectsPage: React.FC = () => {
             <div style={{ fontSize: 12, marginBottom: 4 }}>项目描述</div>
             <TextArea rows={2} value={desc} onChange={setDesc} />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>代码仓库组织模式</div>
-              <Select
-                style={{ width: '100%' }}
-                value={repoMode}
-                onChange={(v) => setRepoMode(v === 'multi' ? 'multi' : 'single')}
-                optionList={[
-                  { value: 'single', label: '单代码仓库 / Monorepo' },
-                  { value: 'multi', label: '多独立仓库 (Multi-Repo 集群)' },
-                ]}
-              />
+          {/* Clean 2x2 Project Codebase Definition (Team Shared; personal local dirs live in "我的工作区") */}
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              background: 'var(--semi-color-fill-0)',
+              border: '1px solid var(--semi-color-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>代码工程与源码来源（全项目公共定义）</span>
+              <Typography.Text type="tertiary" size="small">
+                研发各自电脑的本地目录与节点在「我的工作区」中单独绑定
+              </Typography.Text>
             </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>
-                {repoMode === 'multi' ? '总工作区说明 / 主仓库 Git 地址（可选）' : '远端 Git 仓库地址（全团队共享真相源，支持 GitHub/GitLab/Gitee）'}
+
+            {/* Step 1 & Step 2 Segmented Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 6, color: 'var(--semi-color-text-1)' }}>
+                  ① 工程结构
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {[
+                    {
+                      key: 'single' as const,
+                      title: '单代码仓库',
+                      desc: '1 个仓库（含 Monorepo）',
+                      icon: <IconBranch style={{ color: '#2563eb', flexShrink: 0 }} />,
+                    },
+                    {
+                      key: 'multi' as const,
+                      title: '多独立仓库',
+                      desc: '多个独立子仓集群',
+                      icon: <IconFolder style={{ color: '#7c3aed', flexShrink: 0 }} />,
+                    },
+                  ].map((opt) => {
+                    const active = repoMode === opt.key;
+                    return (
+                      <div
+                        key={opt.key}
+                        onClick={() => setRepoMode(opt.key)}
+                        style={{
+                          cursor: 'pointer',
+                          padding: '9px 10px',
+                          borderRadius: 8,
+                          border: active ? '1.5px solid var(--semi-color-primary)' : '1px solid var(--semi-color-border)',
+                          background: active ? 'var(--semi-color-primary-light-default)' : 'var(--semi-color-bg-1)',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12.5 }}>
+                          {opt.icon}
+                          <span>{opt.title}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3, lineHeight: 1.35 }}>
+                          {opt.desc}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <Input
-                value={gitUrl}
-                onChange={setGitUrl}
-                placeholder={repoMode === 'multi' ? '多仓库模式下在「治理与发布 → 多仓库」管理各子仓 Git 地址' : 'https://git.example.com/group/repo.git 或 git@github.com:org/repo.git'}
-              />
-            </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>
-                {repoMode === 'multi' ? '公共/兜底多仓库总父目录（各研发可在「工作区」各自绑定）' : '公共测试 / 兜底代码目录（可选；各研发可在「工作区」绑定本机目录）'}
+
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 500, marginBottom: 6, color: 'var(--semi-color-text-1)' }}>
+                  ② 源码协作方式
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {[
+                    {
+                      key: 'remote_git' as const,
+                      title: '远端 Git',
+                      badge: '推荐',
+                      desc: '团队共用 Git 协同拉推',
+                      icon: <IconCloud style={{ color: '#0d9488', flexShrink: 0 }} />,
+                    },
+                    {
+                      key: 'local_only' as const,
+                      title: '仅本地目录',
+                      badge: '',
+                      desc: '暂未托管远端，本机直跑',
+                      icon: <IconDesktop style={{ color: '#d97706', flexShrink: 0 }} />,
+                    },
+                  ].map((opt) => {
+                    const active = sourceMode === opt.key;
+                    return (
+                      <div
+                        key={opt.key}
+                        onClick={() => setSourceMode(opt.key)}
+                        style={{
+                          cursor: 'pointer',
+                          padding: '9px 10px',
+                          borderRadius: 8,
+                          border: active ? '1.5px solid var(--semi-color-primary)' : '1px solid var(--semi-color-border)',
+                          background: active ? 'var(--semi-color-primary-light-default)' : 'var(--semi-color-bg-1)',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12.5, whiteSpace: 'nowrap' }}>
+                            {opt.icon}
+                            <span>{opt.title}</span>
+                          </span>
+                          {opt.badge && (
+                            <Tag size="small" color="teal" type="light" style={{ flexShrink: 0 }}>
+                              {opt.badge}
+                            </Tag>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3, lineHeight: 1.35 }}>
+                          {opt.desc}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <Input
-                value={workdir}
-                onChange={(v) => {
-                  setWorkdir(v);
-                  setRepoInitMsg('');
-                }}
-                placeholder={repoMode === 'multi' ? '如：E:\\git\\rayall（扫描时自动识别底下全部 .git 子仓库）' : '如：/data/projects/smart-cs 或 E:\\git\\smart-cs'}
-              />
             </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>默认分支（单仓生效）</div>
-              <Input value={branch} onChange={setBranch} placeholder="main" />
-            </div>
-          </div>
-          <div>
-            <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试 / 兜底执行节点（可选；优先使用各研发「我的工作区」绑定节点）</div>
-            <Select
-              style={{ width: '100%' }}
-              value={preferredAgentId}
-              onChange={(v) => setPreferredAgentId(String(v || ''))}
-              optionList={[
-                { value: '', label: '自动调度（任选在线节点）' },
-                ...agentOptions.map((a) => ({
-                  value: a.agent_id,
-                  label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
-                })),
-              ]}
-            />
-          </div>
-          {repoMode === 'single' && workdir.trim() && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 8,
-                padding: '8px 12px',
-                borderRadius: 8,
-                background: 'var(--semi-color-fill-0)',
-              }}
-            >
-              <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
-                {repoInitMsg || '若该目录尚不存在或未执行 git init，点击右侧按钮可直接在在线节点自动创建目录并初始化 Git 仓库'}
+
+            {/* Dynamic Fields Strictly Matching Selected 2x2 Combination */}
+            {repoMode === 'single' && sourceMode === 'remote_git' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '2.4fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>远端 Git 仓库地址 *</div>
+                    <Input
+                      prefix={<IconCloud />}
+                      value={gitUrl}
+                      onChange={setGitUrl}
+                      placeholder="https://git.example.com/org/repo.git 或 git@github.com:org/repo.git"
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>主干分支</div>
+                    <Input prefix={<IconBranch />} value={branch} onChange={setBranch} placeholder="main" />
+                  </div>
+                </div>
+                <Typography.Text type="tertiary" size="small">
+                  无需在此填写个人电脑目录 —— 项目建好后，每位研发在「我的工作区」绑定自己的本机路径并一键 Clone 即可开工。
+                </Typography.Text>
               </div>
-              <Button
-                size="small"
-                theme="light"
-                type="primary"
-                icon={<IconBranch />}
-                loading={initializingRepo}
-                onClick={async () => {
-                  setInitializingRepo(true);
-                  try {
-                    const res = await api.initProjectLocalRepo({
-                      project_id: editing?.id,
-                      local_workdir: workdir.trim(),
-                      default_branch: branch.trim() || 'main',
-                      project_name: name.trim(),
-                      git_url: gitUrl.trim(),
-                      preferred_agent_id: preferredAgentId,
-                    });
-                    setRepoInitMsg(res.message || `已初始化分支 ${res.branch}`);
-                    Toast.success(res.message || '本地 Git 仓库已就绪');
-                  } finally {
-                    setInitializingRepo(false);
-                  }
-                }}
-              >
-                一键创建并初始化 Git 仓库
-              </Button>
-            </div>
-          )}
+            )}
+
+            {repoMode === 'single' && sourceMode === 'local_only' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '2.4fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地代码目录 *</div>
+                    <Input
+                      prefix={<IconFolder />}
+                      value={workdir}
+                      onChange={(v) => {
+                        setWorkdir(v);
+                        setRepoInitMsg('');
+                      }}
+                      placeholder="如：E:\git\device-booking 或 /Users/me/code/app"
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>默认分支</div>
+                    <Input prefix={<IconBranch />} value={branch} onChange={setBranch} placeholder="main" />
+                  </div>
+                </div>
+                {workdir.trim() && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'var(--semi-color-bg-1)',
+                      border: '1px solid var(--semi-color-border)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
+                      {repoInitMsg || '目录不存在或尚未 git init 时，可直接在在线节点一键创建目录并初始化本地 Git 仓库'}
+                    </div>
+                    <Button
+                      size="small"
+                      theme="light"
+                      type="primary"
+                      icon={<IconBranch />}
+                      loading={initializingRepo}
+                      onClick={async () => {
+                        setInitializingRepo(true);
+                        try {
+                          const res = await api.initProjectLocalRepo({
+                            project_id: editing?.id,
+                            local_workdir: workdir.trim(),
+                            default_branch: branch.trim() || 'main',
+                            project_name: name.trim(),
+                            git_url: '',
+                            preferred_agent_id: preferredAgentId,
+                          });
+                          setRepoInitMsg(res.message || `已初始化分支 ${res.branch}`);
+                          Toast.success(res.message || '本地 Git 仓库已就绪');
+                        } finally {
+                          setInitializingRepo(false);
+                        }
+                      }}
+                    >
+                      一键创建并初始化 Git
+                    </Button>
+                  </div>
+                )}
+                <Typography.Text type="tertiary" size="small">
+                  适合原型或单人本机开发；后续托管到 GitLab / GitHub 后，随时编辑切换为「公用远端 Git」即可升级为多人跨机协同。
+                </Typography.Text>
+              </div>
+            )}
+
+            {repoMode === 'multi' && sourceMode === 'remote_git' && (
+              <Banner
+                type="info"
+                fullMode={false}
+                closeIcon={null}
+                description="多仓库远端协同模式下，各子仓拥有独立的远端 Git 地址与主干分支，此处无需填写单一仓库或分支。保存项目后前往【工作区与仓库】添加子仓（或从本机父目录一键扫描导入），每位研发只需在「我的工作区」绑定各自的本机父目录即可一键同步全部子仓。"
+              />
+            )}
+
+            {repoMode === 'multi' && sourceMode === 'local_only' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地多仓库总父目录 *</div>
+                  <Input
+                    prefix={<IconFolder />}
+                    value={workdir}
+                    onChange={(v) => {
+                      setWorkdir(v);
+                      setRepoInitMsg('');
+                    }}
+                    placeholder="如：E:\git\rayall（建完后可在「工作区与仓库」一键扫描底下全部 .git 子仓导入）"
+                  />
+                </div>
+                <Typography.Text type="tertiary" size="small">
+                  各子仓分支在【工作区与仓库】按子仓分别自动识别，无需在此指定单一默认分支。
+                </Typography.Text>
+              </div>
+            )}
+          </div>
           {!editing && allCandidateUsers.length > 0 && (
             <div style={{ padding: 10, borderRadius: 8, background: 'var(--semi-color-fill-0)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12, fontWeight: 600 }}>初始项目成员配置（创建人自动为项目负责人，可选同步拉入协作人员）</div>
@@ -1609,36 +1785,86 @@ export const ProjectsPage: React.FC = () => {
             style={{
               marginTop: 4,
               padding: 12,
-              borderRadius: 8,
+              borderRadius: 10,
               background: 'var(--semi-color-fill-0)',
+              border: '1px solid var(--semi-color-border)',
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 600 }}>测试环境自动启动与健康探测配置</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址</div>
-                <Input value={testEnvUrl} onChange={setTestEnvUrl} placeholder="http://127.0.0.1:9000/login" />
-              </div>
-              <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址）</div>
-                <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder="http://127.0.0.1:9000/login" />
-              </div>
-              <div>
-                <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（可选）</div>
-                <Input value={testSessionName} onChange={setTestSessionName} placeholder="ai-im-test" />
-              </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <Space spacing={6}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>测试环境自动启动与健康探测配置（可选）</span>
+                {(testEnvUrl || testStartCmd) && (
+                  <Tag size="small" color="green" type="light">
+                    已配置
+                  </Tag>
+                )}
+              </Space>
+              <Button
+                size="small"
+                theme="borderless"
+                icon={showTestEnvConfig ? <IconChevronUp /> : <IconChevronDown />}
+                onClick={() => setShowTestEnvConfig((v) => !v)}
+              >
+                {showTestEnvConfig ? '收起测试环境配置' : '展开配置测试环境'}
+              </Button>
             </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（支持 {'{{workdir}}'} 变量，建议后台启动）</div>
-              <TextArea rows={2} value={testStartCmd} onChange={setTestStartCmd} placeholder="chcp 65001 >nul && powershell ..." />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境停止命令（可选）</div>
-              <TextArea rows={2} value={testStopCmd} onChange={setTestStopCmd} placeholder="chcp 65001 >nul && powershell ..." />
-            </div>
+            <Collapsible isOpen={showTestEnvConfig}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: sourceMode === 'remote_git' ? '1fr 1fr' : '1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试服务执行节点（可选，留空走触发者本人节点）</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={preferredAgentId}
+                      onChange={(v) => setPreferredAgentId(String(v || ''))}
+                      optionList={[
+                        { value: '', label: '默认使用触发者本人在线节点' },
+                        ...agentOptions.map((a) => ({
+                          value: a.agent_id,
+                          label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  {sourceMode === 'remote_git' && (
+                    <div>
+                      <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试机代码目录（可选，留空走研发工作区目录）</div>
+                      <Input
+                        prefix={<IconFolder />}
+                        value={workdir}
+                        onChange={setWorkdir}
+                        placeholder="如：/opt/test-apps/repo（仅固定公共测试机时需要填写）"
+                      />
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址</div>
+                    <Input value={testEnvUrl} onChange={setTestEnvUrl} placeholder="http://127.0.0.1:9000/login" />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址）</div>
+                    <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder="http://127.0.0.1:9000/login" />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（可选）</div>
+                    <Input value={testSessionName} onChange={setTestSessionName} placeholder="ai-im-test" />
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（支持 {'{{workdir}}'} 变量，建议后台启动）</div>
+                  <TextArea rows={2} value={testStartCmd} onChange={setTestStartCmd} placeholder="chcp 65001 >nul && powershell ..." />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境停止命令（可选）</div>
+                  <TextArea rows={2} value={testStopCmd} onChange={setTestStopCmd} placeholder="chcp 65001 >nul && powershell ..." />
+                </div>
+              </div>
+            </Collapsible>
           </div>
           <div>
             <div style={{ fontSize: 12, marginBottom: 4 }}>项目级开发规范 / 架构约束（自动注入到每次 AI 工作流 Prompt）</div>

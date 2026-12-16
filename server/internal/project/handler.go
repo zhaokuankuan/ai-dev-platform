@@ -321,6 +321,7 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		}
 		hydrateProjectFields(&proj)
 		proj.RepoMode = normalizeRepoMode(proj.RepoMode, int(repoCnt))
+		proj.SourceMode = normalizeSourceMode(proj.SourceMode, proj.RepoMode, proj.GitURL, repoCnt)
 		canAssignMember := h.authSvc.HasProjectPerm(p, proj.ID, auth.PermProjectAssignMember)
 		canEdit := h.authSvc.HasProjectPerm(p, proj.ID, auth.PermProjectEdit) || proj.CreatedBy == p.User.ID
 		canManage := canEdit || canAssignMember || h.authSvc.HasAnyProjectPerm(
@@ -371,6 +372,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		Code               string `json:"code"`
 		Description        string `json:"description"`
 		RepoMode           string `json:"repo_mode"`
+		SourceMode         string `json:"source_mode"`
 		GitURL             string `json:"git_url"`
 		DefaultBranch      string `json:"default_branch"`
 		LocalWorkdir       string `json:"local_workdir"`
@@ -432,13 +434,16 @@ func (h *Handler) CreateProject(c *gin.Context) {
 			wfBindJSON = string(b)
 		}
 	}
+	repoMode := normalizeRepoMode(req.RepoMode, 0)
+	sourceMode := normalizeSourceMode(req.SourceMode, repoMode, req.GitURL, 0)
 	proj := model.Project{
 		TenantID:                p.User.TenantID,
 		Name:                    strings.TrimSpace(req.Name),
 		Code:                    strings.TrimSpace(req.Code),
 		Description:             strings.TrimSpace(req.Description),
 		Status:                  model.ProjectStatusActive,
-		RepoMode:                normalizeRepoMode(req.RepoMode, 0),
+		RepoMode:                repoMode,
+		SourceMode:              sourceMode,
 		GitURL:                  strings.TrimSpace(req.GitURL),
 		DefaultBranch:           branch,
 		LocalWorkdir:            strings.TrimSpace(req.LocalWorkdir),
@@ -557,11 +562,27 @@ func hydrateProjectFields(proj *model.Project) {
 		return
 	}
 	proj.QAGateMode = normalizeQAGateMode(proj.QAGateMode, proj.AutoSmokeTest)
+	proj.SourceMode = normalizeSourceMode(proj.SourceMode, proj.RepoMode, proj.GitURL, 0)
 	if strings.TrimSpace(proj.WorkflowBindingsJSON) != "" {
 		var m map[string]uint64
 		if json.Unmarshal([]byte(proj.WorkflowBindingsJSON), &m) == nil && len(m) > 0 {
 			proj.WorkflowBindings = m
 		}
+	}
+}
+
+func normalizeSourceMode(mode, repoMode, gitURL string, repoCount int64) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "remote_git", "local_only":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		if strings.TrimSpace(gitURL) != "" {
+			return "remote_git"
+		}
+		if strings.TrimSpace(repoMode) == "multi" && repoCount > 0 {
+			return "remote_git"
+		}
+		return "local_only"
 	}
 }
 
@@ -621,6 +642,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		Code               *string `json:"code"`
 		Description        *string `json:"description"`
 		RepoMode           *string `json:"repo_mode"`
+		SourceMode         *string `json:"source_mode"`
 		GitURL             *string `json:"git_url"`
 		DefaultBranch      *string `json:"default_branch"`
 		LocalWorkdir       *string `json:"local_workdir"`
@@ -662,6 +684,12 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.RepoMode != nil && (strings.TrimSpace(*req.RepoMode) == "single" || strings.TrimSpace(*req.RepoMode) == "multi") {
 		proj.RepoMode = strings.TrimSpace(*req.RepoMode)
+	}
+	if req.SourceMode != nil {
+		sm := strings.ToLower(strings.TrimSpace(*req.SourceMode))
+		if sm == "remote_git" || sm == "local_only" {
+			proj.SourceMode = sm
+		}
 	}
 	if req.GitURL != nil {
 		proj.GitURL = strings.TrimSpace(*req.GitURL)

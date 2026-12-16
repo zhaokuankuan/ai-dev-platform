@@ -146,6 +146,7 @@ export interface ProjectItem {
   description: string;
   status: number;
   repo_mode?: 'single' | 'multi' | string;
+  source_mode?: 'remote_git' | 'local_only' | string;
   repo_count?: number;
   git_url: string;
   default_branch: string;
@@ -273,6 +274,7 @@ export interface ProjectWorkspacesResponse {
   project_id: number;
   project_name: string;
   repo_mode: string;
+  source_mode?: 'remote_git' | 'local_only' | string;
   git_url: string;
   default_branch: string;
   default_agent_id: string;

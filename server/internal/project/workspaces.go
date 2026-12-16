@@ -174,10 +174,12 @@ func (h *Handler) ListWorkspaces(c *gin.Context) {
 		}
 	}
 
+	repoMode := normalizeRepoMode(proj.RepoMode, len(repos))
 	httpx.OK(c, gin.H{
 		"project_id":       proj.ID,
 		"project_name":     proj.Name,
-		"repo_mode":        normalizeRepoMode(proj.RepoMode, len(repos)),
+		"repo_mode":        repoMode,
+		"source_mode":      normalizeSourceMode(proj.SourceMode, repoMode, proj.GitURL, int64(len(repos))),
 		"git_url":          proj.GitURL,
 		"default_branch":   proj.DefaultBranch,
 		"default_agent_id": proj.PreferredAgentID,

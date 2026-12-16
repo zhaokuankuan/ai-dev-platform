@@ -117,6 +117,7 @@ type Project struct {
 	Description        string     `gorm:"type:text" json:"description"`
 	Status             int        `gorm:"not null;default:1" json:"status"` // 1 active, 2 archived
 	RepoMode           string     `gorm:"size:16;default:'single'" json:"repo_mode"` // single | multi
+	SourceMode         string     `gorm:"size:16;default:''" json:"source_mode"`    // remote_git | local_only
 	GitURL             string     `gorm:"size:512" json:"git_url"`
 	DefaultBranch      string     `gorm:"size:64;default:'main'" json:"default_branch"`
 	LocalWorkdir       string     `gorm:"size:512" json:"local_workdir"`

@@ -96,6 +96,10 @@ export const ProjectWorkspacePanel: React.FC<PanelProps> = ({ projectId, onChang
   }, [load]);
 
   const isMulti = data?.repo_mode === 'multi' || (data?.repo_count || 0) > 0;
+  const isRemoteGit =
+    data?.source_mode === 'remote_git' ||
+    (data?.source_mode !== 'local_only' &&
+      (!!data?.git_url || (isMulti && (data?.repos || []).some((r) => !!r.git_url))));
 
   const handleSave = async () => {
     if (!agentId.trim()) {
@@ -199,39 +203,51 @@ export const ProjectWorkspacePanel: React.FC<PanelProps> = ({ projectId, onChang
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <Space spacing={6}>
-            <IconCloud />
-            <b>团队共享远端 Git 真相源</b>
+          <Space spacing={6} wrap>
+            {isRemoteGit ? <IconCloud /> : <IconFolder />}
+            <b>项目源码定义（全项目公共）</b>
             <Tag size="small" color={isMulti ? 'indigo' : 'blue'} type="light">
-              {isMulti ? `多仓库 · ${data.repo_count} 仓` : '单代码仓库'}
+              {isMulti ? `多独立仓库 · ${data.repo_count} 仓` : '单代码仓库'}
             </Tag>
-            <Tag size="small" color="cyan" type="light" prefixIcon={<IconBranch />}>
-              {data.default_branch || 'main'}
+            <Tag size="small" color={isRemoteGit ? 'teal' : 'orange'} type="light">
+              {isRemoteGit ? '公用远端 Git 协同' : '仅本地目录开发'}
             </Tag>
+            {!isMulti && (
+              <Tag size="small" color="cyan" type="light" prefixIcon={<IconBranch />}>
+                {data.default_branch || 'main'}
+              </Tag>
+            )}
           </Space>
           <Button size="small" theme="borderless" icon={<IconRefresh />} onClick={load} loading={loading}>
             刷新状态
           </Button>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--semi-color-text-1)' }}>
-          <span style={{ color: 'var(--semi-color-text-2)' }}>远端地址：</span>
-          {data.git_url ? (
-            <Typography.Text copyable style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 }}>
-              {data.git_url}
-            </Typography.Text>
-          ) : isMulti ? (
-            <Typography.Text type="secondary" size="small">
-              各子仓库独立维护 Git 远端地址（共 {data.repo_count} 个子仓，支持一键批量克隆/同步）
-            </Typography.Text>
-          ) : (
-            <Typography.Text type="warning" size="small">
-              项目尚未填写远端 Git 地址（若需跨机拉取/推送，请在「编辑项目」中补充 Git URL）
-            </Typography.Text>
-          )}
-        </div>
-        {data.default_workdir && (
+        {isRemoteGit ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--semi-color-text-1)' }}>
+            <span style={{ color: 'var(--semi-color-text-2)' }}>远端 Git：</span>
+            {data.git_url ? (
+              <Typography.Text copyable style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 }}>
+                {data.git_url}
+              </Typography.Text>
+            ) : isMulti ? (
+              <Typography.Text type="secondary" size="small">
+                各子仓库独立维护远端 Git 地址（共 {data.repo_count} 个子仓，支持一键批量克隆/同步）
+              </Typography.Text>
+            ) : (
+              <Typography.Text type="warning" size="small">
+                尚未填写远端 Git 地址（请在「编辑项目」中补充）
+              </Typography.Text>
+            )}
+          </div>
+        ) : (
           <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
-            公共测试 / 兜底目录：<span style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}>{data.default_workdir}</span>
+            当前项目为「仅本地目录开发」模式，未托管远端 Git
+            {data.default_workdir ? (
+              <>
+                {' '}· 项目默认目录：<span style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}>{data.default_workdir}</span>
+              </>
+            ) : null}
+            （后续如需团队跨机协作，管理员可在「编辑项目」切换为公用远端 Git）
           </div>
         )}
       </div>
@@ -326,44 +342,48 @@ export const ProjectWorkspacePanel: React.FC<PanelProps> = ({ projectId, onChang
             </div>
           )}
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, paddingTop: 2 }}>
-            <Space spacing={8}>
-              <Switch checked={autoSyncGit} onChange={setAutoSyncGit} size="small" />
-              <Tooltip content="每次启动工作流建分支/Worktree 前，自动 git fetch origin 并基于 origin/默认分支 切出需求分支，避免基于旧代码开发">
-                <span style={{ fontSize: 12.5 }}>开工前自动拉取远端最新基线 (git fetch)</span>
-              </Tooltip>
-            </Space>
-            <Space spacing={8}>
-              <Switch checked={autoPushGit} onChange={setAutoPushGit} size="small" />
-              <Tooltip content="开发验收合并回默认分支后自动 git push origin，确保其他同事与公共测试环境立刻同步到最新代码">
-                <span style={{ fontSize: 12.5 }}>交付合并后自动推送远端 (git push)</span>
-              </Tooltip>
-            </Space>
-          </div>
+          {isRemoteGit && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, paddingTop: 2 }}>
+              <Space spacing={8}>
+                <Switch checked={autoSyncGit} onChange={setAutoSyncGit} size="small" />
+                <Tooltip content="每次启动工作流建分支/Worktree 前，自动 git fetch origin 并基于 origin/默认分支 切出需求分支，避免基于旧代码开发">
+                  <span style={{ fontSize: 12.5 }}>开工前自动拉取远端最新基线 (git fetch)</span>
+                </Tooltip>
+              </Space>
+              <Space spacing={8}>
+                <Switch checked={autoPushGit} onChange={setAutoPushGit} size="small" />
+                <Tooltip content="开发验收合并回默认分支后自动 git push origin，确保其他同事与公共测试环境立刻同步到最新代码">
+                  <span style={{ fontSize: 12.5 }}>交付合并后自动推送远端 (git push)</span>
+                </Tooltip>
+              </Space>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
             <Space wrap>
               <Button theme="solid" icon={<IconSave />} loading={saving} onClick={handleSave}>
                 保存我的工作区
               </Button>
-              <Tooltip
-                content={
-                  selectedAgent && !selectedAgent.online
-                    ? '所选节点当前离线，无法执行远程克隆/同步'
-                    : '目录不存在时自动 git clone 远端代码；已存在时自动 git fetch 并安全快进拉取默认分支'
-                }
-              >
-                <Button
-                  theme="light"
-                  type="secondary"
-                  icon={<IconSync />}
-                  loading={syncing}
-                  disabled={!agentId || !localWorkdir.trim() || (selectedAgent ? !selectedAgent.online : false)}
-                  onClick={handleSync}
+              {isRemoteGit && (
+                <Tooltip
+                  content={
+                    selectedAgent && !selectedAgent.online
+                      ? '所选节点当前离线，无法执行远程克隆/同步'
+                      : '目录不存在时自动 git clone 远端代码；已存在时自动 git fetch 并安全快进拉取默认分支'
+                  }
                 >
-                  {isMulti ? '一键克隆 / 同步全部子仓' : '一键克隆 / 同步远端代码'}
-                </Button>
-              </Tooltip>
+                  <Button
+                    theme="light"
+                    type="secondary"
+                    icon={<IconSync />}
+                    loading={syncing}
+                    disabled={!agentId || !localWorkdir.trim() || (selectedAgent ? !selectedAgent.online : false)}
+                    onClick={handleSync}
+                  >
+                    {isMulti ? '一键克隆 / 同步全部子仓' : '一键克隆 / 同步远端代码'}
+                  </Button>
+                </Tooltip>
+              )}
             </Space>
             {data.my_workspace && (
               <Popconfirm

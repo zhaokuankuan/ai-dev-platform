@@ -369,19 +369,37 @@ export const ProjectWorkspacePage: React.FC = () => {
                   <div style={{ marginTop: 4 }}>{project.description || '暂无描述'}</div>
                 </div>
                 <div>
-                  <Typography.Text type="tertiary" size="small">Git 仓库地址</Typography.Text>
-                  <div style={{ marginTop: 4, wordBreak: 'break-all' }}>
-                    {project.git_url ? <code>{project.git_url}</code> : '未配置（纯本地或多仓库模式）'}
+                  <Typography.Text type="tertiary" size="small">工程结构 & 源码模式</Typography.Text>
+                  <div style={{ marginTop: 4 }}>
+                    <Space wrap spacing={6}>
+                      <Tag size="small" color={isMultiRepo ? 'violet' : 'blue'} type="light">
+                        {isMultiRepo ? `多独立仓库 · ${project.repo_count || 0} 仓` : '单代码仓库'}
+                      </Tag>
+                      <Tag
+                        size="small"
+                        color={project.source_mode === 'remote_git' || !!project.git_url ? 'teal' : 'orange'}
+                        type="light"
+                      >
+                        {project.source_mode === 'remote_git' || !!project.git_url ? '公用远端 Git 协同' : '仅本地目录开发'}
+                      </Tag>
+                    </Space>
+                    {!isMultiRepo && project.git_url && (
+                      <div style={{ marginTop: 4, wordBreak: 'break-all', fontSize: 12 }}>
+                        <code>{project.git_url}</code>
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div>
-                  <Typography.Text type="tertiary" size="small">主干分支 / 测试地址</Typography.Text>
+                  <Typography.Text type="tertiary" size="small">{isMultiRepo ? '测试环境地址' : '主干分支 / 测试地址'}</Typography.Text>
                   <div style={{ marginTop: 4 }}>
                     <Space wrap spacing={6}>
-                      <Tag size="small" color="cyan" type="light">
-                        <IconBranch size="small" style={{ marginRight: 3 }} />
-                        {project.default_branch || 'main'}
-                      </Tag>
+                      {!isMultiRepo && (
+                        <Tag size="small" color="cyan" type="light">
+                          <IconBranch size="small" style={{ marginRight: 3 }} />
+                          {project.default_branch || 'main'}
+                        </Tag>
+                      )}
                       {project.test_env_url ? (
                         <a href={project.test_env_url} target="_blank" rel="noreferrer">
                           {project.test_env_url}
