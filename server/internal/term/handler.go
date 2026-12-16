@@ -383,8 +383,18 @@ func (h *Handler) browserWS(c *gin.Context) {
 	}
 	// Sync current session CLI state and active running preset to browser
 	var sess model.TermSession
-	if err := h.db.Where("agent_id = ? AND name = ?", agentID, sessName).First(&sess).Error; err == nil && sess.CLIState != "" {
-		_ = bc.sendJSON(map[string]any{"type": "cli_state", "state": sess.CLIState})
+	sessClosed := false
+	if err := h.db.Where("agent_id = ? AND name = ?", agentID, sessName).First(&sess).Error; err == nil {
+		if sess.Status == "closed" {
+			sessClosed = true
+			_ = bc.sendJSON(map[string]any{
+				"type": "pty_out",
+				"data": "\r\n\x1b[90m─── 会话已关闭（以上为历史执行日志只读回看；如需继续操作可点击右上角「重新打开」）───\x1b[0m\r\n",
+			})
+		}
+		if sess.CLIState != "" {
+			_ = bc.sendJSON(map[string]any{"type": "cli_state", "state": sess.CLIState})
+		}
 	}
 	if pid := h.hub.GetActivePreset(agentID, sessName); pid > 0 {
 		_ = bc.sendJSON(map[string]any{"type": "preset_state", "preset_id": pid, "running": true})
@@ -402,9 +412,19 @@ func (h *Handler) browserWS(c *gin.Context) {
 		}
 		switch msg.Type {
 		case "pty_in":
+			if sessClosed {
+				var cur model.TermSession
+				if err := h.db.Select("status").Where("agent_id = ? AND name = ?", agentID, sessName).First(&cur).Error; err == nil && cur.Status != "closed" {
+					sessClosed = false
+				} else {
+					continue
+				}
+			}
 			_ = h.hub.SendPTYInput(p.User.TenantID, agentID, sessName, msg.Data)
 		case "pty_resize":
-			_ = h.hub.ResizePTY(agentID, sessName, msg.Cols, msg.Rows)
+			if !sessClosed {
+				_ = h.hub.ResizePTY(agentID, sessName, msg.Cols, msg.Rows)
+			}
 		case "ping":
 			_ = bc.sendJSON(map[string]any{"type": "pong"})
 		}
@@ -743,7 +763,14 @@ func (h *Handler) enrichSessions(items []model.TermSession) {
 
 func (h *Handler) listSessions(c *gin.Context) {
 	p := auth.MustPrincipal(c)
-	q := h.db.Where("tenant_id = ? AND status != ?", p.User.TenantID, "closed")
+	q := h.db.Where("tenant_id = ?", p.User.TenantID)
+	statusFilter := strings.ToLower(strings.TrimSpace(c.Query("status")))
+	includeClosed := strings.ToLower(strings.TrimSpace(c.Query("include_closed")))
+	if statusFilter == "active" || includeClosed == "false" || includeClosed == "0" {
+		q = q.Where("status != ?", "closed")
+	} else if statusFilter == "closed" {
+		q = q.Where("status = ?", "closed")
+	}
 	if !canManageAllNodes(p) {
 		myAgents := h.ownedAgentIDs(p)
 		if len(myAgents) == 0 {
@@ -760,7 +787,7 @@ func (h *Handler) listSessions(c *gin.Context) {
 		q = q.Where("agent_id = ?", aid)
 	}
 	var items []model.TermSession
-	_ = q.Order("updated_at DESC").Find(&items).Error
+	_ = q.Order("CASE WHEN status = 'closed' THEN 1 ELSE 0 END ASC, updated_at DESC").Limit(100).Find(&items).Error
 	h.enrichSessions(items)
 	httpx.OK(c, gin.H{"items": items})
 }
@@ -824,8 +851,21 @@ func (h *Handler) restartSession(c *gin.Context) {
 		httpx.Forbidden(c, "无权操作他人名下的终端会话")
 		return
 	}
-	h.hub.ClearScreen(agentID, name)
+	var sess model.TermSession
+	err := h.db.Where("tenant_id = ? AND agent_id = ? AND name = ?", p.User.TenantID, agentID, name).First(&sess).Error
 	h.hub.SetActivePreset(agentID, name, 0)
+	if err == nil && sess.Status == "closed" {
+		// Reopen a previously closed session by recreating its PTY while keeping existing metadata
+		now := time.Now()
+		_, _ = h.hub.EnsureSession(p.User.TenantID, p.User.ID, sess.ProjectID, sess.RequirementID, agentID, name, sess.Workdir, sess.InitScript, nil)
+		_ = h.db.Model(&model.TermSession{}).
+			Where("agent_id = ? AND name = ?", agentID, name).
+			Updates(map[string]any{"status": "active", "cli_state": "idle", "cli_state_since": now}).Error
+		h.hub.AppendOutput(p.User.TenantID, agentID, name, "\r\n\x1b[36m[AI自动化开发平台] 会话已重新打开\x1b[0m\r\n")
+		httpx.OK(c, gin.H{"restarted": true, "reopened": true})
+		return
+	}
+	h.hub.ClearScreen(agentID, name)
 	_ = h.hub.SendFireAndForget(agentID, "session_restart", name, nil)
 	httpx.OK(c, gin.H{"restarted": true})
 }

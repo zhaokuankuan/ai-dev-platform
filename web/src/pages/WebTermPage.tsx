@@ -92,6 +92,14 @@ function psSingleQuote(val: string): string {
   return `'${val.replace(/'/g, "''")}'`;
 }
 
+function formatShortTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 type BusyAction = null | 'clear' | 'restart' | 'close' | 'pty_script' | 'test_start' | 'test_stop';
 type BuiltinKey = null | 'git_status' | 'auto_test' | 'view_logs';
 
@@ -108,6 +116,7 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
   const [pipeline, setPipeline] = useState<TermSession[]>([]);
   const [presets, setPresets] = useState<PresetItem[]>([]);
   const [activeSess, setActiveSess] = useState<TermSession | null>(null);
+  const [sessionFilter, setSessionFilter] = useState<'all' | 'active' | 'closed'>('all');
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
 
   // Mutual-exclusion action state
@@ -166,10 +175,25 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
     }
   }, [embeddedProjectId]);
 
-  const filteredSessions = useMemo(() => {
+  const projectScopedSessions = useMemo(() => {
     if (!embeddedProjectId || !onlyCurrentProject) return sessions;
     return sessions.filter((s) => s.project_id === embeddedProjectId);
   }, [sessions, embeddedProjectId, onlyCurrentProject]);
+
+  const activeSessionCount = useMemo(
+    () => projectScopedSessions.filter((s) => s.status !== 'closed').length,
+    [projectScopedSessions]
+  );
+  const closedSessionCount = useMemo(
+    () => projectScopedSessions.filter((s) => s.status === 'closed').length,
+    [projectScopedSessions]
+  );
+
+  const filteredSessions = useMemo(() => {
+    if (sessionFilter === 'active') return projectScopedSessions.filter((s) => s.status !== 'closed');
+    if (sessionFilter === 'closed') return projectScopedSessions.filter((s) => s.status === 'closed');
+    return projectScopedSessions;
+  }, [projectScopedSessions, sessionFilter]);
 
   const filteredPipeline = useMemo(() => {
     if (!embeddedProjectId || !onlyCurrentProject) return pipeline;
@@ -249,6 +273,14 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
 
   // Derived mutual-exclusion state flags
   const isSessionClosed = !activeSess || activeSess.status === 'closed';
+  const isSessionClosedRef = useRef(isSessionClosed);
+  useEffect(() => {
+    isSessionClosedRef.current = isSessionClosed;
+    if (termRef.current) {
+      termRef.current.options.disableStdin = isSessionClosed;
+      termRef.current.options.cursorBlink = !isSessionClosed;
+    }
+  }, [isSessionClosed]);
   const isCliBusy =
     !isSessionClosed &&
     !!activeSess &&
@@ -313,7 +345,9 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
     }
 
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: !isSessionClosedRef.current,
+      disableStdin: isSessionClosedRef.current,
+      scrollback: 5000,
       fontSize: 13,
       fontFamily: 'Consolas, "Cascadia Code", Menlo, monospace',
       theme: { background: '#111827', foreground: '#f3f4f6' },
@@ -363,7 +397,19 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
           }
         } else if (msg.type === 'session_closed') {
           clearPtyRunning();
-          Toast.info(msg.reason || '当前终端会话已自动关闭');
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.agent_id === activeAgentId && s.name === activeSessName
+                ? { ...s, status: 'closed', cli_state: 'done', active_run_id: 0 }
+                : s
+            )
+          );
+          setActiveSess((prev) =>
+            prev && prev.agent_id === activeAgentId && prev.name === activeSessName
+              ? { ...prev, status: 'closed', cli_state: 'done', active_run_id: 0 }
+              : prev
+          );
+          Toast.info(msg.reason || '当前终端会话已关闭（历史日志已保留）');
           loadAll();
         }
       } catch {
@@ -373,6 +419,7 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
     ws.onclose = () => setWsStatus('disconnected');
 
     const disp = term.onData((data) => {
+      if (isSessionClosedRef.current) return;
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'pty_in', data }));
       }
@@ -515,11 +562,14 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
 
   const handleRestartSession = async () => {
     if (!activeSess || isSessionCtrlLocked || isCliBusy || isPtyRunning) return;
+    const wasClosed = activeSess.status === 'closed';
     setBusyAction('restart');
     try {
       await v1Api.restartSession(activeSess.agent_id, activeSess.name);
-      termRef.current?.clear();
-      Toast.success('已发送终端重启指令');
+      if (!wasClosed) {
+        termRef.current?.clear();
+      }
+      Toast.success(wasClosed ? '已重新打开终端会话' : '已发送终端重启指令');
       await loadAll();
     } finally {
       setBusyAction(null);
@@ -531,8 +581,8 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
     setBusyAction('close');
     try {
       await v1Api.closeSession(activeSess.agent_id, activeSess.name);
-      Toast.success(`已关闭会话「${activeSess.display_name || activeSess.name}」`);
-      setActiveSess(null);
+      Toast.success(`已关闭会话「${activeSess.display_name || activeSess.name}」（执行痕迹已保留）`);
+      setActiveSess((prev) => (prev ? { ...prev, status: 'closed', cli_state: 'done', active_run_id: 0 } : prev));
       await loadAll();
     } finally {
       setBusyAction(null);
@@ -580,59 +630,130 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
         </div>
 
         <Tabs size="small" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <TabPane tab={`会话 (${filteredSessions.length})`} itemKey="sessions">
-            <div style={{ padding: 8, overflowY: 'auto', maxHeight: embeddedProjectId ? 'calc(100vh - 380px)' : 'calc(100vh - 210px)' }}>
-              {filteredSessions.length === 0 ? (
-                <Empty description={embeddedProjectId && onlyCurrentProject ? '本项目暂无活跃终端会话' : '暂无活跃终端会话'} style={{ marginTop: 28 }} />
-              ) : (
-                filteredSessions.map((s) => (
-                  <div
-                    key={`${s.agent_id}:${s.name}`}
-                    onClick={() => selectSession(s)}
+          <TabPane tab={`会话 (${projectScopedSessions.length})`} itemKey="sessions">
+            <div
+              style={{
+                padding: '6px 8px 4px',
+                display: 'flex',
+                gap: 4,
+                borderBottom: '1px solid var(--semi-color-border)',
+              }}
+            >
+              {(
+                [
+                  { key: 'all', label: `全部 ${projectScopedSessions.length}` },
+                  { key: 'active', label: `活跃 ${activeSessionCount}` },
+                  { key: 'closed', label: `已关闭 ${closedSessionCount}` },
+                ] as const
+              ).map((opt) => {
+                const selected = sessionFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSessionFilter(opt.key)}
                     style={{
-                      padding: '8px 10px',
-                      borderRadius: 6,
+                      flex: 1,
+                      padding: '3px 6px',
+                      fontSize: 11.5,
+                      fontWeight: selected ? 600 : 400,
+                      borderRadius: 5,
+                      border: selected ? '1px solid var(--semi-color-primary)' : '1px solid transparent',
+                      background: selected ? 'var(--semi-color-primary-light-default)' : 'var(--semi-color-fill-0)',
+                      color: selected ? 'var(--semi-color-primary)' : 'var(--semi-color-text-2)',
                       cursor: 'pointer',
-                      marginBottom: 4,
-                      border:
-                        activeSess?.agent_id === s.agent_id && activeSess?.name === s.name
-                          ? '1px solid var(--semi-color-primary)'
-                          : '1px solid transparent',
-                      background:
-                        activeSess?.agent_id === s.agent_id && activeSess?.name === s.name
-                          ? 'var(--semi-color-primary-light-default)'
-                          : 'transparent',
+                      whiteSpace: 'nowrap',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                      <span
-                        title={s.display_name || s.name}
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ padding: 8, overflowY: 'auto', maxHeight: embeddedProjectId ? 'calc(100vh - 418px)' : 'calc(100vh - 248px)' }}>
+              {filteredSessions.length === 0 ? (
+                <Empty
+                  description={
+                    sessionFilter === 'active'
+                      ? '暂无活跃终端会话'
+                      : sessionFilter === 'closed'
+                        ? '暂无已关闭的历史会话'
+                        : embeddedProjectId && onlyCurrentProject
+                          ? '本项目暂无终端会话记录'
+                          : '暂无终端会话记录'
+                  }
+                  style={{ marginTop: 28 }}
+                />
+              ) : (
+                filteredSessions.map((s) => {
+                  const isClosedRow = s.status === 'closed';
+                  const isSelected = activeSess?.agent_id === s.agent_id && activeSess?.name === s.name;
+                  const timeStr = formatShortTime(s.cli_state_since || s.updated_at);
+                  return (
+                    <div
+                      key={`${s.agent_id}:${s.name}`}
+                      onClick={() => selectSession(s)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                        marginBottom: 5,
+                        opacity: isClosedRow && !isSelected ? 0.78 : 1,
+                        border: isSelected
+                          ? '1px solid var(--semi-color-primary)'
+                          : isClosedRow
+                            ? '1px dashed var(--semi-color-border)'
+                            : '1px solid transparent',
+                        background: isSelected
+                          ? 'var(--semi-color-primary-light-default)'
+                          : isClosedRow
+                            ? 'var(--semi-color-fill-0)'
+                            : 'transparent',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <span
+                          title={s.display_name || s.name}
+                          style={{
+                            fontWeight: isClosedRow ? 400 : 500,
+                            fontSize: 13,
+                            lineHeight: 1.35,
+                            color: isClosedRow && !isSelected ? 'var(--semi-color-text-1)' : 'var(--semi-color-text-0)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                          }}
+                        >
+                          <IconTerminal style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                          {s.display_name || s.name}
+                        </span>
+                        {renderCliStateTag(s)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
+                        {s.project_name ? `${s.project_name} · ` : ''}
+                        {s.workflow_name ? `${s.workflow_name} · ` : ''}
+                        <code>{s.name}</code>
+                      </div>
+                      <div
                         style={{
-                          fontWeight: 500,
-                          fontSize: 13,
-                          lineHeight: 1.35,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          display: '-webkit-box',
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: 'vertical',
+                          fontSize: 11,
+                          color: 'var(--semi-color-text-3)',
+                          marginTop: 2,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 6,
                         }}
                       >
-                        <IconTerminal style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                        {s.display_name || s.name}
-                      </span>
-                      {renderCliStateTag(s)}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          节点: {s.agent_id} {s.workdir ? `· ${s.workdir}` : ''}
+                        </span>
+                        {timeStr && <span style={{ flexShrink: 0 }}>{timeStr}</span>}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginTop: 3 }}>
-                      {s.project_name ? `${s.project_name} · ` : ''}
-                      {s.workflow_name ? `${s.workflow_name} · ` : ''}
-                      <code>{s.name}</code>
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--semi-color-text-3)', marginTop: 1 }}>
-                      节点: {s.agent_id} {s.workdir ? `· ${s.workdir}` : ''}
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </TabPane>
@@ -709,11 +830,16 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
               </Tag>
             )}
             {activeSess && renderCliStateTag(activeSess)}
-            {activeSess && (
-              <Tag size="small" color={wsStatus === 'connected' ? 'green' : wsStatus === 'connecting' ? 'orange' : 'grey'}>
-                {wsStatus === 'connected' ? 'WSS 已连接' : wsStatus === 'connecting' ? '连接中...' : '未连接'}
-              </Tag>
-            )}
+            {activeSess &&
+              (isSessionClosed ? (
+                <Tag size="small" color="grey" type="light">
+                  历史只读回看
+                </Tag>
+              ) : (
+                <Tag size="small" color={wsStatus === 'connected' ? 'green' : wsStatus === 'connecting' ? 'orange' : 'grey'}>
+                  {wsStatus === 'connected' ? 'WSS 已连接' : wsStatus === 'connecting' ? '连接中...' : '未连接'}
+                </Tag>
+              ))}
           </Space>
 
           {activeSess && (
@@ -748,7 +874,9 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
                     ? '当前会话正在执行任务，恢复空闲后可重启'
                     : isSessionCtrlLocked
                       ? '正在执行会话控制操作...'
-                      : '重启当前终端 PTY 会话'
+                      : isSessionClosed
+                        ? '重新打开该已关闭的终端 PTY 会话'
+                        : '重启当前终端 PTY 会话'
                 }
               >
                 <span>
@@ -759,7 +887,7 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
                     disabled={isSessionCtrlLocked || isCliBusy || isPtyRunning}
                     onClick={handleRestartSession}
                   >
-                    重启
+                    {isSessionClosed ? '重新打开' : '重启'}
                   </Button>
                 </span>
               </Tooltip>

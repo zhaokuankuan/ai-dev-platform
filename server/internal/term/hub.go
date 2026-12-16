@@ -252,7 +252,7 @@ func (h *Hub) ReadScreen(agentID, sessionName string, tailLines int) string {
 	if raw == "" && h.db != nil {
 		var recs []model.TermLogRecord
 		_ = h.db.Where("agent_id = ? AND session_name = ? AND direction = ?", agentID, sessionName, "out").
-			Order("id DESC").Limit(120).Find(&recs).Error
+			Order("id DESC").Limit(400).Find(&recs).Error
 		if len(recs) > 0 {
 			var sb strings.Builder
 			for i := len(recs) - 1; i >= 0; i-- {
@@ -814,6 +814,18 @@ func (h *Hub) CloseSession(agentID, sessionName, reason string) {
 	h.SetActivePreset(agentID, sessionName, 0)
 	_ = h.SendFireAndForget(agentID, "session_close", sessionName, nil)
 	now := time.Now()
+	var tenantID uint64
+	var cur model.TermSession
+	if h.db.Select("tenant_id").Where("agent_id = ? AND name = ?", agentID, sessionName).First(&cur).Error == nil {
+		tenantID = cur.TenantID
+	}
+	traceReason := strings.TrimSpace(reason)
+	if traceReason == "" {
+		traceReason = "会话已关闭"
+	}
+	if tenantID > 0 {
+		h.AppendOutput(tenantID, agentID, sessionName, fmt.Sprintf("\r\n\x1b[90m[AI自动化开发平台] %s（%s）\x1b[0m\r\n", traceReason, now.Format("2006-01-02 15:04:05")))
+	}
 	_ = h.db.Model(&model.TermSession{}).
 		Where("agent_id = ? AND name = ?", agentID, sessionName).
 		Updates(map[string]any{
@@ -823,7 +835,7 @@ func (h *Hub) CloseSession(agentID, sessionName, reason string) {
 		}).Error
 	h.broadcastToBrowsers(agentID, sessionName, map[string]any{
 		"type":   "session_closed",
-		"reason": reason,
+		"reason": traceReason,
 	})
 }
 

@@ -79,17 +79,45 @@ func TestWorkflowCompleteAutoClosesSessionAndProjectPresets(t *testing.T) {
 		t.Fatalf("expected TermSession status='closed' after completeRun (DestroyOnDone=true), got %q", refreshed.Status)
 	}
 
-	// Verify active session list excludes the auto-closed session
+	// Verify default session list RETAINS auto-closed session trace with status='closed'
 	var listRes struct {
 		Items []model.TermSession `json:"items"`
 	}
 	if st := doJSON("GET", "/api/v1/term/sessions", nil, &listRes); st != 200 {
 		t.Fatalf("list sessions HTTP %d", st)
 	}
+	foundClosed := false
 	for _, it := range listRes.Items {
 		if it.Name == "wf-r99-l1" {
-			t.Fatalf("auto-closed session wf-r99-l1 should not appear in active sessions list")
+			foundClosed = true
+			if it.Status != "closed" {
+				t.Fatalf("expected wf-r99-l1 status='closed' in default list, got %q", it.Status)
+			}
 		}
+	}
+	if !foundClosed {
+		t.Fatalf("expected auto-closed session wf-r99-l1 to remain visible in default session history")
+	}
+
+	// Verify active-only filter excludes closed sessions
+	var activeOnly struct {
+		Items []model.TermSession `json:"items"`
+	}
+	if st := doJSON("GET", "/api/v1/term/sessions?status=active", nil, &activeOnly); st != 200 {
+		t.Fatalf("list active sessions HTTP %d", st)
+	}
+	for _, it := range activeOnly.Items {
+		if it.Name == "wf-r99-l1" {
+			t.Fatalf("auto-closed session wf-r99-l1 should be excluded when status=active")
+		}
+	}
+
+	// Verify restarting a closed session reopens it back to active
+	if st := doJSON("POST", "/api/v1/term/sessions/ag-test/wf-r99-l1/restart", map[string]any{}, nil); st != 200 {
+		t.Fatalf("reopen closed session HTTP %d", st)
+	}
+	if err := srv.DB.First(&refreshed, sess.ID).Error; err != nil || refreshed.Status != "active" {
+		t.Fatalf("expected restarted closed session to reopen as active, got %q (err=%v)", refreshed.Status, err)
 	}
 
 	// 2. Project-scoped presets
