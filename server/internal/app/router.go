@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -76,6 +77,9 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler.SetAgentBinDir(cfg.Server.AgentBinDir, cfg.Server.WebDistDir)
 	wfSvc := workflow.NewService(db, termHub)
 	wfSvc.SetLLMService(llmSvc)
+	termHub.OnSessionClosed = wfSvc.OnTermSessionClosed
+	termHub.OnSessionCLIState = wfSvc.OnTermCLIState
+	wfSvc.StartWatchdog(context.Background())
 	wfHandler := workflow.NewHandler(db, wfSvc, termHub, audit)
 	jobMgr := asyncjob.NewManager(db)
 	jobHandler := asyncjob.NewHandler(db, jobMgr)

@@ -44,6 +44,7 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/requirements/:id/workflow-runs", h.listReqRuns)
 	api.POST("/requirements/:id/workflow-start", h.startReqWorkflow)
 	api.POST("/workflow-runs/:id/reset", h.resetRun)
+	api.POST("/workflow-runs/:id/force-start", h.forceStartRun)
 	api.POST("/workflow-runs/:id/block", h.reportBlock)
 	api.POST("/workflow-runs/:id/complete", h.completeRun)
 
@@ -404,6 +405,18 @@ func (h *Handler) startReqWorkflow(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "workflow", "run_start", fmt.Sprintf("启动需求 #%d 工作流 Run #%d", reqID, run.ID), "")
+	httpx.OK(c, gin.H{"run": run, "rendered_prompt": prompt})
+}
+
+func (h *Handler) forceStartRun(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	run, prompt, err := h.svc.ForceStartQueuedRun(p.User.TenantID, p.User.ID, p.User.Nickname, id)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "workflow", "run_force_start", fmt.Sprintf("强制跳过排队启动工作流 Run #%d -> 新 Run #%d", id, run.ID), "")
 	httpx.OK(c, gin.H{"run": run, "rendered_prompt": prompt})
 }
 

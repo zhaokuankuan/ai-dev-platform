@@ -214,6 +214,7 @@ export const ProjectsPage: React.FC = () => {
   const [testSessionManual, setTestSessionManual] = useState(false);
   const [gitBranchIsolate, setGitBranchIsolate] = useState(true);
   const [concurrencyMode, setConcurrencyMode] = useState('worktree');
+  const [maxConcurrentRuns, setMaxConcurrentRuns] = useState<number>(50);
   const [techStack, setTechStack] = useState('auto');
   const [codingRules, setCodingRules] = useState('');
   const [defaultWorkflowId, setDefaultWorkflowId] = useState<number>(0);
@@ -329,7 +330,9 @@ export const ProjectsPage: React.FC = () => {
       setTestStopCmd(rewrite(tpl.test_stop_cmd));
       setTestEnvUrl(rewrite(tpl.test_env_url));
       setTestHealthUrl(rewrite(tpl.test_health_url));
-      setConcurrencyMode(tpl.concurrency_mode || 'worktree');
+      const tplConc = tpl.concurrency_mode || 'worktree';
+      setConcurrencyMode(tplConc);
+      setMaxConcurrentRuns(tplConc === 'serial' ? 1 : 50);
       setCodingRules(rewrite(tpl.coding_rules));
       setAutoDeployTest(tpl.auto_deploy_test !== false);
       setAutoSmokeTest(tpl.auto_smoke_test !== false);
@@ -392,6 +395,7 @@ export const ProjectsPage: React.FC = () => {
       setWarnPendingTest(false);
       setQaGateMode('observe');
       setConcurrencyMode('worktree');
+      setMaxConcurrentRuns((prev) => (prev <= 1 ? 50 : prev));
       Toast.success('已套用「极速自驱模式」：需求入库即自动开发、开发完自动起测试');
     } else if (mode === 'team') {
       setEnableRelease(false);
@@ -405,6 +409,7 @@ export const ProjectsPage: React.FC = () => {
       setWarnPendingTest(true);
       setQaGateMode('observe');
       setConcurrencyMode('worktree');
+      setMaxConcurrentRuns((prev) => (prev <= 1 ? 50 : prev));
       Toast.success('已套用「多人协作标准模式」：保留审核、分支隔离与冒烟回归');
     } else {
       setEnableRelease(true);
@@ -418,6 +423,7 @@ export const ProjectsPage: React.FC = () => {
       setWarnPendingTest(true);
       setQaGateMode('block');
       setConcurrencyMode('serial');
+      setMaxConcurrentRuns(1);
       Toast.success('已套用「严格发布管控模式」：全流程审核 + 待上线 + 质量闸门强拦截');
     }
   };
@@ -462,7 +468,9 @@ export const ProjectsPage: React.FC = () => {
     setTestHealthUrl(defaultTpl ? rewrite(defaultTpl.test_health_url) : `http://127.0.0.1:${nextPort}/`);
     setTestSessionName(`app-${nextPort}-test`);
     setGitBranchIsolate(true);
-    setConcurrencyMode(defaultTpl?.concurrency_mode || 'worktree');
+    const defaultConc = defaultTpl?.concurrency_mode || 'worktree';
+    setConcurrencyMode(defaultConc);
+    setMaxConcurrentRuns(defaultConc === 'serial' ? 1 : 50);
     setTechStack(defaultTpl?.key || 'auto');
     setCodingRules(defaultTpl ? rewrite(defaultTpl.coding_rules) : '');
     setDefaultWorkflowId(0);
@@ -513,7 +521,9 @@ export const ProjectsPage: React.FC = () => {
     setTestHealthUrl(p.test_health_url || '');
     setTestSessionName(p.test_session_name || '');
     setGitBranchIsolate(!!p.git_branch_isolate);
-    setConcurrencyMode(p.concurrency_mode || 'serial');
+    const editConc = p.concurrency_mode || 'serial';
+    setConcurrencyMode(editConc);
+    setMaxConcurrentRuns(editConc === 'serial' ? 1 : p.max_concurrent_runs && p.max_concurrent_runs > 0 ? p.max_concurrent_runs : 50);
     setTechStack(p.tech_stack || 'custom');
     setCodingRules(p.coding_rules || '');
     setDefaultWorkflowId(p.default_workflow_id || 0);
@@ -561,6 +571,7 @@ export const ProjectsPage: React.FC = () => {
       test_session_name: testSessionName.trim(),
       git_branch_isolate: gitBranchIsolate,
       concurrency_mode: concurrencyMode,
+      max_concurrent_runs: concurrencyMode === 'serial' ? 1 : Math.max(1, Math.min(200, Number(maxConcurrentRuns) || 50)),
       tech_stack: techStack,
       coding_rules: codingRules.trim(),
       default_workflow_id: defaultWorkflowId,
@@ -650,10 +661,10 @@ export const ProjectsPage: React.FC = () => {
     if (r.git_branch_isolate) opsTags.push({ label: '分支隔离', color: 'blue' });
     opsTags.push(
       r.concurrency_mode === 'worktree'
-        ? { label: 'Worktree并行', color: 'indigo' }
+        ? { label: `Worktree并行(${r.max_concurrent_runs || 50})`, color: 'indigo' }
         : r.concurrency_mode === 'parallel'
-          ? { label: '自由并行', color: 'grey' }
-          : { label: '串行排队', color: 'grey' }
+          ? { label: `自由并行(${r.max_concurrent_runs || 50})`, color: 'grey' }
+          : { label: '串行排队(1)', color: 'grey' }
     );
 
     return (
@@ -1976,7 +1987,7 @@ export const ProjectsPage: React.FC = () => {
                     <span style={{ fontSize: 12.5 }}>录入新需求前防呆提醒待测需求</span>
                   </Space>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>三档质量闸门策略</div>
                     <Select
@@ -1991,19 +2002,6 @@ export const ProjectsPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
-                    <Select
-                      style={{ width: '100%' }}
-                      value={concurrencyMode}
-                      onChange={(v) => setConcurrencyMode(String(v))}
-                      optionList={[
-                        { value: 'serial', label: '串行排队（推荐）' },
-                        { value: 'worktree', label: 'Git Worktree 隔离并行' },
-                        { value: 'parallel', label: '自由并行（不排队）' },
-                      ]}
-                    />
-                  </div>
-                  <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>兜底默认工作流</div>
                     <Select
                       style={{ width: '100%' }}
@@ -2013,6 +2011,38 @@ export const ProjectsPage: React.FC = () => {
                         { value: 0, label: '使用全局默认工作流' },
                         ...workflows.map((w) => ({ value: w.id, label: `#${w.id} ${w.name} (${w.model_name || '默认'})` })),
                       ]}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>同项目并发防冲突策略</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={concurrencyMode}
+                      onChange={(v) => {
+                        const next = String(v);
+                        setConcurrencyMode(next);
+                        if (next === 'serial') {
+                          setMaxConcurrentRuns(1);
+                        } else if (maxConcurrentRuns <= 1) {
+                          setMaxConcurrentRuns(50);
+                        }
+                      }}
+                      optionList={[
+                        { value: 'serial', label: '串行排队（上限 1）' },
+                        { value: 'worktree', label: 'Git Worktree 隔离并行（推荐）' },
+                        { value: 'parallel', label: '自由并行（不排队）' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>单节点最大并发工作流数（15 分钟无输出自动释放）</div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      min={1}
+                      max={200}
+                      disabled={concurrencyMode === 'serial'}
+                      value={concurrencyMode === 'serial' ? 1 : maxConcurrentRuns}
+                      onChange={(v) => setMaxConcurrentRuns(Math.max(1, Math.min(200, Number(v) || 50)))}
                     />
                   </div>
                 </div>

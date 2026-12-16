@@ -1,0 +1,240 @@
+package workflow
+
+import (
+	"testing"
+	"time"
+
+	"ai-dev-platform/server/internal/model"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+)
+
+func setupWatchdogTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	err = db.AutoMigrate(
+		&model.SystemSetting{},
+		&model.User{},
+		&model.Role{},
+		&model.Project{},
+		&model.ProjectWorkspace{},
+		&model.ProjectRepo{},
+		&model.Requirement{},
+		&model.RequirementPrereq{},
+		&model.RequirementLog{},
+		&model.Workflow{},
+		&model.WorkflowRun{},
+		&model.MCPKey{},
+		&model.AgentNode{},
+		&model.TermSession{},
+		&model.TermLogRecord{},
+	)
+	if err != nil {
+		t.Fatalf("automigrate: %v", err)
+	}
+	return db
+}
+
+func TestDefaultParallelLimitAndPerNodeIsolation(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+
+	// 1. Default parallel concurrency limit is 50; serial is 1
+	pWorktree := model.Project{TenantID: 1, Name: "WT", ConcurrencyMode: "worktree", MaxConcurrentRuns: 0}
+	if mode, lim := svc.projectConcurrencyLimit(&pWorktree); mode != "worktree" || lim != 50 {
+		t.Fatalf("expected worktree default limit=50, got mode=%s limit=%d", mode, lim)
+	}
+	pSerial := model.Project{TenantID: 1, Name: "SER", ConcurrencyMode: "serial", MaxConcurrentRuns: 50}
+	if mode, lim := svc.projectConcurrencyLimit(&pSerial); mode != "serial" || lim != 1 {
+		t.Fatalf("expected serial limit=1, got mode=%s limit=%d", mode, lim)
+	}
+
+	// 2. Per-node isolation in DispatchNextQueued:
+	// Project has serial limit=1. Node B has an active run, Node A has 0 active runs and 1 queued run -> Node A's queued run MUST dispatch!
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", ConcurrencyMode: "serial", MaxConcurrentRuns: 1}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "Codex", Kind: "general", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+
+	// Admin user (so pickEligibleAgentForUser doesn't require live websocket in unit test)
+	admin := model.User{TenantID: 1, Username: "admin", Nickname: "Admin", IsSeedAdmin: true}
+	db.Create(&admin)
+
+	nodeA := model.AgentNode{TenantID: 1, AgentID: "ag-node-a", OwnerID: admin.ID, Name: "A", Online: true}
+	nodeB := model.AgentNode{TenantID: 1, AgentID: "ag-node-b", OwnerID: admin.ID, Name: "B", Online: true}
+	db.Create(&nodeA)
+	db.Create(&nodeB)
+
+	reqB := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Req on B", Status: model.ReqStatusInDev, DeveloperID: admin.ID}
+	reqA := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Queued on A", Status: model.ReqStatusInDev, DeveloperID: admin.ID}
+	db.Create(&reqB)
+	db.Create(&reqA)
+
+	now := time.Now()
+	db.Create(&model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqB.ID,
+		AgentID: "ag-node-b", SessionName: "wf-r1-l1", Status: model.WfRunRunning, StartedAt: &now,
+	})
+	queuedA := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqA.ID,
+		AgentID: "ag-node-a", SessionName: "wf-r2-l1", Status: model.WfRunPending, LaneNo: 1,
+	}
+	db.Create(&queuedA)
+
+	svc.DispatchNextQueued(1, proj.ID)
+
+	var reloadedQ model.WorkflowRun
+	db.First(&reloadedQ, queuedA.ID)
+	if reloadedQ.Status != model.WfRunReset {
+		t.Fatalf("expected queuedA on node A to be dequeued despite node B busy, got status=%d", reloadedQ.Status)
+	}
+	var startedA model.WorkflowRun
+	if err := db.Where("requirement_id = ? AND status IN ?", reqA.ID, []int{model.WfRunStarting, model.WfRunRunning}).First(&startedA).Error; err != nil {
+		t.Fatalf("expected new active run started for reqA: %v", err)
+	}
+}
+
+func TestWatchdog15MinSilentTimeoutAndSessionCloseRelease(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+	svc.StaleOutputTimeout = 15 * time.Minute
+	svc.ClosedSessionGrace = 10 * time.Second
+
+	proj := model.Project{TenantID: 1, Name: "6CLOUD", Code: "6cloud", ConcurrencyMode: "serial", MaxConcurrentRuns: 1}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "Codex", Kind: "general", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+
+	admin := model.User{TenantID: 1, Username: "admin", Nickname: "Admin", IsSeedAdmin: true}
+	db.Create(&admin)
+
+	reqStuck := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Stuck Req", Status: model.ReqStatusInDev, AILocked: true, DeveloperID: admin.ID}
+	reqActive := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Healthy Req", Status: model.ReqStatusInDev, AILocked: true, DeveloperID: admin.ID}
+	reqQueued := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Queued Req", Status: model.ReqStatusInDev, DeveloperID: admin.ID}
+	db.Create(&reqStuck)
+	db.Create(&reqActive)
+	db.Create(&reqQueued)
+
+	now := time.Now()
+	twentyMinAgo := now.Add(-20 * time.Minute)
+	fiveMinAgo := now.Add(-5 * time.Minute)
+
+	keyStuck := model.MCPKey{TenantID: 1, KeyHash: "h_stuck", KeyPrefix: "mk_s", Enabled: true}
+	db.Create(&keyStuck)
+
+	// Stuck run: started 20 min ago, last output 16 min ago -> MUST be released!
+	runStuck := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqStuck.ID,
+		AgentID: "ag-1", SessionName: "wf-stuck", Status: model.WfRunRunning,
+		TempMCPKeyID: keyStuck.ID, StartedAt: &twentyMinAgo,
+	}
+	db.Create(&runStuck)
+	db.Create(&model.TermLogRecord{
+		TenantID: 1, AgentID: "ag-1", SessionName: "wf-stuck", Direction: "out",
+		Content: "last line", RecordedAt: now.Add(-16 * time.Minute),
+	})
+
+	// Healthy run on another node: started 20 min ago, but had terminal output 5 min ago -> MUST STAY RUNNING!
+	runHealthy := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqActive.ID,
+		AgentID: "ag-2", SessionName: "wf-healthy", Status: model.WfRunRunning,
+		StartedAt: &twentyMinAgo,
+	}
+	db.Create(&runHealthy)
+	db.Create(&model.TermLogRecord{
+		TenantID: 1, AgentID: "ag-2", SessionName: "wf-healthy", Direction: "out",
+		Content: "still working", RecordedAt: fiveMinAgo,
+	})
+
+	// Queued run waiting behind ag-1
+	runQueued := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqQueued.ID,
+		AgentID: "ag-1", SessionName: "wf-queued", Status: model.WfRunPending, LaneNo: 1,
+	}
+	db.Create(&runQueued)
+
+	released := svc.CheckAndReleaseStaleRuns(now)
+	if released != 1 {
+		t.Fatalf("expected exactly 1 stale run released, got %d", released)
+	}
+
+	var rStuck model.WorkflowRun
+	db.First(&rStuck, runStuck.ID)
+	if rStuck.Status != model.WfRunAttention || rStuck.EndedAt == nil {
+		t.Fatalf("expected runStuck transitioned to Attention, got status=%d reason=%q", rStuck.Status, rStuck.BlockReason)
+	}
+	var kStuck model.MCPKey
+	db.First(&kStuck, keyStuck.ID)
+	if kStuck.Enabled {
+		t.Fatalf("expected temp MCP key disabled after stale timeout")
+	}
+	var rqStuck model.Requirement
+	db.First(&rqStuck, reqStuck.ID)
+	if rqStuck.AILocked {
+		t.Fatalf("expected reqStuck ai_locked unlocked after stale timeout")
+	}
+
+	// Healthy run must remain running
+	var rHealthy model.WorkflowRun
+	db.First(&rHealthy, runHealthy.ID)
+	if rHealthy.Status != model.WfRunRunning {
+		t.Fatalf("expected healthy run with recent output to stay running, got status=%d", rHealthy.Status)
+	}
+
+	// Queued run on ag-1 must have been dispatched!
+	var rQueued model.WorkflowRun
+	db.First(&rQueued, runQueued.ID)
+	if rQueued.Status != model.WfRunReset {
+		t.Fatalf("expected queued run on ag-1 to be dequeued after stale release, got status=%d", rQueued.Status)
+	}
+
+	// Also verify OnTermSessionClosed immediately releases runHealthy
+	svc.OnTermSessionClosed("ag-2", "wf-healthy", "用户手动关闭终端会话")
+	var rHealthyAfter model.WorkflowRun
+	db.First(&rHealthyAfter, runHealthy.ID)
+	if rHealthyAfter.Status != model.WfRunAttention {
+		t.Fatalf("expected OnTermSessionClosed to transition runHealthy to Attention, got status=%d", rHealthyAfter.Status)
+	}
+}
+
+func TestForceStartQueuedRun(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+
+	proj := model.Project{TenantID: 1, Name: "P", Code: "p", ConcurrencyMode: "serial", MaxConcurrentRuns: 1}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "Codex", Kind: "general", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+
+	admin := model.User{TenantID: 1, Username: "admin", Nickname: "Admin", IsSeedAdmin: true}
+	db.Create(&admin)
+
+	req1 := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "R1", Status: model.ReqStatusInDev}
+	req2 := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "R2", Status: model.ReqStatusInDev}
+	db.Create(&req1)
+	db.Create(&req2)
+
+	now := time.Now()
+	db.Create(&model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: req1.ID,
+		SessionName: "wf-r1-l1", Status: model.WfRunRunning, StartedAt: &now,
+	})
+	queued, _, err := svc.StartRun(1, admin.ID, "Admin", req2.ID, wf.ID, "", 1)
+	if err != nil || queued.Status != model.WfRunPending {
+		t.Fatalf("expected req2 to be queued under serial=1, got err=%v run=%+v", err, queued)
+	}
+
+	forced, _, err := svc.ForceStartQueuedRun(1, admin.ID, "Admin", queued.ID)
+	if err != nil {
+		t.Fatalf("ForceStartQueuedRun failed: %v", err)
+	}
+	if forced.Status == model.WfRunPending {
+		t.Fatalf("expected forced run to bypass queue, got status=%d", forced.Status)
+	}
+}

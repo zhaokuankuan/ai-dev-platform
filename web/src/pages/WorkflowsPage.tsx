@@ -406,12 +406,29 @@ export const WorkflowsPage: React.FC = () => {
               { title: '阻塞 / 备注', dataIndex: 'block_reason' },
               {
                 title: '操作',
-                width: 170,
+                width: 210,
                 render: (_, r) => (
                   <Space>
+                    {r.status === 1 && (
+                      <Button
+                        size="small"
+                        theme="solid"
+                        type="primary"
+                        onClick={() =>
+                          v1Api.forceStartWorkflowRun(r.id).then((res) => {
+                            Toast.success(`已跳过排队启动 Run #${res.run.id}`);
+                            load();
+                          })
+                        }
+                      >
+                        立即启动
+                      </Button>
+                    )}
                     {r.status <= 4 && (
                       <>
-                        <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(load)}>标记完成</Button>
+                        {r.status !== 1 && (
+                          <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(load)}>标记完成</Button>
+                        )}
                         <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(load)}>重置</Button>
                       </>
                     )}

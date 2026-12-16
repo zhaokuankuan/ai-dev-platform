@@ -453,8 +453,10 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		concMode = "serial"
 	}
 	maxConc := req.MaxConcurrentRuns
-	if maxConc <= 0 {
+	if concMode == "serial" {
 		maxConc = 1
+	} else if maxConc <= 0 {
+		maxConc = 50
 	}
 	techStack := strings.TrimSpace(req.TechStack)
 	if techStack == "" {
@@ -893,11 +895,19 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if req.GitBranchIsolate != nil {
 		proj.GitBranchIsolate = *req.GitBranchIsolate
 	}
+	prevConcMode := strings.TrimSpace(proj.ConcurrencyMode)
 	if req.ConcurrencyMode != nil && strings.TrimSpace(*req.ConcurrencyMode) != "" {
 		proj.ConcurrencyMode = strings.TrimSpace(*req.ConcurrencyMode)
 	}
 	if req.MaxConcurrentRuns != nil && *req.MaxConcurrentRuns > 0 {
 		proj.MaxConcurrentRuns = *req.MaxConcurrentRuns
+	}
+	if proj.ConcurrencyMode == "serial" {
+		proj.MaxConcurrentRuns = 1
+	} else if req.MaxConcurrentRuns == nil && prevConcMode == "serial" && proj.MaxConcurrentRuns <= 1 {
+		proj.MaxConcurrentRuns = 50
+	} else if proj.MaxConcurrentRuns <= 0 {
+		proj.MaxConcurrentRuns = 50
 	}
 	if req.TechStack != nil && strings.TrimSpace(*req.TechStack) != "" {
 		proj.TechStack = strings.TrimSpace(*req.TechStack)

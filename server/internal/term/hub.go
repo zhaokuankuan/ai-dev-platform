@@ -111,11 +111,16 @@ type Hub struct {
 	telemetry store.TelemetryStore
 	llmSvc    *llm.Service
 
+	// Optional workflow lifecycle hooks
+	OnSessionClosed   func(agentID, sessionName, reason string)
+	OnSessionCLIState func(agentID, sessionName, state string)
+
 	mu            sync.RWMutex
 	agents        map[string]*agentConn
 	browsers      map[string]map[*browserClient]struct{} // key: agentID + ":" + sessionName
 	screens       map[string]*ringBuffer
-	activePresets map[string]uint64 // key: agentID + ":" + sessionName -> running preset ID
+	lastOutAt     map[string]time.Time // key: agentID + ":" + sessionName -> last PTY output/input timestamp
+	activePresets map[string]uint64    // key: agentID + ":" + sessionName -> running preset ID
 
 	rpcMu      sync.Mutex
 	rpcWaiters map[string]chan rpcResult
@@ -129,6 +134,7 @@ func NewHub(db *gorm.DB, telemetry store.TelemetryStore, llmSvc *llm.Service) *H
 		agents:        make(map[string]*agentConn),
 		browsers:      make(map[string]map[*browserClient]struct{}),
 		screens:       make(map[string]*ringBuffer),
+		lastOutAt:     make(map[string]time.Time),
 		activePresets: make(map[string]uint64),
 		rpcWaiters:    make(map[string]chan rpcResult),
 	}
@@ -319,7 +325,31 @@ func (h *Hub) AppendOutput(tenantID uint64, agentID, sessionName, data string) {
 	}
 }
 
+func (h *Hub) MarkSessionActivity(agentID, sessionName string) {
+	if agentID == "" || sessionName == "" {
+		return
+	}
+	key := sessKey(agentID, sessionName)
+	h.mu.Lock()
+	h.lastOutAt[key] = time.Now()
+	h.mu.Unlock()
+}
+
+func (h *Hub) LastActivityAt(agentID, sessionName string) (time.Time, bool) {
+	if agentID == "" || sessionName == "" {
+		return time.Time{}, false
+	}
+	key := sessKey(agentID, sessionName)
+	h.mu.RLock()
+	t, ok := h.lastOutAt[key]
+	h.mu.RUnlock()
+	return t, ok
+}
+
 func (h *Hub) SendPTYInput(tenantID uint64, agentID, sessionName, data string) error {
+	if data != "" {
+		h.MarkSessionActivity(agentID, sessionName)
+	}
 	if h.telemetry != nil && data != "" {
 		_ = h.telemetry.RecordTermLog(context.Background(), &model.TermLogRecord{
 			TenantID:    tenantID,
@@ -502,6 +532,9 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 		}
 
 	case "pty_out":
+		if len(frame.Data) > 0 {
+			h.MarkSessionActivity(ac.agentID, frame.SessionName)
+		}
 		h.AppendOutput(ac.tenantID, ac.agentID, frame.SessionName, frame.Data)
 
 	case "cli_state":
@@ -520,6 +553,9 @@ func (h *Hub) handleAgentFrame(ac *agentConn, frame AgentFrame) {
 				if h.GetActivePreset(ac.agentID, frame.SessionName) > 0 {
 					h.SetActivePreset(ac.agentID, frame.SessionName, 0)
 				}
+			}
+			if h.OnSessionCLIState != nil {
+				go h.OnSessionCLIState(ac.agentID, frame.SessionName, st.State)
 			}
 		}
 
@@ -787,6 +823,7 @@ func (h *Hub) EnsureSession(tenantID, ownerID, projectID, reqID uint64, agentID,
 		_ = h.db.Save(&sess).Error
 	}
 
+	h.MarkSessionActivity(agentID, name)
 	if h.IsAgentOnline(agentID) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -837,6 +874,9 @@ func (h *Hub) CloseSession(agentID, sessionName, reason string) {
 		"type":   "session_closed",
 		"reason": traceReason,
 	})
+	if h.OnSessionClosed != nil {
+		go h.OnSessionClosed(agentID, sessionName, traceReason)
+	}
 }
 
 func randomHex(nBytes int) string {

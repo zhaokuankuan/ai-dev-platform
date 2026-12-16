@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"ai-dev-platform/server/internal/auth"
@@ -454,7 +455,7 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		queryPrompt := "【只读问题查询】项目：{{project_name}}，需求 #{{req_id}}：{{req_title}}\n【项目全景 PRD】\n{{project_prd}}\n\n{{req_body}}\n\n只读分析代码并给出结论，严禁修改代码。完成后必须通过 HTTP POST 调用平台 MCP 接口回写进度 100（URL：{{mcp_url}}，Header：Authorization: Bearer {{mcp_key}}，工具名 update_requirement_progress，参数 requirement_id={{req_id}}、progress=100、note=完整答复）。"
 
 		claudeCmd := `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $claudeBin=(Get-Command claude.cmd,claude.exe,claude -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $claudeBin){ Write-Error '[ERR] 本机未检测到 claude CLI，请先安装 @anthropic-ai/claude-code 并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_MODEL -and $env:AIDEV_MODEL -match 'gemini'){$a+=@('--system-prompt','You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.')}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; $cfgDir=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $cfgDir=Join-Path $env:TEMP ('aidev-claude-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; $env:CLAUDE_CONFIG_DIR=$cfgDir; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; if($env:AIDEV_MODEL){ $env:ANTHROPIC_DEFAULT_HAIKU_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_SONNET_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_OPUS_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_SMALL_FAST_MODEL=$env:AIDEV_MODEL }; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0' }; try { Get-Content -Raw -Encoding UTF8 $f | & $claudeBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($cfgDir){ Remove-Item -Recurse -Force $cfgDir -ErrorAction SilentlyContinue } }"`
-		codexCmd := `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','-s','workspace-write','-c','approval_policy=never','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
+		codexCmd := `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
 
 		wfs := []model.Workflow{
 			// Suite 1: Gemini (via Claude Code CLI + Platform Gateway -> zero local token consumption)
@@ -509,6 +510,33 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 				PromptTemplate: w.PromptTemplate, ChangedByName: adminUser.Nickname, Note: "系统初始化内置工作流模板",
 			}).Error
 		}
+	}
+
+	// 一次性迁移：将存量 Codex 工作流中的 `-s workspace-write -c approval_policy=never` 升级为
+	// `--dangerously-bypass-approvals-and-sandbox`，避免 Windows 隔离 CODEX_HOME 时因缺少
+	// `[windows] sandbox` 配置而被静默降级为 read-only 并阻断 PowerShell/Maven/MCP 回调。
+	const migrateCodexSandboxKey = "migration_codex_bypass_sandbox_v1"
+	var migCodexRec model.SystemSetting
+	if err := db.Where("key = ? AND tenant_id = ?", migrateCodexSandboxKey, model.DefaultTenantID).First(&migCodexRec).Error; err == gorm.ErrRecordNotFound {
+		var codexWfs []model.Workflow
+		if db.Where("cli_tool = ? OR LOWER(launch_cmd) LIKE ?", "codex", "%codex%").Find(&codexWfs).Error == nil {
+			for _, wf := range codexWfs {
+				updated := wf.LaunchCmd
+				updated = strings.ReplaceAll(updated, `'-s','workspace-write','-c','approval_policy=never'`, `'--dangerously-bypass-approvals-and-sandbox'`)
+				updated = strings.ReplaceAll(updated, `'-s', 'workspace-write', '-c', 'approval_policy=never'`, `'--dangerously-bypass-approvals-and-sandbox'`)
+				updated = strings.ReplaceAll(updated, `"-s","workspace-write","-c","approval_policy=never"`, `"--dangerously-bypass-approvals-and-sandbox"`)
+				updated = strings.ReplaceAll(updated, `-s workspace-write -c approval_policy=never`, `--dangerously-bypass-approvals-and-sandbox`)
+				if updated != wf.LaunchCmd {
+					_ = db.Model(&model.Workflow{}).Where("id = ?", wf.ID).Update("launch_cmd", updated).Error
+				}
+			}
+		}
+		_ = db.Create(&model.SystemSetting{
+			Key:       migrateCodexSandboxKey,
+			TenantID:  model.DefaultTenantID,
+			ValueJSON: `{"done":true}`,
+			UpdatedAt: time.Now(),
+		}).Error
 	}
 
 	if cfg.Server.SeedDemo {

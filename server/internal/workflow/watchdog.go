@@ -1,0 +1,291 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"ai-dev-platform/server/internal/model"
+)
+
+const (
+	// DefaultParallelMaxConcurrentRuns is the default per-node concurrency cap for worktree / parallel projects.
+	DefaultParallelMaxConcurrentRuns = 50
+	// DefaultStaleOutputTimeout automatically releases a workflow run to Attention when its terminal has no output for 15 minutes.
+	DefaultStaleOutputTimeout = 15 * time.Minute
+	// DefaultOfflineGracePeriod releases a running workflow after its bound agent stays offline for 2 minutes.
+	DefaultOfflineGracePeriod = 2 * time.Minute
+	// DefaultWatchdogInterval controls background stale-run polling cadence.
+	DefaultWatchdogInterval = 30 * time.Second
+	// DefaultClosedSessionGrace avoids false positives right as a session is being initialized.
+	DefaultClosedSessionGrace = 10 * time.Second
+	// DefaultExitedProcessGrace gives in-flight MCP update_progress(100) calls a brief window after PTY exit.
+	DefaultExitedProcessGrace = 5 * time.Second
+)
+
+func (s *Service) staleOutputTimeout() time.Duration {
+	if s.StaleOutputTimeout > 0 {
+		return s.StaleOutputTimeout
+	}
+	return DefaultStaleOutputTimeout
+}
+
+func (s *Service) offlineGracePeriod() time.Duration {
+	if s.OfflineGracePeriod > 0 {
+		return s.OfflineGracePeriod
+	}
+	return DefaultOfflineGracePeriod
+}
+
+func (s *Service) watchdogInterval() time.Duration {
+	if s.WatchdogInterval > 0 {
+		return s.WatchdogInterval
+	}
+	return DefaultWatchdogInterval
+}
+
+// StartWatchdog launches the background goroutine that continuously detects closed sessions,
+// long-offline agents, and runs with 15+ minutes of zero terminal output, transitioning them
+// to Attention and unblocking queued workflow runs.
+func (s *Service) StartWatchdog(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	interval := s.watchdogInterval()
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				s.CheckAndReleaseStaleRuns(now)
+			}
+		}
+	}()
+}
+
+// OnTermSessionClosed releases any still-active workflow run whose terminal session was manually
+// closed or destroyed before reporting completion, unblocking queued runs immediately.
+func (s *Service) OnTermSessionClosed(agentID, sessionName, reason string) {
+	agentID = strings.TrimSpace(agentID)
+	sessionName = strings.TrimSpace(sessionName)
+	if s == nil || s.db == nil || agentID == "" || sessionName == "" {
+		return
+	}
+	var activeRuns []model.WorkflowRun
+	if err := s.db.Where("agent_id = ? AND session_name = ? AND status IN ?", agentID, sessionName, []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&activeRuns).Error; err != nil || len(activeRuns) == 0 {
+		return
+	}
+	msg := "关联终端会话已关闭，已自动转为待介入并释放并发槽位"
+	if r := strings.TrimSpace(reason); r != "" {
+		msg = fmt.Sprintf("关联终端会话已关闭（%s），已自动转为待介入并释放并发槽位", r)
+	}
+	now := time.Now()
+	freedProjects := make(map[string][2]uint64)
+	for i := range activeRuns {
+		if s.releaseRunToAttention(&activeRuns[i], 2, msg, "workflow_session_closed", now) && activeRuns[i].ProjectID > 0 {
+			k := fmt.Sprintf("%d:%d", activeRuns[i].TenantID, activeRuns[i].ProjectID)
+			freedProjects[k] = [2]uint64{activeRuns[i].TenantID, activeRuns[i].ProjectID}
+		}
+	}
+	for _, tp := range freedProjects {
+		go s.DispatchNextQueued(tp[0], tp[1])
+	}
+}
+
+// OnTermCLIState watches for terminal shell exit ("done") and releases still-running workflow runs
+// after a brief grace window (so an in-flight MCP completion call finishes first).
+func (s *Service) OnTermCLIState(agentID, sessionName, state string) {
+	if s == nil || s.db == nil || state != "done" {
+		return
+	}
+	agentID = strings.TrimSpace(agentID)
+	sessionName = strings.TrimSpace(sessionName)
+	if agentID == "" || sessionName == "" {
+		return
+	}
+	grace := s.ExitedProcessGrace
+	if grace <= 0 {
+		grace = DefaultExitedProcessGrace
+	}
+	time.Sleep(grace)
+
+	var activeRuns []model.WorkflowRun
+	if err := s.db.Where("agent_id = ? AND session_name = ? AND status IN ?", agentID, sessionName, []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&activeRuns).Error; err != nil || len(activeRuns) == 0 {
+		return
+	}
+	now := time.Now()
+	msg := "工作流终端进程已退出但未汇报完成，已自动转为待介入并释放并发槽位（请查看终端日志或点击重试）"
+	freedProjects := make(map[string][2]uint64)
+	for i := range activeRuns {
+		if s.releaseRunToAttention(&activeRuns[i], 2, msg, "workflow_process_exited", now) && activeRuns[i].ProjectID > 0 {
+			k := fmt.Sprintf("%d:%d", activeRuns[i].TenantID, activeRuns[i].ProjectID)
+			freedProjects[k] = [2]uint64{activeRuns[i].TenantID, activeRuns[i].ProjectID}
+		}
+	}
+	for _, tp := range freedProjects {
+		go s.DispatchNextQueued(tp[0], tp[1])
+	}
+}
+
+// CheckAndReleaseStaleRuns inspects all active workflow runs and automatically transitions stuck,
+// closed-session, long-offline, or silent (15m+ no terminal output) runs to Attention, freeing slots
+// and dispatching queued runs.
+func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	released := s.cleanupOrphanedActiveRuns(0, 0)
+
+	var activeRuns []model.WorkflowRun
+	if err := s.db.Where("status IN ?", []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&activeRuns).Error; err != nil || len(activeRuns) == 0 {
+		return released
+	}
+
+	staleTimeout := s.staleOutputTimeout()
+	offlineGrace := s.offlineGracePeriod()
+	closedGrace := DefaultClosedSessionGrace
+	if s.ClosedSessionGrace > 0 {
+		closedGrace = s.ClosedSessionGrace
+	}
+
+	freedProjects := make(map[string][2]uint64)
+	for i := range activeRuns {
+		run := &activeRuns[i]
+		baseStart := run.CreatedAt
+		if run.StartedAt != nil && !run.StartedAt.IsZero() {
+			baseStart = *run.StartedAt
+		}
+		if baseStart.IsZero() {
+			baseStart = now
+		}
+
+		agentID := strings.TrimSpace(run.AgentID)
+		sessName := strings.TrimSpace(run.SessionName)
+
+		var sess model.TermSession
+		hasSess := false
+		if agentID != "" && sessName != "" {
+			if err := s.db.Where("agent_id = ? AND name = ?", agentID, sessName).Order("id DESC").First(&sess).Error; err == nil {
+				hasSess = true
+			}
+		}
+
+		// 1. Bound session is already closed
+		if hasSess && sess.Status == "closed" && now.Sub(baseStart) >= closedGrace {
+			if s.releaseRunToAttention(run, 2, "关联终端会话已关闭，已自动转为待介入并释放并发槽位", "workflow_session_closed", now) {
+				released++
+				k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+				freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+			}
+			continue
+		}
+
+		// 2. Bound agent has been offline past grace window
+		if agentID != "" && s.termHub != nil && !s.termHub.IsAgentOnline(agentID) {
+			offlineRef := baseStart
+			var node model.AgentNode
+			if err := s.db.Select("last_seen_at").Where("tenant_id = ? AND agent_id = ?", run.TenantID, agentID).First(&node).Error; err == nil {
+				if node.LastSeenAt != nil && node.LastSeenAt.After(offlineRef) {
+					offlineRef = *node.LastSeenAt
+				}
+			}
+			if now.Sub(offlineRef) >= offlineGrace {
+				mins := int(offlineGrace.Minutes())
+				if mins < 1 {
+					mins = 1
+				}
+				reason := fmt.Sprintf("执行节点 %s 已离线超过 %d 分钟，已自动转为待介入并释放并发槽位（节点上线后可重试）", agentID, mins)
+				if s.releaseRunToAttention(run, 2, reason, "workflow_agent_offline", now) {
+					released++
+					k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+					freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+				}
+				continue
+			}
+		}
+
+		// 3. Stale terminal: zero output for >= StaleOutputTimeout (default 15 minutes)
+		lastActivity := baseStart
+		if s.termHub != nil && agentID != "" && sessName != "" {
+			if t, ok := s.termHub.LastActivityAt(agentID, sessName); ok && t.After(lastActivity) {
+				lastActivity = t
+			}
+		}
+		// Also check persisted term_log_records so a recent server restart never causes false timeout
+		if agentID != "" && sessName != "" {
+			var lastLog model.TermLogRecord
+			if err := s.db.Select("recorded_at").
+				Where("agent_id = ? AND session_name = ? AND direction = ?", agentID, sessName, "out").
+				Order("id DESC").First(&lastLog).Error; err == nil && lastLog.RecordedAt.After(lastActivity) {
+				lastActivity = lastLog.RecordedAt
+			}
+		}
+		if now.Sub(lastActivity) >= staleTimeout {
+			mins := int(staleTimeout.Minutes())
+			if mins < 1 {
+				mins = 1
+			}
+			reason := fmt.Sprintf("终端已连续 %d 分钟无任何输出（疑似卡死或进程已结束未完结），已自动转为待介入并释放并发槽位", mins)
+			if s.releaseRunToAttention(run, 2, reason, "workflow_stale_timeout", now) {
+				released++
+				k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+				freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+			}
+		}
+	}
+
+	for _, tp := range freedProjects {
+		s.DispatchNextQueued(tp[0], tp[1])
+	}
+	return released
+}
+
+func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, reason, logAction string, now time.Time) bool {
+	if run == nil {
+		return false
+	}
+	res := s.db.Model(&model.WorkflowRun{}).
+		Where("id = ? AND status IN ?", run.ID, []int{model.WfRunStarting, model.WfRunRunning}).
+		Updates(map[string]any{
+			"status":       model.WfRunAttention,
+			"block_kind":   blockKind,
+			"block_reason": reason,
+			"ended_at":     &now,
+		})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return false
+	}
+	if run.TempMCPKeyID > 0 {
+		_ = s.db.Model(&model.MCPKey{}).Where("id = ?", run.TempMCPKeyID).Update("enabled", false).Error
+	}
+	if run.RequirementID > 0 {
+		_ = s.db.Model(&model.Requirement{}).Where("id = ?", run.RequirementID).Update("ai_locked", false).Error
+		var reqStatus int
+		var r model.Requirement
+		if s.db.Select("status").First(&r, run.RequirementID).Error == nil {
+			reqStatus = r.Status
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      run.TenantID,
+			RequirementID: run.RequirementID,
+			ProjectID:     run.ProjectID,
+			Action:        logAction,
+			FromStatus:    reqStatus,
+			ToStatus:      reqStatus,
+			Note:          fmt.Sprintf("工作流 Run #%d：%s", run.ID, reason),
+			CreatedByName: "并发巡检卫士",
+			CreatedAt:     now,
+		}).Error
+	}
+	return true
+}

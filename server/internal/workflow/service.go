@@ -59,6 +59,11 @@ type Service struct {
 	termHub             *term.Hub
 	llmSvc              *llm.Service
 	OnTestEnvHealthy    func(tenantID, projectID, reqID uint64)
+	StaleOutputTimeout  time.Duration
+	OfflineGracePeriod  time.Duration
+	WatchdogInterval    time.Duration
+	ClosedSessionGrace  time.Duration
+	ExitedProcessGrace  time.Duration
 	execLocalScriptFn   func(ctx context.Context, repoDir string, isWin bool, scriptContent, cfgJSON string) (string, error)
 	aiResolveConflictFn func(ctx context.Context, filePath, conflictedContent, targetBranch, sourceBranch string) (string, error)
 }
@@ -544,6 +549,28 @@ func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *m
 }
 
 func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, workflowID uint64, preferAgentID string, laneNo int) (*model.WorkflowRun, string, error) {
+	return s.StartRunWithOptions(tenantID, userID, userName, reqID, workflowID, preferAgentID, laneNo, false)
+}
+
+// ForceStartQueuedRun bypasses the project concurrency queue for a pending WorkflowRun and launches it immediately.
+func (s *Service) ForceStartQueuedRun(tenantID, userID uint64, userName string, runID uint64) (*model.WorkflowRun, string, error) {
+	var queued model.WorkflowRun
+	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, runID).First(&queued).Error; err != nil {
+		return nil, "", errors.New("运行记录不存在")
+	}
+	if queued.Status != model.WfRunPending {
+		return nil, "", errors.New("仅排队中的工作流支持跳过排队立即启动")
+	}
+	now := time.Now()
+	_ = s.db.Model(&queued).Updates(map[string]any{
+		"status":       model.WfRunReset,
+		"block_reason": "人工跳过排队强制立即启动",
+		"ended_at":     &now,
+	}).Error
+	return s.StartRunWithOptions(tenantID, userID, userName, queued.RequirementID, queued.WorkflowID, queued.AgentID, queued.LaneNo, true)
+}
+
+func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, reqID, workflowID uint64, preferAgentID string, laneNo int, bypassQueue bool) (*model.WorkflowRun, string, error) {
 	dc := s.GetDevControl(tenantID)
 	if dc.Mode != "enabled" {
 		return nil, "", fmt.Errorf("全局开发开关当前为 %s（%s），暂停启动新工作流", dc.Mode, dc.Reason)
@@ -608,104 +635,8 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 	// Plan A: Resolve developer's personal workspace (with fallback to project shared node/workdir)
 	target := s.ResolveWorkspaceForUser(tenantID, userID, &proj, &req, preferAgentID)
 
-	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, project-level for single-repo).
-	// In Plan A multi-developer mode, runs executing on DIFFERENT developer machines have isolated local clones
-	// and do not block each other on local filesystem locks.
-	// Auto-heal any zombie active runs whose requirement was already deleted so they never deadlock the serial slot.
-	s.cleanupOrphanedActiveRuns(tenantID, proj.ID)
-	concMode, concLimit := s.projectConcurrencyLimit(&proj)
-	targetRepos := s.ResolveRequirementRepos(tenantID, &req)
-	reqRepoIDs := ParseRepoIDs(req.RepoIDsJSON)
-	var allOtherActiveRuns []model.WorkflowRun
-	_ = s.db.Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
-		Find(&allOtherActiveRuns).Error
-	otherActiveRuns := make([]model.WorkflowRun, 0, len(allOtherActiveRuns))
-	for _, act := range allOtherActiveRuns {
-		if target.FromUserWorkspace && target.AgentID != "" && strings.TrimSpace(act.AgentID) != "" && strings.TrimSpace(act.AgentID) != target.AgentID {
-			continue
-		}
-		otherActiveRuns = append(otherActiveRuns, act)
-	}
-
-	shouldQueue := false
-	queueReason := ""
-	if proj.RepoMode == "multi" && len(reqRepoIDs) > 0 && concMode == "serial" {
-		reqRepoSet := map[uint64]bool{}
-		for _, rid := range reqRepoIDs {
-			reqRepoSet[rid] = true
-		}
-		repoNameByID := map[uint64]string{}
-		for _, rp := range targetRepos {
-			repoNameByID[rp.ID] = rp.Name
-		}
-		for _, act := range otherActiveRuns {
-			actIDs := ParseRepoIDs(act.RepoIDsJSON)
-			if len(actIDs) == 0 {
-				// Active run holds whole workspace
-				shouldQueue = true
-				queueReason = fmt.Sprintf("需求 #%d 正在占用整个工作区，当前需求已进入等待队列", act.RequirementID)
-				break
-			}
-			overlap := make([]string, 0)
-			for _, aid := range actIDs {
-				if reqRepoSet[aid] {
-					nm := repoNameByID[aid]
-					if nm == "" {
-						nm = fmt.Sprintf("repo#%d", aid)
-					}
-					overlap = append(overlap, nm)
-				}
-			}
-			if len(overlap) > 0 {
-				shouldQueue = true
-				queueReason = fmt.Sprintf("涉及共享仓库 [%s] 正被需求 #%d 占用，已进入仓库级串行队列（不同仓库需求仍可并行执行）", strings.Join(overlap, ", "), act.RequirementID)
-				break
-			}
-		}
-	} else if len(otherActiveRuns) >= concLimit {
-		shouldQueue = true
-		queueReason = fmt.Sprintf("项目并发策略为「%s」（上限 %d），当前已有 %d 个需求正在开发，已进入串行等待队列，前序完成后将自动启动", concMode, concLimit, len(otherActiveRuns))
-	}
-
-	if shouldQueue {
-		nowQ := time.Now()
-		sessNameQ := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
-		// Avoid duplicate queued runs for the same requirement
-		var existingQ model.WorkflowRun
-		if err := s.db.Where("tenant_id = ? AND requirement_id = ? AND status = ?", tenantID, req.ID, model.WfRunPending).First(&existingQ).Error; err == nil {
-			return &existingQ, "", nil
-		}
-		queuedRun := &model.WorkflowRun{
-			TenantID:      tenantID,
-			WorkflowID:    wf.ID,
-			RequirementID: req.ID,
-			ProjectID:     proj.ID,
-			AgentID:       preferAgentID,
-			SessionName:   sessNameQ,
-			Status:        model.WfRunPending,
-			BlockReason:   queueReason,
-			LaneNo:        laneNo,
-			SegmentNo:     1,
-			RepoIDsJSON:   req.RepoIDsJSON,
-		}
-		if err := s.db.Create(queuedRun).Error; err != nil {
-			return nil, "", err
-		}
-		_ = s.db.Create(&model.RequirementLog{
-			TenantID:      tenantID,
-			RequirementID: req.ID,
-			ProjectID:     proj.ID,
-			Action:        "workflow_queued",
-			FromStatus:    req.Status,
-			ToStatus:      req.Status,
-			Note:          queuedRun.BlockReason,
-			CreatedBy:     userID,
-			CreatedByName: userName,
-			CreatedAt:     nowQ,
-		}).Error
-		return queuedRun, "", nil
-	}
-	// Strictly enforce per-user node ownership isolation:
+	// Strictly enforce per-user node ownership isolation BEFORE concurrency check so
+	// per-node concurrency counting accurately isolates different developer machines:
 	// - Non-admin users can ONLY execute on their own enrolled terminals (1..N), never another user's node.
 	// - Admin users can use explicit node, personal workspace, project preferred node, or auto-pick (preferring own nodes).
 	agentID := ""
@@ -750,6 +681,111 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 		}
 	}
 	target.AgentID = agentID
+
+	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, per-node cap for single-repo).
+	// Runs executing on DIFFERENT developer machines have isolated local clones and never block each other.
+	// Auto-heal any zombie active runs whose requirement was already deleted so they never deadlock the slot.
+	s.cleanupOrphanedActiveRuns(tenantID, proj.ID)
+	concMode, concLimit := s.projectConcurrencyLimit(&proj)
+	targetRepos := s.ResolveRequirementRepos(tenantID, &req)
+	reqRepoIDs := ParseRepoIDs(req.RepoIDsJSON)
+
+	shouldQueue := false
+	queueReason := ""
+	if !bypassQueue {
+		var allOtherActiveRuns []model.WorkflowRun
+		_ = s.db.Where("tenant_id = ? AND project_id = ? AND requirement_id != ? AND status IN ?", tenantID, proj.ID, req.ID, []int{model.WfRunStarting, model.WfRunRunning}).
+			Find(&allOtherActiveRuns).Error
+		otherActiveRuns := make([]model.WorkflowRun, 0, len(allOtherActiveRuns))
+		for _, act := range allOtherActiveRuns {
+			actAgent := strings.TrimSpace(act.AgentID)
+			if agentID != "" && actAgent != "" && actAgent != agentID {
+				continue
+			}
+			otherActiveRuns = append(otherActiveRuns, act)
+		}
+
+		if proj.RepoMode == "multi" && len(reqRepoIDs) > 0 && concMode == "serial" {
+			reqRepoSet := map[uint64]bool{}
+			for _, rid := range reqRepoIDs {
+				reqRepoSet[rid] = true
+			}
+			repoNameByID := map[uint64]string{}
+			for _, rp := range targetRepos {
+				repoNameByID[rp.ID] = rp.Name
+			}
+			for _, act := range otherActiveRuns {
+				actIDs := ParseRepoIDs(act.RepoIDsJSON)
+				if len(actIDs) == 0 {
+					// Active run holds whole workspace
+					shouldQueue = true
+					queueReason = fmt.Sprintf("需求 #%d 正在占用整个工作区，当前需求已进入等待队列", act.RequirementID)
+					break
+				}
+				overlap := make([]string, 0)
+				for _, aid := range actIDs {
+					if reqRepoSet[aid] {
+						nm := repoNameByID[aid]
+						if nm == "" {
+							nm = fmt.Sprintf("repo#%d", aid)
+						}
+						overlap = append(overlap, nm)
+					}
+				}
+				if len(overlap) > 0 {
+					shouldQueue = true
+					queueReason = fmt.Sprintf("涉及共享仓库 [%s] 正被需求 #%d 占用，已进入仓库级串行队列（不同仓库需求仍可并行执行）", strings.Join(overlap, ", "), act.RequirementID)
+					break
+				}
+			}
+		} else if len(otherActiveRuns) >= concLimit {
+			shouldQueue = true
+			queueReason = fmt.Sprintf("项目并发策略为「%s」（单节点上限 %d），当前节点已有 %d 个需求正在开发，已进入等待队列，前序完成后将自动启动", concMode, concLimit, len(otherActiveRuns))
+		}
+	}
+
+	if shouldQueue {
+		nowQ := time.Now()
+		sessNameQ := fmt.Sprintf("wf-r%d-l%d", req.ID, laneNo)
+		// Avoid duplicate queued runs for the same requirement
+		var existingQ model.WorkflowRun
+		if err := s.db.Where("tenant_id = ? AND requirement_id = ? AND status = ?", tenantID, req.ID, model.WfRunPending).First(&existingQ).Error; err == nil {
+			return &existingQ, "", nil
+		}
+		queuedAgentID := strings.TrimSpace(agentID)
+		if queuedAgentID == "" {
+			queuedAgentID = strings.TrimSpace(preferAgentID)
+		}
+		queuedRun := &model.WorkflowRun{
+			TenantID:      tenantID,
+			WorkflowID:    wf.ID,
+			RequirementID: req.ID,
+			ProjectID:     proj.ID,
+			AgentID:       queuedAgentID,
+			SessionName:   sessNameQ,
+			Status:        model.WfRunPending,
+			BlockReason:   queueReason,
+			LaneNo:        laneNo,
+			SegmentNo:     1,
+			RepoIDsJSON:   req.RepoIDsJSON,
+		}
+		if err := s.db.Create(queuedRun).Error; err != nil {
+			return nil, "", err
+		}
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: req.ID,
+			ProjectID:     proj.ID,
+			Action:        "workflow_queued",
+			FromStatus:    req.Status,
+			ToStatus:      req.Status,
+			Note:          queuedRun.BlockReason,
+			CreatedBy:     userID,
+			CreatedByName: userName,
+			CreatedAt:     nowQ,
+		}).Error
+		return queuedRun, "", nil
+	}
 
 	tempKey, plainKey, err := s.IssueTempMCPKey(tenantID, userID, req.ID, proj.ID, "workflow_temp", fmt.Sprintf("wf-req-%d", req.ID), 12*time.Hour)
 	if err != nil {
@@ -974,7 +1010,7 @@ func DefaultLaunchCmdForTool(cliTool string) string {
 	case "claude":
 		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $claudeBin=(Get-Command claude.cmd,claude.exe,claude -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $claudeBin){ Write-Error '[ERR] 本机未检测到 claude CLI，请先安装 @anthropic-ai/claude-code 并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_MODEL -and $env:AIDEV_MODEL -match 'gemini'){$a+=@('--system-prompt','You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.')}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; $cfgDir=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $cfgDir=Join-Path $env:TEMP ('aidev-claude-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; $env:CLAUDE_CONFIG_DIR=$cfgDir; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; if($env:AIDEV_MODEL){ $env:ANTHROPIC_DEFAULT_HAIKU_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_SONNET_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_OPUS_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_SMALL_FAST_MODEL=$env:AIDEV_MODEL }; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0' }; try { Get-Content -Raw -Encoding UTF8 $f | & $claudeBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($cfgDir){ Remove-Item -Recurse -Force $cfgDir -ErrorAction SilentlyContinue } }"`
 	default:
-		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','-s','workspace-write','-c','approval_policy=never','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
+		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
 	}
 }
 
@@ -1350,7 +1386,10 @@ func (s *Service) lookupAgentOS(tenantID uint64, agentID string) string {
 // has already been moved to trash (status=0) or deleted, preventing deadlocked serial concurrency slots.
 func (s *Service) cleanupOrphanedActiveRuns(tenantID, projectID uint64) int {
 	var activeRuns []model.WorkflowRun
-	q := s.db.Where("tenant_id = ? AND status IN ?", tenantID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning})
+	q := s.db.Where("status IN ?", []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning})
+	if tenantID > 0 {
+		q = q.Where("tenant_id = ?", tenantID)
+	}
 	if projectID > 0 {
 		q = q.Where("project_id = ?", projectID)
 	}
@@ -1369,7 +1408,11 @@ func (s *Service) cleanupOrphanedActiveRuns(tenantID, projectID uint64) int {
 	statusByReq := make(map[uint64]int, len(reqIDs))
 	if len(reqIDs) > 0 {
 		var reqs []model.Requirement
-		_ = s.db.Select("id, status").Where("tenant_id = ? AND id IN ?", tenantID, reqIDs).Find(&reqs).Error
+		rqQ := s.db.Select("id, status").Where("id IN ?", reqIDs)
+		if tenantID > 0 {
+			rqQ = rqQ.Where("tenant_id = ?", tenantID)
+		}
+		_ = rqQ.Find(&reqs).Error
 		for _, rq := range reqs {
 			statusByReq[rq.ID] = rq.Status
 		}

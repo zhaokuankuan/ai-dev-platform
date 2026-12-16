@@ -76,7 +76,7 @@ func DefaultPOSIXLaunchCmdForTool(cliTool string) string {
 			`(printf "%s" "$AIDEV_PROMPT_B64" | base64 --decode > "$_f" 2>/dev/null || printf "%s" "$AIDEV_PROMPT_B64" | base64 -D > "$_f"); ` +
 			`_bin=$(command -v codex 2>/dev/null || true); ` +
 			`if [ -z "$_bin" ]; then echo "[ERR] 本机未检测到 codex CLI，请先执行 npm i -g @openai/codex" >&2; exit 1; fi; ` +
-			`args=(exec -s workspace-write -c approval_policy=never --skip-git-repo-check); ` +
+			`args=(exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check); ` +
 			`[ -n "$AIDEV_MODEL" ] && args+=(-m "$AIDEV_MODEL"); ` +
 			`[ -n "$AIDEV_EFFORT" ] && args+=(-c "model_reasoning_effort=$AIDEV_EFFORT"); ` +
 			`if [ -n "$AIDEV_BASE_URL" ] && [ -n "$AIDEV_API_KEY" ]; then ` +

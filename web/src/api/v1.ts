@@ -581,6 +581,8 @@ export const v1Api = {
   startReqWorkflow: (reqId: number, data?: { workflow_id?: number; agent_id?: string; lane_no?: number }) =>
     http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/requirements/${reqId}/workflow-start`, data || {}),
   resetWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/reset`),
+  forceStartWorkflowRun: (id: number) =>
+    http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/workflow-runs/${id}/force-start`),
   completeWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/complete`),
   listTakeovers: (reqId: number) => http.get<never, { items: TakeoverItem[] }>(`/requirements/${reqId}/takeovers`),
   startTakeover: (reqId: number, data: { kind: 'human' | 'bypass'; reason: string; agent_id?: string }) =>

@@ -14,9 +14,12 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 	winCodex := DefaultLaunchCmdForTool("codex")
 	winClaude := DefaultLaunchCmdForTool("claude")
 
-	// Windows node keeps Windows PowerShell template
+	// Windows node keeps Windows PowerShell template and bypasses Windows sandbox downgrade
 	if got := ResolveLaunchCmdForAgent("codex", winCodex, "windows"); got != winCodex {
 		t.Fatalf("expected windows node to keep original powershell command, got: %s", got)
+	}
+	if !strings.Contains(winCodex, "--dangerously-bypass-approvals-and-sandbox") || strings.Contains(winCodex, "workspace-write") {
+		t.Fatalf("expected windows codex command to use --dangerously-bypass-approvals-and-sandbox without workspace-write, got: %s", winCodex)
 	}
 
 	// macOS (darwin) node translates Windows PowerShell Codex template to POSIX bash
@@ -24,10 +27,13 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 	if !strings.HasPrefix(macCodex, "bash -lc ") {
 		t.Fatalf("expected darwin codex command to start with bash -lc, got: %s", macCodex)
 	}
-	for _, want := range []string{"CODEX_HOME=", "AIDEV_PROMPT_B64", "base64 -D", "AIDEV_BASE_URL", "AIDEV_API_KEY", "codex"} {
+	for _, want := range []string{"CODEX_HOME=", "AIDEV_PROMPT_B64", "base64 -D", "AIDEV_BASE_URL", "AIDEV_API_KEY", "codex", "--dangerously-bypass-approvals-and-sandbox"} {
 		if !strings.Contains(macCodex, want) {
 			t.Fatalf("darwin codex command missing %q: %s", want, macCodex)
 		}
+	}
+	if strings.Contains(macCodex, "workspace-write") {
+		t.Fatalf("darwin codex command must not contain workspace-write: %s", macCodex)
 	}
 	if strings.Contains(strings.ToLower(macCodex), "powershell") || strings.Contains(macCodex, "codex.cmd") {
 		t.Fatalf("darwin codex command must not contain powershell/codex.cmd: %s", macCodex)

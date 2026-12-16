@@ -372,11 +372,30 @@ export const RequirementWorkflowPanel: React.FC<{ reqId: number; onChanged: () =
                       查看终端
                     </Button>
                   )}
+                  {r.status === 1 && (
+                    <Button
+                      size="small"
+                      theme="solid"
+                      type="primary"
+                      icon={<IconPlay />}
+                      onClick={() =>
+                        v1Api.forceStartWorkflowRun(r.id).then((res) => {
+                          Toast.success(`已跳过排队立即启动 Run #${res.run.id}`);
+                          load();
+                          onChanged();
+                        })
+                      }
+                    >
+                      立即启动
+                    </Button>
+                  )}
                   {r.status <= 4 && (
                     <>
-                      <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
-                        完结
-                      </Button>
+                      {r.status !== 1 && (
+                        <Button size="small" onClick={() => v1Api.completeWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
+                          完结
+                        </Button>
+                      )}
                       <Button size="small" type="danger" onClick={() => v1Api.resetWorkflowRun(r.id).then(() => { load(); onChanged(); })}>
                         重置
                       </Button>

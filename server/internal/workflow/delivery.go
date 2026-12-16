@@ -935,12 +935,12 @@ func (s *Service) projectConcurrencyLimit(proj *model.Project) (mode string, lim
 		return "serial", 1
 	}
 	if limit <= 0 {
-		limit = 3
+		limit = DefaultParallelMaxConcurrentRuns
 	}
 	return mode, limit
 }
 
-// DispatchNextQueued starts the oldest queued workflow run for projectID once a slot becomes free.
+// DispatchNextQueued starts eligible queued workflow runs for projectID whenever per-node slots become free.
 func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 	if projectID == 0 {
 		return
@@ -950,14 +950,11 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return
 	}
-	_, limit := s.projectConcurrencyLimit(&proj)
-	var runningCnt int64
-	s.db.Model(&model.WorkflowRun{}).
-		Where("tenant_id = ? AND project_id = ? AND status IN ?", tenantID, projectID, []int{model.WfRunStarting, model.WfRunRunning}).
-		Count(&runningCnt)
-	if int(runningCnt) >= limit {
-		return
-	}
+	concMode, limit := s.projectConcurrencyLimit(&proj)
+
+	var activeRuns []model.WorkflowRun
+	_ = s.db.Where("tenant_id = ? AND project_id = ? AND status IN ?", tenantID, projectID, []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&activeRuns).Error
 
 	var queuedList []model.WorkflowRun
 	if err := s.db.Where("tenant_id = ? AND project_id = ? AND status = ?", tenantID, projectID, model.WfRunPending).
@@ -965,49 +962,97 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 		return
 	}
 
-	var chosen *model.WorkflowRun
+	// Track active runs per node (empty agent_id counts as shared/unknown node)
+	activeForNode := func(targetAgent string) []model.WorkflowRun {
+		ta := strings.TrimSpace(targetAgent)
+		out := make([]model.WorkflowRun, 0, len(activeRuns))
+		for _, act := range activeRuns {
+			aa := strings.TrimSpace(act.AgentID)
+			if ta != "" && aa != "" && aa != ta {
+				continue
+			}
+			out = append(out, act)
+		}
+		return out
+	}
+
 	for i := range queuedList {
-		q := &queuedList[i]
+		q := queuedList[i]
 		var qReq model.Requirement
-		if err := s.db.Select("id, status").Where("tenant_id = ? AND id = ?", tenantID, q.RequirementID).First(&qReq).Error; err != nil ||
+		if err := s.db.Select("id, status, developer_id, repo_ids_json").Where("tenant_id = ? AND id = ?", tenantID, q.RequirementID).First(&qReq).Error; err != nil ||
 			(qReq.Status != model.ReqStatusDevPending && qReq.Status != model.ReqStatusInDev) {
 			nowSkip := time.Now()
-			_ = s.db.Model(q).Updates(map[string]any{
+			_ = s.db.Model(&q).Updates(map[string]any{
 				"status":       model.WfRunReset,
 				"block_reason": "需求状态已变更或已删除，自动移出等待队列",
 				"ended_at":     &nowSkip,
 			}).Error
 			continue
 		}
-		if len(s.GetUnmetPrereqs(q.RequirementID)) == 0 {
-			chosen = q
-			break
+		if len(s.GetUnmetPrereqs(q.RequirementID)) > 0 {
+			continue
+		}
+
+		targetAgent := strings.TrimSpace(q.AgentID)
+		if targetAgent == "" && qReq.DeveloperID > 0 {
+			target := s.ResolveWorkspaceForUser(tenantID, qReq.DeveloperID, &proj, &qReq, "")
+			targetAgent = strings.TrimSpace(target.AgentID)
+		}
+
+		nodeActive := activeForNode(targetAgent)
+		blocked := false
+		qRepoIDs := ParseRepoIDs(qReq.RepoIDsJSON)
+		if proj.RepoMode == "multi" && len(qRepoIDs) > 0 && concMode == "serial" {
+			qSet := map[uint64]bool{}
+			for _, rid := range qRepoIDs {
+				qSet[rid] = true
+			}
+			for _, act := range nodeActive {
+				actIDs := ParseRepoIDs(act.RepoIDsJSON)
+				if len(actIDs) == 0 {
+					blocked = true
+					break
+				}
+				for _, aid := range actIDs {
+					if qSet[aid] {
+						blocked = true
+						break
+					}
+				}
+				if blocked {
+					break
+				}
+			}
+		} else if len(nodeActive) >= limit {
+			blocked = true
+		}
+		if blocked {
+			continue
+		}
+
+		// Mark this queued placeholder as superseded and start a fresh active run for that requirement
+		now := time.Now()
+		_ = s.db.Model(&q).Updates(map[string]any{
+			"status":       model.WfRunReset,
+			"block_reason": "排队轮到执行，已自动出队启动",
+			"ended_at":     &now,
+		}).Error
+
+		_ = s.db.Create(&model.RequirementLog{
+			TenantID:      tenantID,
+			RequirementID: q.RequirementID,
+			ProjectID:     projectID,
+			Action:        "workflow_dequeued",
+			Note:          fmt.Sprintf("并发槽位已释放且前置依赖已满足，需求 #%d 自动出队启动工作流", q.RequirementID),
+			CreatedByName: "并发调度器",
+			CreatedAt:     now,
+		}).Error
+
+		newRun, _, err := s.StartRun(tenantID, qReq.DeveloperID, "并发调度器", q.RequirementID, q.WorkflowID, targetAgent, q.LaneNo)
+		if err == nil && newRun != nil && (newRun.Status == model.WfRunStarting || newRun.Status == model.WfRunRunning) {
+			activeRuns = append(activeRuns, *newRun)
 		}
 	}
-	if chosen == nil {
-		return
-	}
-	queued := *chosen
-
-	// Mark this queued placeholder as superseded and start a fresh active run for that requirement
-	now := time.Now()
-	_ = s.db.Model(&queued).Updates(map[string]any{
-		"status":       model.WfRunReset,
-		"block_reason": "排队轮到执行，已自动出队启动",
-		"ended_at":     &now,
-	}).Error
-
-	_ = s.db.Create(&model.RequirementLog{
-		TenantID:      tenantID,
-		RequirementID: queued.RequirementID,
-		ProjectID:     projectID,
-		Action:        "workflow_dequeued",
-		Note:          fmt.Sprintf("前序需求已释放并发槽位且前置依赖已满足，需求 #%d 自动出队启动工作流", queued.RequirementID),
-		CreatedByName: "串行调度器",
-		CreatedAt:     now,
-	}).Error
-
-	_, _, _ = s.StartRun(tenantID, 0, "串行调度器", queued.RequirementID, queued.WorkflowID, queued.AgentID, queued.LaneNo)
 }
 
 // ==================== Item 6: Multi-Environment Deploy & Rollback ====================
