@@ -88,6 +88,49 @@ func resolveReqWorktreeForDir(proj *model.Project, baseWorkdir string, reqID uin
 	return worktreeDir, sourceBranch
 }
 
+func isNotGitRepoErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "not a git repository") ||
+		strings.Contains(low, "不是 git 仓库") ||
+		strings.Contains(low, "不是有效的 git 仓库")
+}
+
+func canAutoInitLocalRepo(proj *model.Project) bool {
+	if proj == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(proj.SourceMode), "local_only") {
+		return true
+	}
+	return strings.TrimSpace(proj.GitURL) == ""
+}
+
+func (s *Service) autoInitLocalGitDir(proj *model.Project, agentID, repoDir string) error {
+	if s.termHub == nil || agentID == "" || strings.TrimSpace(repoDir) == "" {
+		return errors.New("缺少执行节点或本地目录")
+	}
+	defBr := "main"
+	projName := ""
+	if proj != nil {
+		if strings.TrimSpace(proj.DefaultBranch) != "" {
+			defBr = strings.TrimSpace(proj.DefaultBranch)
+		}
+		projName = proj.Name
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := s.termHub.CallAgentRPC(ctx, agentID, "git_init_repo", "", map[string]any{
+		"repo_dir":       strings.TrimSpace(repoDir),
+		"default_branch": defBr,
+		"project_name":   projName,
+		"git_url":        "",
+	})
+	return err
+}
+
 func (s *Service) GetProjectGitDiff(tenantID, projectID uint64, maxBytes int) (map[string]any, error) {
 	return s.GetProjectGitDiffForReqUser(tenantID, 0, projectID, 0, maxBytes)
 }
@@ -131,6 +174,12 @@ func (s *Service) GetProjectGitDiffForReqUser(tenantID, userID, projectID, reqID
 	defer cancel()
 	raw, err := s.termHub.CallAgentRPC(ctx, target.AgentID, "git_status_diff", "", payload)
 	if err != nil {
+		if isNotGitRepoErr(err) {
+			if canAutoInitLocalRepo(&proj) {
+				return nil, fmt.Errorf("目录 %s 尚未初始化 Git 仓库；开工或发布上线时会自动初始化，也可在项目配置中一键初始化", target.Workdir)
+			}
+			return nil, fmt.Errorf("目录 %s 不是 Git 仓库，请先前往「我的工作区」点击「一键克隆 / 同步远端代码」拉取仓库", target.Workdir)
+		}
 		return nil, err
 	}
 	var out map[string]any
@@ -249,6 +298,19 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	raw, err := s.termHub.CallAgentRPC(ctx, target.AgentID, "git_commit_push", "", payload)
+	autoInitialized := false
+	if err != nil && isNotGitRepoErr(err) {
+		if canAutoInitLocalRepo(&proj) {
+			if initErr := s.autoInitLocalGitDir(&proj, target.AgentID, target.Workdir); initErr == nil {
+				autoInitialized = true
+				ctx2, cancel2 := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel2()
+				raw, err = s.termHub.CallAgentRPC(ctx2, target.AgentID, "git_commit_push", "", payload)
+			}
+		} else {
+			return nil, fmt.Errorf("目录 %s 不是 Git 仓库，请先前往「我的工作区」点击「一键克隆 / 同步远端代码」拉取远端仓库", target.Workdir)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -256,13 +318,19 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	if autoInitialized {
+		out["auto_initialized"] = true
+	}
 	if reqID > 0 {
 		committed, _ := out["committed"].(bool)
 		merged, _ := out["merged"].(bool)
 		cleaned, _ := out["worktree_cleaned"].(bool)
 		pushed, _ := out["pushed"].(bool)
-		if committed || merged || cleaned || pushed {
+		if committed || merged || cleaned || pushed || autoInitialized {
 			note := fmt.Sprintf("Git 交付完成（分支 %v · Commit %v）", out["branch"], out["commit_hash"])
+			if autoInitialized && !committed {
+				note = fmt.Sprintf("检测到本地目录尚未初始化 Git，已自动初始化仓库（分支 %v）并完成初始基线提交", out["branch"])
+			}
 			if sb, ok := out["source_branch"].(string); ok && sb != "" && merged {
 				note += fmt.Sprintf("，已将 %s 合并至 %s", sb, mergeTo)
 			} else if merged {
@@ -380,6 +448,22 @@ func (s *Service) EnsureReqBranchWithDir(proj *model.Project, repoDir string, re
 		"base_branch":  proj.DefaultBranch,
 		"fetch_origin": fetchOrigin,
 	})
+	if err != nil && isNotGitRepoErr(err) {
+		if canAutoInitLocalRepo(proj) {
+			if initErr := s.autoInitLocalGitDir(proj, agentID, repoDir); initErr == nil {
+				ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel2()
+				_, err = s.termHub.CallAgentRPC(ctx2, agentID, "git_ensure_branch", "", map[string]any{
+					"repo_dir":     repoDir,
+					"branch":       branch,
+					"base_branch":  proj.DefaultBranch,
+					"fetch_origin": false,
+				})
+			}
+		} else {
+			return "", fmt.Errorf("目录 %s 不是 Git 仓库，请先前往「我的工作区」一键克隆远端代码", repoDir)
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -408,6 +492,23 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 		"base_branch":   proj.DefaultBranch,
 		"fetch_origin":  fetchOrigin,
 	})
+	if err != nil && isNotGitRepoErr(err) {
+		if canAutoInitLocalRepo(proj) {
+			if initErr := s.autoInitLocalGitDir(proj, agentID, repoDir); initErr == nil {
+				ctx2, cancel2 := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel2()
+				raw, err = s.termHub.CallAgentRPC(ctx2, agentID, "worktree_create", "", map[string]any{
+					"repo_dir":      repoDir,
+					"worktree_path": wtPath,
+					"branch":        branch,
+					"base_branch":   proj.DefaultBranch,
+					"fetch_origin":  false,
+				})
+			}
+		} else {
+			return "", "", fmt.Errorf("目录 %s 不是 Git 仓库，请先前往「我的工作区」一键克隆远端代码", repoDir)
+		}
+	}
 	if err != nil {
 		return "", "", err
 	}

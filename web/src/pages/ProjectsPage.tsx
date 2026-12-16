@@ -1561,20 +1561,71 @@ export const ProjectsPage: React.FC = () => {
 
             {repoMode === 'multi' && sourceMode === 'local_only' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div>
-                  <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地多仓库总父目录 *</div>
-                  <Input
-                    prefix={<IconFolder />}
-                    value={workdir}
-                    onChange={(v) => {
-                      setWorkdir(v);
-                      setRepoInitMsg('');
-                    }}
-                    placeholder="如：E:\git\rayall（建完后可在「工作区与仓库」一键扫描底下全部 .git 子仓导入）"
-                  />
+                <div style={{ display: 'grid', gridTemplateColumns: '2.4fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地多仓库总父目录 *</div>
+                    <Input
+                      prefix={<IconFolder />}
+                      value={workdir}
+                      onChange={(v) => {
+                        setWorkdir(v);
+                        setRepoInitMsg('');
+                      }}
+                      placeholder="如：E:\git\rayall（建完后可在「工作区与仓库」扫描底下子仓，也可先直接开工）"
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>兜底默认分支</div>
+                    <Input prefix={<IconBranch />} value={branch} onChange={setBranch} placeholder="main" />
+                  </div>
                 </div>
+                {workdir.trim() && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'var(--semi-color-bg-1)',
+                      border: '1px solid var(--semi-color-border)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
+                      {repoInitMsg || '若暂未拆分子仓、想先把该目录初始化为本地 Git 仓库直接开工，可一键初始化'}
+                    </div>
+                    <Button
+                      size="small"
+                      theme="light"
+                      type="primary"
+                      icon={<IconBranch />}
+                      loading={initializingRepo}
+                      onClick={async () => {
+                        setInitializingRepo(true);
+                        try {
+                          const res = await api.initProjectLocalRepo({
+                            project_id: editing?.id,
+                            local_workdir: workdir.trim(),
+                            default_branch: branch.trim() || 'main',
+                            project_name: name.trim(),
+                            git_url: '',
+                            preferred_agent_id: preferredAgentId,
+                          });
+                          setRepoInitMsg(res.message || `已初始化分支 ${res.branch}`);
+                          Toast.success(res.message || '本地 Git 仓库已就绪');
+                        } finally {
+                          setInitializingRepo(false);
+                        }
+                      }}
+                    >
+                      一键创建并初始化 Git
+                    </Button>
+                  </div>
+                )}
                 <Typography.Text type="tertiary" size="small">
-                  各子仓分支在【工作区与仓库】按子仓分别自动识别，无需在此指定单一默认分支。
+                  兼容渐进式多仓：前期可先按单目录开发，前后端拆出独立子仓后在【工作区与仓库】一键扫描导入，各子仓自动按独立分支管理。
                 </Typography.Text>
               </div>
             )}
