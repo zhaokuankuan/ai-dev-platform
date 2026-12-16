@@ -28,7 +28,13 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *Handler) list(c *gin.Context) {
 	p := auth.MustPrincipal(c)
+	// Strictly isolate background jobs & notifications by operator (created_by = current user).
+	// Only an explicit admin audit query (?scope=all) may list tenant-wide jobs.
+	scopeAll := p.IsSystemAdmin && strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all")
 	q := h.db.Where("tenant_id = ?", p.User.TenantID)
+	if !scopeAll {
+		q = q.Where("created_by = ?", p.User.ID)
+	}
 	if pidStr := strings.TrimSpace(c.Query("project_id")); pidStr != "" {
 		if pid, err := strconv.ParseUint(pidStr, 10, 64); err == nil && pid > 0 {
 			q = q.Where("project_id = ?", pid)
@@ -56,7 +62,11 @@ func (h *Handler) list(c *gin.Context) {
 
 	includeResult := c.Query("include_result") == "1"
 	var runningCount int64
-	_ = h.db.Model(&model.AsyncJob{}).Where("tenant_id = ? AND status = ?", p.User.TenantID, StatusRunning).Count(&runningCount).Error
+	rcQ := h.db.Model(&model.AsyncJob{}).Where("tenant_id = ? AND status = ?", p.User.TenantID, StatusRunning)
+	if !scopeAll {
+		rcQ = rcQ.Where("created_by = ?", p.User.ID)
+	}
+	_ = rcQ.Count(&runningCount).Error
 
 	for i := range items {
 		if includeResult {
@@ -74,6 +84,10 @@ func (h *Handler) detail(c *gin.Context) {
 		httpx.NotFound(c, "后台任务不存在")
 		return
 	}
+	if job.CreatedBy != p.User.ID && !p.IsSystemAdmin {
+		httpx.Forbidden(c, "无权查看他人发起的后台任务")
+		return
+	}
 	DecodeResult(&job)
 	httpx.OK(c, job)
 }
@@ -81,6 +95,10 @@ func (h *Handler) detail(c *gin.Context) {
 func (h *Handler) remove(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	id, _ := strconv.ParseUint(c.Param("jobId"), 10, 64)
-	_ = h.db.Where("tenant_id = ? AND id = ? AND status != ?", p.User.TenantID, id, StatusRunning).Delete(&model.AsyncJob{}).Error
+	q := h.db.Where("tenant_id = ? AND id = ? AND status != ?", p.User.TenantID, id, StatusRunning)
+	if !p.IsSystemAdmin {
+		q = q.Where("created_by = ?", p.User.ID)
+	}
+	_ = q.Delete(&model.AsyncJob{}).Error
 	httpx.OK(c, gin.H{"ok": true})
 }

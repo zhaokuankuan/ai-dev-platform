@@ -4,11 +4,13 @@ import { Badge, Button, Empty, Popover, Space, Spin, Tag, Toast, Typography } fr
 import { IconBolt, IconDelete, IconRefresh } from '@douyinfe/semi-icons';
 import { api, AsyncJob } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
+import { useAuthStore } from '../stores/authStore';
 
 const KIND_LABELS: Record<string, string> = {
   ai_decompose: 'AI 需求拆解',
   ai_bootstrap_prd: 'AI 生成 PRD',
   prd_sync: 'PRD 反哺同步',
+  prd_import_doc: '导入文档补充 PRD',
   qa_ai_gen: 'AI 生成用例',
   qa_run: '自动化测试',
   qa_calibrate: 'AI 校准用例',
@@ -18,6 +20,8 @@ const KIND_LABELS: Record<string, string> = {
 
 export const AsyncJobsIndicator: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuthStore();
+  const currentUserId = user?.id || 0;
   const [jobs, setJobs] = useState<AsyncJob[]>([]);
   const [runningCount, setRunningCount] = useState(0);
   const [open, setOpen] = useState(false);
@@ -25,16 +29,28 @@ export const AsyncJobsIndicator: React.FC = () => {
   const prevStatusRef = useRef<Map<number, string>>(new Map());
   const runningRef = useRef(0);
 
+  // Clear cached job state whenever the logged-in operator changes
+  useEffect(() => {
+    prevStatusRef.current.clear();
+    setJobs([]);
+    setRunningCount(0);
+    runningRef.current = 0;
+  }, [currentUserId]);
+
   const poll = useCallback(async () => {
+    if (!currentUserId) return;
     try {
       const res = await api.listJobs({ limit: 12 }, true);
-      const list = res.items || [];
+      const list = (res.items || []).filter((j) => !j.created_by || j.created_by === currentUserId);
       setJobs(list);
-      setRunningCount(res.running_count || 0);
-      runningRef.current = res.running_count || 0;
+      const myRunning = list.filter((j) => j.status === 'running').length;
+      const rc = res.running_count ?? myRunning;
+      setRunningCount(rc);
+      runningRef.current = rc;
 
-      // Detect running -> succeeded / failed transitions and notify once
+      // Detect running -> succeeded / failed transitions and notify ONLY the operator who started the job
       for (const j of list) {
+        if (j.created_by && j.created_by !== currentUserId) continue;
         const prev = prevStatusRef.current.get(j.id);
         if (prev === 'running' && j.status !== 'running') {
           if (j.status === 'succeeded') {
@@ -55,7 +71,7 @@ export const AsyncJobsIndicator: React.FC = () => {
     } catch {
       // ignore silent poll errors
     }
-  }, []);
+  }, [currentUserId]);
 
   useEffect(() => {
     poll();
@@ -121,7 +137,7 @@ export const AsyncJobsIndicator: React.FC = () => {
         }}
       >
         <Space spacing={6}>
-          <Typography.Text strong>后台异步任务中心</Typography.Text>
+          <Typography.Text strong>我的后台异步任务</Typography.Text>
           {runningCount > 0 && (
             <Tag size="small" color="blue" type="solid">
               {runningCount} 运行中

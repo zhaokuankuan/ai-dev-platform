@@ -696,7 +696,8 @@ func (s *Service) CommitRequirementMultiRepo(tenantID, userID uint64, userName s
 			}
 		}
 		resolvedDir := ResolveRepoDirForTarget(target, &rp)
-		effectivePush := push || (target.AutoPushGit && strings.TrimSpace(rp.GitURL) != "")
+		hasRepoRemote := strings.TrimSpace(rp.GitURL) != "" || strings.EqualFold(strings.TrimSpace(proj.SourceMode), "remote_git")
+		effectivePush := (push || target.AutoPushGit) && hasRepoRemote
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		commitPayload := map[string]any{
 			"repo_dir": resolvedDir,

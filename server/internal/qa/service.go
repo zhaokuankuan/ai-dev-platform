@@ -653,6 +653,24 @@ func (s *Service) AutoGenerateAndVerifyForReq(tenantID, userID uint64, userName 
 	if reqID == 0 || projectID == 0 {
 		return
 	}
+	// Ensure background QA jobs are attributed to the actual operator (requirement developer/creator)
+	// so operator-level background job isolation delivers notifications to the right user.
+	if userID == 0 {
+		var r model.Requirement
+		if s.db.Select("developer_id, created_by").Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&r).Error == nil {
+			if r.DeveloperID > 0 {
+				userID = r.DeveloperID
+			} else if r.CreatedBy > 0 {
+				userID = r.CreatedBy
+			}
+		}
+		if userID == 0 {
+			var proj model.Project
+			if s.db.Select("created_by").Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error == nil && proj.CreatedBy > 0 {
+				userID = proj.CreatedBy
+			}
+		}
+	}
 	var existing []model.TestCase
 	_ = s.db.Where("tenant_id = ? AND project_id = ? AND source_req_id = ? AND enabled = ?", tenantID, projectID, reqID, true).
 		Order("sort ASC, id ASC").Find(&existing).Error

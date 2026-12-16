@@ -55,7 +55,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const [fixingTestErr, setFixingTestErr] = useState(false);
   const loadAcceptPrefs = () => {
     try {
-      const raw = localStorage.getItem('aidev_accept_prefs_v1');
+      const raw = localStorage.getItem('aidev_accept_prefs_v2');
       if (raw) return JSON.parse(raw);
     } catch {
       // ignore
@@ -63,14 +63,14 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
     return null;
   };
   const savedPrefs = loadAcceptPrefs();
-  const [confirmAutoCommit, setConfirmAutoCommit] = useState<boolean>(savedPrefs?.autoCommit ?? false);
+  const [confirmAutoCommit, setConfirmAutoCommit] = useState<boolean>(savedPrefs?.autoCommit ?? true);
   const [confirmCommitMsg, setConfirmCommitMsg] = useState('');
-  const [confirmAutoPush, setConfirmAutoPush] = useState<boolean>(savedPrefs?.autoPush ?? false);
-  const [confirmMergeDef, setConfirmMergeDef] = useState<boolean>(savedPrefs?.mergeDef ?? false);
-  const [confirmSyncPRD, setConfirmSyncPRD] = useState<boolean>(savedPrefs?.syncPRD ?? false);
+  const [confirmAutoPush, setConfirmAutoPush] = useState<boolean>(savedPrefs?.autoPush ?? true);
+  const [confirmMergeDef, setConfirmMergeDef] = useState<boolean>(savedPrefs?.mergeDef ?? true);
+  const [confirmSyncPRD, setConfirmSyncPRD] = useState<boolean>(savedPrefs?.syncPRD ?? true);
   const [confirmPromoteQA, setConfirmPromoteQA] = useState<boolean>(savedPrefs?.promoteQA ?? true);
-  const [confirmAddToSmoke, setConfirmAddToSmoke] = useState<boolean>(savedPrefs?.addToSmoke ?? false);
-  const [confirmGenQA, setConfirmGenQA] = useState<boolean>(savedPrefs?.genQA ?? false);
+  const [confirmAddToSmoke, setConfirmAddToSmoke] = useState<boolean>(savedPrefs?.addToSmoke ?? true);
+  const [confirmGenQA, setConfirmGenQA] = useState<boolean>(savedPrefs?.genQA ?? true);
   const [showAcceptAdvanced, setShowAcceptAdvanced] = useState(false);
   const [drawerTab, setDrawerTab] = useState<string>('content');
   const [showModulesSec, setShowModulesSec] = useState(false);
@@ -213,7 +213,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
         case 'test_confirm':
           try {
             localStorage.setItem(
-              'aidev_accept_prefs_v1',
+              'aidev_accept_prefs_v2',
               JSON.stringify({
                 autoCommit: confirmAutoCommit,
                 autoPush: confirmAutoPush,
@@ -548,15 +548,16 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                       theme="solid"
                       type="secondary"
                       onClick={() => {
+                        const prefs = loadAcceptPrefs();
                         setActionNote('');
-                        setConfirmAutoCommit(false);
+                        setConfirmAutoCommit(prefs?.autoCommit ?? true);
                         setConfirmCommitMsg(`feat(req-${req.id}): ${req.title}`);
-                        setConfirmAutoPush(false);
-                        setConfirmMergeDef(false);
-                        setConfirmSyncPRD(false);
-                        setConfirmPromoteQA((detail?.pending_qa_case_count || 0) > 0);
-                        setConfirmAddToSmoke(false);
-                        setConfirmGenQA(false);
+                        setConfirmAutoPush(prefs?.autoPush ?? true);
+                        setConfirmMergeDef(prefs?.mergeDef ?? true);
+                        setConfirmSyncPRD(prefs?.syncPRD ?? true);
+                        setConfirmPromoteQA(prefs?.promoteQA ?? true);
+                        setConfirmAddToSmoke(prefs?.addToSmoke ?? true);
+                        setConfirmGenQA(prefs?.genQA ?? true);
                         setActionModal({ type: 'test_confirm', title: '测试确认通过', requireNote: false });
                       }}
                     >
@@ -1359,6 +1360,9 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                   {confirmAutoPush && <Tag size="small" color="purple" type="light">自动 Push</Tag>}
                   {confirmSyncPRD && <Tag size="small" color="teal" type="light">反哺 PRD</Tag>}
                   {(detail?.pending_qa_case_count || 0) > 0 && confirmPromoteQA && <Tag size="small" color="green" type="light">晋升用例</Tag>}
+                  {(detail?.pending_qa_case_count || 0) === 0 && (detail?.total_qa_case_count || 0) === 0 && confirmGenQA && (
+                    <Tag size="small" color="green" type="light">沉淀用例</Tag>
+                  )}
                 </Space>
                 <Button size="small" theme="borderless" icon={showAcceptAdvanced ? <IconChevronUp /> : <IconChevronDown />}>
                   {showAcceptAdvanced ? '收起' : '调整'}

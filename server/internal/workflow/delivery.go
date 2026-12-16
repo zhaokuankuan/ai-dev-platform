@@ -280,7 +280,13 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 			message = fmt.Sprintf("chore(%s): update via ai-dev-platform", proj.Name)
 		}
 	}
-	effectivePush := push || (target.AutoPushGit && strings.TrimSpace(proj.GitURL) != "")
+	hasRemoteGit := strings.TrimSpace(proj.GitURL) != "" || strings.EqualFold(strings.TrimSpace(proj.SourceMode), "remote_git")
+	skippedPushLocalOnly := false
+	effectivePush := push || (target.AutoPushGit && hasRemoteGit)
+	if effectivePush && !hasRemoteGit {
+		effectivePush = false
+		skippedPushLocalOnly = true
+	}
 	wtDir, wtBranch := resolveReqWorktreeForDir(&proj, target.Workdir, reqID)
 	payload := map[string]any{
 		"repo_dir": target.Workdir,
@@ -320,6 +326,9 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 	}
 	if autoInitialized {
 		out["auto_initialized"] = true
+	}
+	if skippedPushLocalOnly {
+		out["push_skipped_local_only"] = true
 	}
 	if reqID > 0 {
 		committed, _ := out["committed"].(bool)
