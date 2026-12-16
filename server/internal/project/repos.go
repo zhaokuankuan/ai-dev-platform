@@ -27,6 +27,123 @@ type ScannedRepoInfo struct {
 	AlreadyImported bool   `json:"already_imported"`
 }
 
+type ParentDirScanMeta struct {
+	ParentExists    bool              `json:"parent_exists"`
+	ParentIsGitRepo bool              `json:"parent_is_git_repo"`
+	Items           []ScannedRepoInfo `json:"items"`
+	AgentID         string            `json:"agent_id"`
+}
+
+func isOfflineAgentErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "无在线执行节点") || strings.Contains(msg, "终端调度中心未初始化")
+}
+
+func buildMultiLocalValidationMsg(parentDir string, meta *ParentDirScanMeta) string {
+	dir := strings.TrimSpace(parentDir)
+	if meta == nil {
+		return fmt.Sprintf("目录「%s」下未发现任何带 .git 的子仓库（多仓模式要求第一层子文件夹内包含独立 .git，如 backend/.git、frontend/.git）", dir)
+	}
+	if !meta.ParentExists {
+		return fmt.Sprintf("目录「%s」在执行节点上不存在，请先创建父目录并放入独立 .git 子仓库，或改选「单代码仓库」/「远端 Git 托管」", dir)
+	}
+	if meta.ParentIsGitRepo {
+		return fmt.Sprintf("检测到目录「%s」本身是一个单 Git 仓库（目录下无独立 .git 子仓库），请切换为「单代码仓库」模式；若确需多独立仓库，请按「父目录/子仓/.git」结构放置各子仓", dir)
+	}
+	return fmt.Sprintf("目录「%s」下未发现任何带 .git 的独立子仓库（多仓模式要求第一层子文件夹内包含独立 .git，如 backend/.git、frontend/.git），请先初始化子仓或改用「单代码仓库」", dir)
+}
+
+func (h *Handler) scanParentDirMeta(tenantID, projectID uint64, parentDir, preferredAgentID string) (*ParentDirScanMeta, error) {
+	if h.OnScanParentDirMeta != nil {
+		return h.OnScanParentDirMeta(tenantID, projectID, parentDir, preferredAgentID)
+	}
+	if h.OnScanParentRepos != nil {
+		items, agentID, err := h.OnScanParentRepos(tenantID, projectID, parentDir, preferredAgentID)
+		if err != nil {
+			return &ParentDirScanMeta{AgentID: agentID}, err
+		}
+		return &ParentDirScanMeta{
+			ParentExists: len(items) > 0,
+			Items:        items,
+			AgentID:      agentID,
+		}, nil
+	}
+	return nil, fmt.Errorf("当前环境未初始化节点扫描能力")
+}
+
+func (h *Handler) upsertProjectRepos(tenantID, pid uint64, repos []ScannedRepoInfo) (int, int) {
+	var existing []model.ProjectRepo
+	_ = h.db.Where("tenant_id = ? AND project_id = ?", tenantID, pid).Find(&existing).Error
+	byCode := map[string]*model.ProjectRepo{}
+	for i := range existing {
+		byCode[strings.ToLower(strings.TrimSpace(existing[i].Code))] = &existing[i]
+	}
+
+	createdCnt, updatedCnt := 0, 0
+	for idx, item := range repos {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			continue
+		}
+		code := strings.TrimSpace(item.Code)
+		if code == "" {
+			code = name
+		}
+		branch := strings.TrimSpace(item.DefaultBranch)
+		if branch == "" {
+			branch = "main"
+		}
+		roleTag := strings.TrimSpace(item.RoleTag)
+		if roleTag == "" {
+			roleTag = "service"
+		}
+		relPath := inferRepoRelativePath(item.RelativePath, item.LocalWorkdir, code, name)
+		if ex, ok := byCode[strings.ToLower(code)]; ok {
+			ex.Name = name
+			ex.GroupName = strings.TrimSpace(item.GroupName)
+			ex.RoleTag = roleTag
+			ex.GitURL = strings.TrimSpace(item.GitURL)
+			ex.DefaultBranch = branch
+			if relPath != "" {
+				ex.RelativePath = relPath
+			}
+			ex.LocalWorkdir = strings.TrimSpace(item.LocalWorkdir)
+			ex.TechStack = strings.TrimSpace(item.TechStack)
+			ex.HasClaudeMD = item.HasClaudeMD
+			ex.HasTools = item.HasTools
+			ex.Enabled = true
+			_ = h.db.Save(ex).Error
+			updatedCnt++
+		} else {
+			rec := model.ProjectRepo{
+				TenantID:      tenantID,
+				ProjectID:     pid,
+				Name:          name,
+				Code:          code,
+				GroupName:     strings.TrimSpace(item.GroupName),
+				RoleTag:       roleTag,
+				GitURL:        strings.TrimSpace(item.GitURL),
+				DefaultBranch: branch,
+				RelativePath:  relPath,
+				LocalWorkdir:  strings.TrimSpace(item.LocalWorkdir),
+				TechStack:     strings.TrimSpace(item.TechStack),
+				HasClaudeMD:   item.HasClaudeMD,
+				HasTools:      item.HasTools,
+				Sort:          idx + 1,
+				Enabled:       true,
+			}
+			if err := h.db.Create(&rec).Error; err == nil {
+				byCode[strings.ToLower(code)] = &rec
+				createdCnt++
+			}
+		}
+	}
+	return createdCnt, updatedCnt
+}
+
 func (h *Handler) ListRepos(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
@@ -263,6 +380,54 @@ func (h *Handler) DeleteRepo(c *gin.Context) {
 	httpx.OK(c, gin.H{"deleted": true, "id": rid})
 }
 
+// ScanParentDirPreCreate validates and previews a multi-repo parent directory before creating or updating a project.
+func (h *Handler) ScanParentDirPreCreate(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	var body struct {
+		ParentDir        string `json:"parent_dir"`
+		PreferredAgentID string `json:"preferred_agent_id"`
+		ProjectID        uint64 `json:"project_id"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if body.ProjectID > 0 {
+		if !h.authSvc.HasProjectPerm(p, body.ProjectID, auth.PermProjectEdit) && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+			httpx.Forbidden(c, "缺少编辑项目权限")
+			return
+		}
+	} else if !p.HasGlobalPerm(auth.PermProjectCreate) && !p.HasGlobalPerm(auth.PermProjectEditAll) {
+		httpx.Forbidden(c, "缺少创建或编辑项目权限")
+		return
+	}
+	parentDir := strings.TrimSpace(body.ParentDir)
+	if parentDir == "" {
+		httpx.BadRequest(c, "请填写要校验的多仓库总父目录路径（如 E:\\git\\rayall）")
+		return
+	}
+	agentID := h.resolveDefaultAgentID(p, body.PreferredAgentID)
+	meta, err := h.scanParentDirMeta(p.User.TenantID, body.ProjectID, parentDir, agentID)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	valid := len(meta.Items) > 0
+	msg := ""
+	if valid {
+		msg = fmt.Sprintf("已识别 %d 个独立 .git 子仓库，保存项目时将自动导入", len(meta.Items))
+	} else {
+		msg = buildMultiLocalValidationMsg(parentDir, meta)
+	}
+	httpx.OK(c, gin.H{
+		"parent_dir":        parentDir,
+		"agent_id":          meta.AgentID,
+		"parent_exists":     meta.ParentExists,
+		"parent_is_git_repo": meta.ParentIsGitRepo,
+		"items":             meta.Items,
+		"total":             len(meta.Items),
+		"valid":             valid,
+		"message":           msg,
+	})
+}
+
 func (h *Handler) ScanParentRepos(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
@@ -270,7 +435,7 @@ func (h *Handler) ScanParentRepos(c *gin.Context) {
 		httpx.Forbidden(c, "缺少编辑项目权限")
 		return
 	}
-	if h.OnScanParentRepos == nil {
+	if h.OnScanParentDirMeta == nil && h.OnScanParentRepos == nil {
 		httpx.BadRequest(c, "当前环境未初始化节点扫描能力")
 		return
 	}
@@ -296,11 +461,13 @@ func (h *Handler) ScanParentRepos(c *gin.Context) {
 	if agentID == "" {
 		agentID = proj.PreferredAgentID
 	}
-	scanned, resolvedAgent, err := h.OnScanParentRepos(p.User.TenantID, pid, parentDir, agentID)
+	agentID = h.resolveDefaultAgentID(p, agentID)
+	meta, err := h.scanParentDirMeta(p.User.TenantID, pid, parentDir, agentID)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return
 	}
+	scanned := meta.Items
 
 	var existing []model.ProjectRepo
 	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Find(&existing).Error
@@ -315,11 +482,22 @@ func (h *Handler) ScanParentRepos(c *gin.Context) {
 			scanned[i].AlreadyImported = true
 		}
 	}
+	valid := len(scanned) > 0
+	msg := ""
+	if valid {
+		msg = fmt.Sprintf("已识别 %d 个独立 .git 子仓库", len(scanned))
+	} else {
+		msg = buildMultiLocalValidationMsg(parentDir, meta)
+	}
 	httpx.OK(c, gin.H{
-		"parent_dir": parentDir,
-		"agent_id":   resolvedAgent,
-		"items":      scanned,
-		"total":      len(scanned),
+		"parent_dir":        parentDir,
+		"agent_id":          meta.AgentID,
+		"parent_exists":     meta.ParentExists,
+		"parent_is_git_repo": meta.ParentIsGitRepo,
+		"items":             scanned,
+		"total":             len(scanned),
+		"valid":             valid,
+		"message":           msg,
 	})
 }
 
@@ -344,71 +522,7 @@ func (h *Handler) BatchImportRepos(c *gin.Context) {
 		return
 	}
 
-	var existing []model.ProjectRepo
-	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Find(&existing).Error
-	byCode := map[string]*model.ProjectRepo{}
-	for i := range existing {
-		byCode[strings.ToLower(strings.TrimSpace(existing[i].Code))] = &existing[i]
-	}
-
-	createdCnt, updatedCnt := 0, 0
-	for idx, item := range body.Repos {
-		name := strings.TrimSpace(item.Name)
-		if name == "" {
-			continue
-		}
-		code := strings.TrimSpace(item.Code)
-		if code == "" {
-			code = name
-		}
-		branch := strings.TrimSpace(item.DefaultBranch)
-		if branch == "" {
-			branch = "main"
-		}
-		roleTag := strings.TrimSpace(item.RoleTag)
-		if roleTag == "" {
-			roleTag = "service"
-		}
-		relPath := inferRepoRelativePath(item.RelativePath, item.LocalWorkdir, code, name)
-		if ex, ok := byCode[strings.ToLower(code)]; ok {
-			ex.Name = name
-			ex.GroupName = strings.TrimSpace(item.GroupName)
-			ex.RoleTag = roleTag
-			ex.GitURL = strings.TrimSpace(item.GitURL)
-			ex.DefaultBranch = branch
-			if relPath != "" {
-				ex.RelativePath = relPath
-			}
-			ex.LocalWorkdir = strings.TrimSpace(item.LocalWorkdir)
-			ex.TechStack = strings.TrimSpace(item.TechStack)
-			ex.HasClaudeMD = item.HasClaudeMD
-			ex.HasTools = item.HasTools
-			ex.Enabled = true
-			_ = h.db.Save(ex).Error
-			updatedCnt++
-		} else {
-			rec := model.ProjectRepo{
-				TenantID:      p.User.TenantID,
-				ProjectID:     pid,
-				Name:          name,
-				Code:          code,
-				GroupName:     strings.TrimSpace(item.GroupName),
-				RoleTag:       roleTag,
-				GitURL:        strings.TrimSpace(item.GitURL),
-				DefaultBranch: branch,
-				RelativePath:  relPath,
-				LocalWorkdir:  strings.TrimSpace(item.LocalWorkdir),
-				TechStack:     strings.TrimSpace(item.TechStack),
-				HasClaudeMD:   item.HasClaudeMD,
-				HasTools:      item.HasTools,
-				Sort:          idx + 1,
-				Enabled:       true,
-			}
-			if err := h.db.Create(&rec).Error; err == nil {
-				createdCnt++
-			}
-		}
-	}
+	createdCnt, updatedCnt := h.upsertProjectRepos(p.User.TenantID, pid, body.Repos)
 
 	updates := map[string]any{"repo_mode": "multi"}
 	if strings.TrimSpace(body.ParentDir) != "" && strings.TrimSpace(proj.LocalWorkdir) == "" {

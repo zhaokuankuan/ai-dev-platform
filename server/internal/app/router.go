@@ -170,13 +170,16 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
 	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
 	projHandler.OnInitLocalRepo = wfSvc.InitProjectLocalRepo
-	projHandler.OnScanParentRepos = func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]project.ScannedRepoInfo, string, error) {
-		raw, agentID, err := wfSvc.ScanParentDirRepos(tenantID, projectID, parentDir, preferredAgentID)
+	projHandler.OnScanParentDirMeta = func(tenantID, projectID uint64, parentDir, preferredAgentID string) (*project.ParentDirScanMeta, error) {
+		res, err := wfSvc.ScanParentDirWithMeta(tenantID, projectID, parentDir, preferredAgentID)
 		if err != nil {
-			return nil, agentID, err
+			if res != nil {
+				return &project.ParentDirScanMeta{AgentID: res.AgentID}, err
+			}
+			return nil, err
 		}
-		out := make([]project.ScannedRepoInfo, 0, len(raw))
-		for _, r := range raw {
+		out := make([]project.ScannedRepoInfo, 0, len(res.Items))
+		for _, r := range res.Items {
 			out = append(out, project.ScannedRepoInfo{
 				Name:          r.Name,
 				Code:          r.Code,
@@ -190,7 +193,23 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 				HasTools:      r.HasTools,
 			})
 		}
-		return out, agentID, nil
+		return &project.ParentDirScanMeta{
+			ParentExists:    res.ParentExists,
+			ParentIsGitRepo: res.ParentIsGitRepo,
+			Items:           out,
+			AgentID:         res.AgentID,
+		}, nil
+	}
+	projHandler.OnScanParentRepos = func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]project.ScannedRepoInfo, string, error) {
+		meta, err := projHandler.OnScanParentDirMeta(tenantID, projectID, parentDir, preferredAgentID)
+		if err != nil {
+			agentID := ""
+			if meta != nil {
+				agentID = meta.AgentID
+			}
+			return nil, agentID, err
+		}
+		return meta.Items, meta.AgentID, nil
 	}
 	projHandler.OnExecRepoCmd = wfSvc.ExecRepoCmd
 	projHandler.OnSyncWorkspace = wfSvc.SyncUserWorkspace

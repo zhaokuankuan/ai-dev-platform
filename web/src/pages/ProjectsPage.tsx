@@ -54,6 +54,7 @@ import {
   PermissionNode,
   ProjectItem,
   ProjectMemberView,
+  ProjectRepo,
   ProjectStackTemplate,
   ProjectsSummary,
 } from '../api/client';
@@ -132,6 +133,18 @@ export const ProjectsPage: React.FC = () => {
   const [initMemberRoleId, setInitMemberRoleId] = useState<number>(0);
   const [initializingRepo, setInitializingRepo] = useState(false);
   const [repoInitMsg, setRepoInitMsg] = useState('');
+  const [scanningMultiDir, setScanningMultiDir] = useState(false);
+  const [multiScanResult, setMultiScanResult] = useState<{
+    parent_dir: string;
+    agent_id: string;
+    parent_exists: boolean;
+    parent_is_git_repo: boolean;
+    items: ProjectRepo[];
+    total: number;
+    valid: boolean;
+    message: string;
+  } | null>(null);
+  const [savingProject, setSavingProject] = useState(false);
   const [enableRelease, setEnableRelease] = useState(true);
   const [skipReview, setSkipReview] = useState(false);
   const [autoWorkflow, setAutoWorkflow] = useState(false);
@@ -322,6 +335,7 @@ export const ProjectsPage: React.FC = () => {
     setInitMemberIds([]);
     setInitMemberRoleId(0);
     setRepoInitMsg('');
+    setMultiScanResult(null);
     setEnableRelease(true);
     setSkipReview(false);
     setAutoWorkflow(false);
@@ -370,6 +384,7 @@ export const ProjectsPage: React.FC = () => {
     setInitMemberIds([]);
     setInitMemberRoleId(0);
     setRepoInitMsg('');
+    setMultiScanResult(null);
     setEnableRelease(p.enable_release_stage);
     setSkipReview(p.skip_review);
     setAutoWorkflow(p.auto_workflow);
@@ -446,15 +461,22 @@ export const ProjectsPage: React.FC = () => {
             })),
           }),
     };
-    if (editing) {
-      await api.updateProject(editing.id, payload);
-      Toast.success('项目配置已保存');
-    } else {
-      await api.createProject(payload);
-      Toast.success('项目已创建');
+    setSavingProject(true);
+    try {
+      const res = editing ? await api.updateProject(editing.id, payload) : await api.createProject(payload);
+      const baseMsg = editing ? '项目配置已保存' : '项目已创建';
+      if (res?.auto_init_warning) {
+        Toast.warning({ content: res.auto_init_warning, duration: 5 });
+      } else if (res?.auto_init_message) {
+        Toast.success({ content: `${baseMsg}：${res.auto_init_message}`, duration: 4 });
+      } else {
+        Toast.success(baseMsg);
+      }
+      setFormOpen(false);
+      load();
+    } finally {
+      setSavingProject(false);
     }
-    setFormOpen(false);
-    load();
   };
 
   const loadManageData = useCallback(async (pid: number) => {
@@ -1301,6 +1323,7 @@ export const ProjectsPage: React.FC = () => {
         visible={formOpen}
         onCancel={() => setFormOpen(false)}
         onOk={handleSaveProject}
+        confirmLoading={savingProject}
         width={700}
         bodyStyle={{ maxHeight: '72vh', overflowY: 'auto' }}
       >
@@ -1376,7 +1399,10 @@ export const ProjectsPage: React.FC = () => {
                     return (
                       <div
                         key={opt.key}
-                        onClick={() => setRepoMode(opt.key)}
+                        onClick={() => {
+                          setRepoMode(opt.key);
+                          setMultiScanResult(null);
+                        }}
                         style={{
                           cursor: 'pointer',
                           padding: '9px 10px',
@@ -1424,7 +1450,10 @@ export const ProjectsPage: React.FC = () => {
                     return (
                       <div
                         key={opt.key}
-                        onClick={() => setSourceMode(opt.key)}
+                        onClick={() => {
+                          setSourceMode(opt.key);
+                          setMultiScanResult(null);
+                        }}
                         style={{
                           cursor: 'pointer',
                           padding: '9px 10px',
@@ -1513,8 +1542,11 @@ export const ProjectsPage: React.FC = () => {
                       border: '1px solid var(--semi-color-border)',
                     }}
                   >
-                    <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
-                      {repoInitMsg || '目录不存在或尚未 git init 时，可直接在在线节点一键创建目录并初始化本地 Git 仓库'}
+                    <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)', flex: 1, minWidth: 200 }}>
+                      {repoInitMsg ||
+                        (editing
+                          ? '修改目录后保存时将自动检测并初始化本地 Git 仓库，也可先点右侧按钮立即检测'
+                          : '点击确定创建项目时，将自动在在线节点创建该目录并执行 git init 建立初始基线（无需额外操作）')}
                     </div>
                     <Button
                       size="small"
@@ -1540,12 +1572,12 @@ export const ProjectsPage: React.FC = () => {
                         }
                       }}
                     >
-                      一键创建并初始化 Git
+                      立即检测 / 初始化
                     </Button>
                   </div>
                 )}
                 <Typography.Text type="tertiary" size="small">
-                  适合原型或单人本机开发；后续托管到 GitLab / GitHub 后，随时编辑切换为「公用远端 Git」即可升级为多人跨机协同。
+                  适合原型、新空目录或单人本机开发（含前后端放同一仓库的 Monorepo）；后续托管到 GitLab / GitHub 后，随时可切换为「远端 Git」。
                 </Typography.Text>
               </div>
             )}
@@ -1561,71 +1593,120 @@ export const ProjectsPage: React.FC = () => {
 
             {repoMode === 'multi' && sourceMode === 'local_only' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '2.4fr 1fr', gap: 10 }}>
-                  <div>
-                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地多仓库总父目录 *</div>
+                <div>
+                  <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>本地多仓库总父目录 *</div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <Input
                       prefix={<IconFolder />}
+                      style={{ flex: 1 }}
                       value={workdir}
                       onChange={(v) => {
                         setWorkdir(v);
                         setRepoInitMsg('');
+                        setMultiScanResult(null);
                       }}
-                      placeholder="如：E:\git\rayall（建完后可在「工作区与仓库」扫描底下子仓，也可先直接开工）"
+                      placeholder="如：E:\git\rayall（其第一层子目录须包含独立 .git，如 backend\.git、frontend\.git）"
                     />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, marginBottom: 4, fontWeight: 500 }}>兜底默认分支</div>
-                    <Input prefix={<IconBranch />} value={branch} onChange={setBranch} placeholder="main" />
+                    <Button
+                      theme="light"
+                      type="primary"
+                      icon={<IconRefresh />}
+                      loading={scanningMultiDir}
+                      disabled={!workdir.trim()}
+                      onClick={async () => {
+                        setScanningMultiDir(true);
+                        try {
+                          const res = await api.scanParentDirPreCreate({
+                            parent_dir: workdir.trim(),
+                            preferred_agent_id: preferredAgentId,
+                            project_id: editing?.id,
+                          });
+                          setMultiScanResult(res);
+                          if (res.valid) {
+                            Toast.success(res.message);
+                          } else {
+                            Toast.warning(res.message);
+                          }
+                        } catch {
+                          // handled by interceptor
+                        } finally {
+                          setScanningMultiDir(false);
+                        }
+                      }}
+                    >
+                      校验并扫描子仓
+                    </Button>
                   </div>
                 </div>
-                {workdir.trim() && (
+
+                {multiScanResult && multiScanResult.valid && (
                   <div
                     style={{
+                      padding: '9px 11px',
+                      borderRadius: 8,
+                      background: 'rgba(16, 185, 129, 0.08)',
+                      border: '1px solid rgba(16, 185, 129, 0.32)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 7,
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#10b981' }}>
+                      ✓ {multiScanResult.message}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {multiScanResult.items.slice(0, 12).map((r) => (
+                        <Tag key={r.code || r.name} size="small" color="green" type="light">
+                          {r.name} · {r.default_branch || 'main'}
+                          {r.tech_stack ? ` · ${r.tech_stack}` : ''}
+                        </Tag>
+                      ))}
+                      {multiScanResult.total > 12 && (
+                        <Tag size="small" color="grey" type="light">
+                          + 其余 {multiScanResult.total - 12} 个子仓
+                        </Tag>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {multiScanResult && !multiScanResult.valid && (
+                  <div
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 8,
+                      background: 'rgba(239, 68, 68, 0.08)',
+                      border: '1px solid rgba(239, 68, 68, 0.32)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       flexWrap: 'wrap',
                       gap: 8,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: 'var(--semi-color-bg-1)',
-                      border: '1px solid var(--semi-color-border)',
                     }}
                   >
-                    <div style={{ fontSize: 12, color: repoInitMsg ? '#059669' : 'var(--semi-color-text-2)' }}>
-                      {repoInitMsg || '若暂未拆分子仓、想先把该目录初始化为本地 Git 仓库直接开工，可一键初始化'}
+                    <div style={{ fontSize: 12, color: '#ef4444', flex: 1, minWidth: 220, lineHeight: 1.5 }}>
+                      {multiScanResult.message}
                     </div>
-                    <Button
-                      size="small"
-                      theme="light"
-                      type="primary"
-                      icon={<IconBranch />}
-                      loading={initializingRepo}
-                      onClick={async () => {
-                        setInitializingRepo(true);
-                        try {
-                          const res = await api.initProjectLocalRepo({
-                            project_id: editing?.id,
-                            local_workdir: workdir.trim(),
-                            default_branch: branch.trim() || 'main',
-                            project_name: name.trim(),
-                            git_url: '',
-                            preferred_agent_id: preferredAgentId,
-                          });
-                          setRepoInitMsg(res.message || `已初始化分支 ${res.branch}`);
-                          Toast.success(res.message || '本地 Git 仓库已就绪');
-                        } finally {
-                          setInitializingRepo(false);
-                        }
-                      }}
-                    >
-                      一键创建并初始化 Git
-                    </Button>
+                    {multiScanResult.parent_is_git_repo && (
+                      <Button
+                        size="small"
+                        theme="solid"
+                        type="warning"
+                        icon={<IconBranch />}
+                        onClick={() => {
+                          setRepoMode('single');
+                          setMultiScanResult(null);
+                          Toast.info('已切换为「单代码仓库」模式，保存时将直接复用该本地仓库');
+                        }}
+                      >
+                        切换为「单代码仓库」
+                      </Button>
+                    )}
                   </div>
                 )}
+
                 <Typography.Text type="tertiary" size="small">
-                  兼容渐进式多仓：前期可先按单目录开发，前后端拆出独立子仓后在【工作区与仓库】一键扫描导入，各子仓自动按独立分支管理。
+                  多仓库模式仅扫描父目录下第一层带 .git 的独立子文件夹（如 backend/.git、frontend/.git），不会对父目录本身执行 git init；保存时将自动校验并批量导入识别到的子仓。若整个项目仅需 1 个 Git 仓库，请选择「单代码仓库」。
                 </Typography.Text>
               </div>
             )}

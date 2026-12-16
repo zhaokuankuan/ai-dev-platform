@@ -86,12 +86,45 @@ func inferRoleTag(name, techStack string) string {
 	return "service"
 }
 
-// ScanParentDirRepos scans immediate subdirectories of parentDir on an online Agent node
-// to discover all Git repositories with branch, remote, tech stack, CLAUDE.md and .tools metadata.
-func (s *Service) ScanParentDirRepos(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepo, string, error) {
+type ParentDirScanResult struct {
+	ParentExists    bool          `json:"parent_exists"`
+	ParentIsGitRepo bool          `json:"parent_is_git_repo"`
+	Items           []ScannedRepo `json:"items"`
+	AgentID         string        `json:"agent_id"`
+}
+
+func unmarshalScannedRepoItems(raw json.RawMessage) ([]ScannedRepo, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return []ScannedRepo{}, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []ScannedRepo
+		if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var single ScannedRepo
+		if err := json.Unmarshal([]byte(trimmed), &single); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(single.Name) == "" {
+			return []ScannedRepo{}, nil
+		}
+		return []ScannedRepo{single}, nil
+	}
+	return []ScannedRepo{}, nil
+}
+
+// ScanParentDirWithMeta scans parentDir on an online Agent node, reporting whether
+// parentDir exists, whether parentDir itself is a single Git repo (.git inside parentDir),
+// and all immediate subdirectories containing .git.
+func (s *Service) ScanParentDirWithMeta(tenantID, projectID uint64, parentDir, preferredAgentID string) (*ParentDirScanResult, error) {
 	parentDir = strings.TrimSpace(parentDir)
 	if parentDir == "" {
-		return nil, "", errors.New("请提供要扫描的多仓库父目录路径")
+		return nil, errors.New("请提供要扫描的多仓库父目录路径")
 	}
 	var proj *model.Project
 	if projectID > 0 {
@@ -103,9 +136,9 @@ func (s *Service) ScanParentDirRepos(tenantID, projectID uint64, parentDir, pref
 	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, proj, preferredAgentID, "")
 	if err != nil || agentID == "" {
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		return nil, "", errors.New("当前无在线执行节点，无法扫描本地父目录")
+		return nil, errors.New("当前无在线执行节点，无法扫描本地父目录")
 	}
 
 	var node model.AgentNode
@@ -118,45 +151,56 @@ func (s *Service) ScanParentDirRepos(tenantID, projectID uint64, parentDir, pref
 		psScript := fmt.Sprintf(`
 $ErrorActionPreference = 'SilentlyContinue'
 $root = '%s'
-if (-not (Test-Path -LiteralPath $root)) { Write-Output '[]'; exit 0 }
+$parentExists = Test-Path -LiteralPath $root -PathType Container
+$parentIsGit = $false
 $list = @()
-Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
-  $d = $_.FullName
-  if (-not (Test-Path -LiteralPath (Join-Path $d '.git'))) { return }
-  $br = (git -C $d rev-parse --abbrev-ref HEAD 2>$null)
-  if (-not $br -or $br -eq 'HEAD') { $br = 'main' }
-  $rm = (git -C $d remote get-url origin 2>$null)
-  $hasGo = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'go.mod' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
-  $hasJava = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'pom.xml' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
-  $hasPy = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter '*.py' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
-  $hasNode = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'package.json' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
-  $st = @()
-  if ($hasGo) { $st += 'Go' }
-  if ($hasJava) { $st += 'Java' }
-  if ($hasPy) { $st += 'Python' }
-  if ($hasNode) { $st += 'Node' }
-  if ($st.Count -eq 0) { $st += 'Other' }
-  $list += [PSCustomObject]@{
-    name = $_.Name
-    local_workdir = $d
-    git_url = [string]$rm
-    default_branch = ([string]$br).Trim()
-    tech_stack = ($st -join '+')
-    has_claude_md = (Test-Path -LiteralPath (Join-Path $d 'CLAUDE.md'))
-    has_tools = ((Test-Path -LiteralPath (Join-Path $d '.tools')) -or (Test-Path -LiteralPath (Join-Path $d 'tools')))
+if ($parentExists) {
+  $parentIsGit = Test-Path -LiteralPath (Join-Path $root '.git')
+  Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
+    $d = $_.FullName
+    if (-not (Test-Path -LiteralPath (Join-Path $d '.git'))) { return }
+    $br = (git -C $d rev-parse --abbrev-ref HEAD 2>$null)
+    if (-not $br -or $br -eq 'HEAD') { $br = 'main' }
+    $rm = (git -C $d remote get-url origin 2>$null)
+    $hasGo = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'go.mod' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
+    $hasJava = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'pom.xml' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
+    $hasPy = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter '*.py' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
+    $hasNode = (Get-ChildItem -LiteralPath $d -Recurse -Depth 2 -Filter 'package.json' -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null
+    $st = @()
+    if ($hasGo) { $st += 'Go' }
+    if ($hasJava) { $st += 'Java' }
+    if ($hasPy) { $st += 'Python' }
+    if ($hasNode) { $st += 'Node' }
+    if ($st.Count -eq 0) { $st += 'Other' }
+    $list += [PSCustomObject]@{
+      name = $_.Name
+      local_workdir = $d
+      git_url = [string]$rm
+      default_branch = ([string]$br).Trim()
+      tech_stack = ($st -join '+')
+      has_claude_md = (Test-Path -LiteralPath (Join-Path $d 'CLAUDE.md'))
+      has_tools = ((Test-Path -LiteralPath (Join-Path $d '.tools')) -or (Test-Path -LiteralPath (Join-Path $d 'tools')))
+    }
   }
 }
-if ($list.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject @($list) -Compress -Depth 4 }
+$res = [PSCustomObject]@{
+  parent_exists = [bool]$parentExists
+  parent_is_git_repo = [bool]$parentIsGit
+  items = @($list)
+}
+ConvertTo-Json -InputObject $res -Compress -Depth 5
 `, escapedDir)
 		scanCmd = "powershell -NoProfile -NonInteractive -EncodedCommand " + encodePSUTF16Base64(psScript)
 	} else {
 		pyScript := `import json, os, subprocess, sys
 root = sys.argv[1]
+parent_exists = os.path.isdir(root)
+parent_is_git = parent_exists and os.path.exists(os.path.join(root, ".git"))
 out = []
-if os.path.isdir(root):
+if parent_exists:
     for entry in sorted(os.listdir(root)):
         d = os.path.join(root, entry)
-        if not os.path.isdir(os.path.join(d, ".git")):
+        if not os.path.isdir(d) or not os.path.exists(os.path.join(d, ".git")):
             continue
         def run(args):
             try:
@@ -186,39 +230,70 @@ if os.path.isdir(root):
             "has_claude_md": os.path.isfile(os.path.join(d, "CLAUDE.md")),
             "has_tools": os.path.isdir(os.path.join(d, ".tools")) or os.path.isdir(os.path.join(d, "tools")),
         })
-print(json.dumps(out, ensure_ascii=False))`
+print(json.dumps({"parent_exists": parent_exists, "parent_is_git_repo": parent_is_git, "items": out}, ensure_ascii=False))`
 		scanCmd = fmt.Sprintf("python3 -c %q %q", pyScript, parentDir)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
+	// Leave workdir empty so non-existent parentDir still executes the probe cleanly
+	// and reports parent_exists=false instead of failing cmd.Dir chdir.
 	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "run_test_cmd", "", map[string]any{
-		"workdir":     parentDir,
+		"workdir":     "",
 		"command":     scanCmd,
 		"timeout_sec": 30,
 	})
 	if err != nil {
-		return nil, agentID, fmt.Errorf("节点扫描失败：%v", err)
+		return &ParentDirScanResult{AgentID: agentID}, fmt.Errorf("节点扫描失败：%v", err)
 	}
 	var rpcRes struct {
 		ExitCode  int    `json:"exit_code"`
 		OutputLog string `json:"output_log"`
 	}
 	if err := json.Unmarshal(raw, &rpcRes); err != nil {
-		return nil, agentID, errors.New("解析节点扫描输出失败")
+		return &ParentDirScanResult{AgentID: agentID}, errors.New("解析节点扫描输出失败")
 	}
 	outStr := strings.TrimSpace(rpcRes.OutputLog)
-	// Strip any non-JSON preamble (e.g. codepage messages)
-	arrStart := strings.Index(outStr, "[")
-	arrEnd := strings.LastIndex(outStr, "]")
-	if arrStart < 0 || arrEnd < arrStart {
-		return []ScannedRepo{}, agentID, nil
+	result := &ParentDirScanResult{
+		Items:   []ScannedRepo{},
+		AgentID: agentID,
 	}
-	jsonPayload := outStr[arrStart : arrEnd+1]
+
 	var rawItems []ScannedRepo
-	if err := json.Unmarshal([]byte(jsonPayload), &rawItems); err != nil {
-		return nil, agentID, fmt.Errorf("解析扫描结果 JSON 失败：%v", err)
+	objStart := strings.Index(outStr, "{")
+	objEnd := strings.LastIndex(outStr, "}")
+	parsedObj := false
+	if objStart >= 0 && objEnd > objStart {
+		var env struct {
+			ParentExists    bool            `json:"parent_exists"`
+			ParentIsGitRepo bool            `json:"parent_is_git_repo"`
+			Items           json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(outStr[objStart:objEnd+1]), &env); err == nil {
+			parsedObj = true
+			result.ParentExists = env.ParentExists
+			result.ParentIsGitRepo = env.ParentIsGitRepo
+			items, itemErr := unmarshalScannedRepoItems(env.Items)
+			if itemErr != nil {
+				return result, fmt.Errorf("解析扫描结果列表失败：%v", itemErr)
+			}
+			rawItems = items
+		}
 	}
+	if !parsedObj {
+		arrStart := strings.Index(outStr, "[")
+		arrEnd := strings.LastIndex(outStr, "]")
+		if arrStart < 0 || arrEnd < arrStart {
+			return result, nil
+		}
+		if err := json.Unmarshal([]byte(outStr[arrStart:arrEnd+1]), &rawItems); err != nil {
+			return result, fmt.Errorf("解析扫描结果 JSON 失败：%v", err)
+		}
+		if len(rawItems) > 0 {
+			result.ParentExists = true
+		}
+	}
+
 	for i := range rawItems {
 		if strings.TrimSpace(rawItems[i].Code) == "" {
 			rawItems[i].Code = rawItems[i].Name
@@ -235,7 +310,22 @@ print(json.dumps(out, ensure_ascii=False))`
 		}
 		return rawItems[i].Name < rawItems[j].Name
 	})
-	return rawItems, agentID, nil
+	result.Items = rawItems
+	return result, nil
+}
+
+// ScanParentDirRepos scans immediate subdirectories of parentDir on an online Agent node
+// to discover all Git repositories with branch, remote, tech stack, CLAUDE.md and .tools metadata.
+func (s *Service) ScanParentDirRepos(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepo, string, error) {
+	res, err := s.ScanParentDirWithMeta(tenantID, projectID, parentDir, preferredAgentID)
+	if err != nil {
+		agentID := ""
+		if res != nil {
+			agentID = res.AgentID
+		}
+		return nil, agentID, err
+	}
+	return res.Items, res.AgentID, nil
 }
 
 // ExecRepoCmd executes a repo's configured build/deploy/restart command on the project's bound/online agent.

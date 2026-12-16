@@ -138,7 +138,7 @@ export const ProjectReposTab: React.FC<Props> = ({ project, onChanged, onInspect
       const newOnes = items.filter((i) => !i.already_imported).map((i) => i.code || i.name);
       setSelectedScanCodes(newOnes.length > 0 ? newOnes : items.map((i) => i.code || i.name));
       if (items.length === 0) {
-        Toast.warning('该目录下未发现包含 .git 的子仓库');
+        Toast.warning(res.message || '该目录下未发现包含 .git 的子仓库');
       } else {
         Toast.success(`扫描完成：共发现 ${items.length} 个独立 Git 仓库（节点 ${res.agent_id}）`);
       }

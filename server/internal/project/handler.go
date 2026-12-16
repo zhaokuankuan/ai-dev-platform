@@ -21,8 +21,9 @@ type Handler struct {
 	OnDeployTestEnv   func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
-	OnInitLocalRepo   func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
-	OnScanParentRepos func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepoInfo, string, error)
+	OnInitLocalRepo     func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
+	OnScanParentRepos   func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepoInfo, string, error)
+	OnScanParentDirMeta func(tenantID, projectID uint64, parentDir, preferredAgentID string) (*ParentDirScanMeta, error)
 	OnExecRepoCmd     func(tenantID, userID uint64, userName string, projectID, repoID uint64, action, customCmd string) (map[string]any, error)
 	OnSyncWorkspace   func(tenantID, userID uint64, userName string, projectID uint64, agentID, localWorkdir string, autoPull bool, repoIDs []uint64) (map[string]any, error)
 	OnProjectCreated  func(tenantID, projectID uint64, userName string)
@@ -38,6 +39,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/projects", h.ListProjects)
 	rg.GET("/projects/candidate-options", h.CandidateOptions)
 	rg.POST("/projects/init-local-repo", h.InitLocalRepo)
+	rg.POST("/projects/scan-parent-dir", h.ScanParentDirPreCreate)
 	rg.POST("/projects", auth.RequireGlobalPerm(auth.PermProjectCreate), h.CreateProject)
 	rg.GET("/projects/:id", h.GetProject)
 	rg.GET("/projects/:id/pending-test-summary", h.PendingTestSummary)
@@ -365,6 +367,28 @@ func (h *Handler) ListProjects(c *gin.Context) {
 	httpx.OK(c, gin.H{"items": items, "total": len(items), "summary": summary})
 }
 
+type projectActionResp struct {
+	model.Project
+	AutoInitMessage   string `json:"auto_init_message,omitempty"`
+	AutoInitWarning   string `json:"auto_init_warning,omitempty"`
+	ImportedRepoCount int    `json:"imported_repo_count,omitempty"`
+}
+
+func (h *Handler) resolveDefaultAgentID(p *auth.Principal, preferred string) string {
+	preferred = strings.TrimSpace(preferred)
+	if preferred != "" || p == nil || h.IsAgentOnline == nil {
+		return preferred
+	}
+	var nodes []model.AgentNode
+	_ = h.db.Where("tenant_id = ? AND enabled = ? AND owner_id = ?", p.User.TenantID, true, p.User.ID).Order("id ASC").Find(&nodes).Error
+	for _, n := range nodes {
+		if h.IsAgentOnline(n.AgentID) {
+			return n.AgentID
+		}
+	}
+	return ""
+}
+
 func (h *Handler) CreateProject(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var req struct {
@@ -436,6 +460,39 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	}
 	repoMode := normalizeRepoMode(req.RepoMode, 0)
 	sourceMode := normalizeSourceMode(req.SourceMode, repoMode, req.GitURL, 0)
+	localWorkdir := strings.TrimSpace(req.LocalWorkdir)
+	preferredAgentID := strings.TrimSpace(req.PreferredAgentID)
+
+	var scannedForImport []ScannedRepoInfo
+	var autoInitMessage, autoInitWarning string
+	var importedRepoCount int
+
+	// Multi-Repo + Local-Only validation: require non-empty parent dir, and when an online agent is available
+	// validate that the parent directory actually contains >= 1 independent .git sub-repository.
+	if repoMode == "multi" && sourceMode == "local_only" {
+		if localWorkdir == "" {
+			httpx.BadRequest(c, "多独立仓库的纯本地模式必须填写「本地多仓库总父目录」（如 E:\\git\\rayall）")
+			return
+		}
+		if h.OnScanParentDirMeta != nil || h.OnScanParentRepos != nil {
+			scanAgent := h.resolveDefaultAgentID(p, preferredAgentID)
+			meta, err := h.scanParentDirMeta(p.User.TenantID, 0, localWorkdir, scanAgent)
+			if err != nil {
+				if isOfflineAgentErr(err) {
+					autoInitWarning = "当前无在线执行节点，暂未校验本地多仓库父目录；节点上线后请在「工作区与仓库」执行扫描导入"
+				} else {
+					httpx.BadRequest(c, err.Error())
+					return
+				}
+			} else if len(meta.Items) == 0 {
+				httpx.BadRequest(c, buildMultiLocalValidationMsg(localWorkdir, meta))
+				return
+			} else {
+				scannedForImport = meta.Items
+			}
+		}
+	}
+
 	proj := model.Project{
 		TenantID:                p.User.TenantID,
 		Name:                    strings.TrimSpace(req.Name),
@@ -446,8 +503,8 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		SourceMode:              sourceMode,
 		GitURL:                  strings.TrimSpace(req.GitURL),
 		DefaultBranch:           branch,
-		LocalWorkdir:            strings.TrimSpace(req.LocalWorkdir),
-		PreferredAgentID:        strings.TrimSpace(req.PreferredAgentID),
+		LocalWorkdir:            localWorkdir,
+		PreferredAgentID:        preferredAgentID,
 		EnableReleaseStage:      enableRelease,
 		SkipReview:              req.SkipReview,
 		AutoWorkflow:            req.AutoWorkflow,
@@ -530,8 +587,36 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	if h.OnProjectCreated != nil {
 		h.OnProjectCreated(p.User.TenantID, proj.ID, p.User.Nickname)
 	}
+
+	// Post-create repo automation:
+	// 1. Multi-Repo + Local-Only: auto-import all scanned independent .git sub-repos.
+	// 2. Single-Repo + Local-Only: automatically create directory and run git init on online agent.
+	if len(scannedForImport) > 0 {
+		createdCnt, _ := h.upsertProjectRepos(p.User.TenantID, proj.ID, scannedForImport)
+		importedRepoCount = createdCnt
+		autoInitMessage = fmt.Sprintf("已自动校验目录并导入 %d 个独立 .git 子仓库", createdCnt)
+	} else if proj.RepoMode == "single" && proj.SourceMode == "local_only" && proj.LocalWorkdir != "" && h.OnInitLocalRepo != nil {
+		initAgent := h.resolveDefaultAgentID(p, proj.PreferredAgentID)
+		if res, err := h.OnInitLocalRepo(p.User.TenantID, proj.ID, proj.LocalWorkdir, proj.DefaultBranch, proj.Name, proj.GitURL, initAgent); err == nil {
+			if m, ok := res["message"].(string); ok && strings.TrimSpace(m) != "" {
+				autoInitMessage = strings.TrimSpace(m)
+			} else {
+				autoInitMessage = "已在节点自动初始化本地 Git 仓库"
+			}
+		} else if isOfflineAgentErr(err) {
+			autoInitWarning = "项目已创建，但当前无在线执行节点，暂未自动初始化 Git 仓库；节点上线后首次开工将自动初始化"
+		} else {
+			autoInitWarning = fmt.Sprintf("项目已创建，但本地 Git 自动初始化未完成：%v", err)
+		}
+	}
+
 	h.audit.Record(c, "项目管理", "创建项目", fmt.Sprintf("创建项目「%s」(#%d)", proj.Name, proj.ID), "")
-	httpx.OK(c, proj)
+	httpx.OK(c, projectActionResp{
+		Project:           proj,
+		AutoInitMessage:   autoInitMessage,
+		AutoInitWarning:   autoInitWarning,
+		ImportedRepoCount: importedRepoCount,
+	})
 }
 
 func (h *Handler) GetProject(c *gin.Context) {
@@ -673,6 +758,10 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		httpx.BadRequest(c, "参数错误")
 		return
 	}
+	prevRepoMode := normalizeRepoMode(proj.RepoMode, 0)
+	prevSourceMode := normalizeSourceMode(proj.SourceMode, prevRepoMode, proj.GitURL, 0)
+	prevWorkdir := strings.TrimSpace(proj.LocalWorkdir)
+	touchedRepoCfg := req.RepoMode != nil || req.SourceMode != nil || req.LocalWorkdir != nil
 	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
 		proj.Name = strings.TrimSpace(*req.Name)
 	}
@@ -789,12 +878,77 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if req.DefaultWorkflowID != nil {
 		proj.DefaultWorkflowID = *req.DefaultWorkflowID
 	}
+
+	effRepoMode := normalizeRepoMode(proj.RepoMode, 0)
+	effSourceMode := normalizeSourceMode(proj.SourceMode, effRepoMode, proj.GitURL, 0)
+	proj.RepoMode = effRepoMode
+	proj.SourceMode = effSourceMode
+
+	var scannedForImport []ScannedRepoInfo
+	var autoInitMessage, autoInitWarning string
+	var importedRepoCount int
+
+	if touchedRepoCfg && effRepoMode == "multi" && effSourceMode == "local_only" {
+		var existingRepoCnt int64
+		h.db.Model(&model.ProjectRepo{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, proj.ID).Count(&existingRepoCnt)
+		if existingRepoCnt == 0 {
+			if strings.TrimSpace(proj.LocalWorkdir) == "" {
+				httpx.BadRequest(c, "多独立仓库的纯本地模式必须填写「本地多仓库总父目录」（如 E:\\git\\rayall）")
+				return
+			}
+			if h.OnScanParentDirMeta != nil || h.OnScanParentRepos != nil {
+				scanAgent := h.resolveDefaultAgentID(p, proj.PreferredAgentID)
+				meta, err := h.scanParentDirMeta(p.User.TenantID, proj.ID, proj.LocalWorkdir, scanAgent)
+				if err != nil {
+					if isOfflineAgentErr(err) {
+						autoInitWarning = "配置已保存，但当前无在线执行节点，暂未校验多仓库父目录；节点上线后请在「工作区与仓库」执行扫描导入"
+					} else {
+						httpx.BadRequest(c, err.Error())
+						return
+					}
+				} else if len(meta.Items) == 0 {
+					httpx.BadRequest(c, buildMultiLocalValidationMsg(proj.LocalWorkdir, meta))
+					return
+				} else {
+					scannedForImport = meta.Items
+				}
+			}
+		}
+	}
+
 	if err := h.db.Save(&proj).Error; err != nil {
 		httpx.InternalError(c, "保存项目失败")
 		return
 	}
+
+	if len(scannedForImport) > 0 {
+		createdCnt, updatedCnt := h.upsertProjectRepos(p.User.TenantID, proj.ID, scannedForImport)
+		importedRepoCount = createdCnt + updatedCnt
+		autoInitMessage = fmt.Sprintf("已自动校验目录并导入 %d 个独立 .git 子仓库", importedRepoCount)
+	} else if touchedRepoCfg && effRepoMode == "single" && effSourceMode == "local_only" && strings.TrimSpace(proj.LocalWorkdir) != "" &&
+		(prevRepoMode != "single" || prevSourceMode != "local_only" || prevWorkdir != strings.TrimSpace(proj.LocalWorkdir)) &&
+		h.OnInitLocalRepo != nil {
+		initAgent := h.resolveDefaultAgentID(p, proj.PreferredAgentID)
+		if res, err := h.OnInitLocalRepo(p.User.TenantID, proj.ID, proj.LocalWorkdir, proj.DefaultBranch, proj.Name, proj.GitURL, initAgent); err == nil {
+			if m, ok := res["message"].(string); ok && strings.TrimSpace(m) != "" {
+				autoInitMessage = strings.TrimSpace(m)
+			} else {
+				autoInitMessage = "已在节点自动初始化本地 Git 仓库"
+			}
+		} else if isOfflineAgentErr(err) {
+			autoInitWarning = "配置已保存，但当前无在线执行节点，暂未自动初始化 Git 仓库"
+		} else {
+			autoInitWarning = fmt.Sprintf("配置已保存，但本地 Git 自动初始化未完成：%v", err)
+		}
+	}
+
 	h.audit.Record(c, "项目管理", "编辑项目", fmt.Sprintf("更新项目「%s」(#%d)配置", proj.Name, proj.ID), "")
-	httpx.OK(c, proj)
+	httpx.OK(c, projectActionResp{
+		Project:           proj,
+		AutoInitMessage:   autoInitMessage,
+		AutoInitWarning:   autoInitWarning,
+		ImportedRepoCount: importedRepoCount,
+	})
 }
 
 func (h *Handler) DeployTestEnv(c *gin.Context) {
@@ -1409,7 +1563,8 @@ func (h *Handler) InitLocalRepo(c *gin.Context) {
 		PreferredAgentID string `json:"preferred_agent_id"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	res, err := h.OnInitLocalRepo(p.User.TenantID, pid, body.LocalWorkdir, body.DefaultBranch, body.ProjectName, body.GitURL, body.PreferredAgentID)
+	agentID := h.resolveDefaultAgentID(p, body.PreferredAgentID)
+	res, err := h.OnInitLocalRepo(p.User.TenantID, pid, body.LocalWorkdir, body.DefaultBranch, body.ProjectName, body.GitURL, agentID)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return

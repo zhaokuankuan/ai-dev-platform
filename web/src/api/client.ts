@@ -1067,10 +1067,30 @@ export const api = {
   deleteProjectRepo: (pid: number, rid: number) =>
     http.delete(`/projects/${pid}/repos/${rid}`),
   scanProjectParentRepos: (pid: number, data: { parent_dir?: string; preferred_agent_id?: string }) =>
-    http.post<never, { parent_dir: string; agent_id: string; items: ProjectRepo[]; total: number }>(
+    http.post<never, {
+      parent_dir: string;
+      agent_id: string;
+      parent_exists?: boolean;
+      parent_is_git_repo?: boolean;
+      items: ProjectRepo[];
+      total: number;
+      valid?: boolean;
+      message?: string;
+    }>(
       `/projects/${pid}/repos/scan`,
       data
     ),
+  scanParentDirPreCreate: (data: { parent_dir: string; preferred_agent_id?: string; project_id?: number }) =>
+    http.post<never, {
+      parent_dir: string;
+      agent_id: string;
+      parent_exists: boolean;
+      parent_is_git_repo: boolean;
+      items: ProjectRepo[];
+      total: number;
+      valid: boolean;
+      message: string;
+    }>('/projects/scan-parent-dir', data),
   batchImportProjectRepos: (pid: number, data: { parent_dir?: string; repos: Partial<ProjectRepo>[] }) =>
     http.post<never, { created: number; updated: number; total: number; items: ProjectRepo[] }>(
       `/projects/${pid}/repos/batch-import`,
@@ -1097,8 +1117,10 @@ export const api = {
   myProjects: () => http.get<never, ProjectItem[]>('/my/projects'),
   listProjects: (params?: { keyword?: string; status?: number; project_id?: number }) =>
     http.get<never, { items: ProjectItem[]; total: number; summary?: ProjectsSummary }>('/projects', { params }),
-  createProject: (data: Partial<ProjectItem>) => http.post<never, ProjectItem>('/projects', data),
-  updateProject: (id: number, data: Partial<ProjectItem>) => http.put<never, ProjectItem>(`/projects/${id}`, data),
+  createProject: (data: Partial<ProjectItem>) =>
+    http.post<never, ProjectItem & { auto_init_message?: string; auto_init_warning?: string; imported_repo_count?: number }>('/projects', data),
+  updateProject: (id: number, data: Partial<ProjectItem>) =>
+    http.put<never, ProjectItem & { auto_init_message?: string; auto_init_warning?: string; imported_repo_count?: number }>(`/projects/${id}`, data),
   archiveProject: (id: number) => http.post(`/projects/${id}/archive`),
   unarchiveProject: (id: number) => http.post(`/projects/${id}/unarchive`),
   // Per-Developer Distributed Workspace Mapping (Plan A)
