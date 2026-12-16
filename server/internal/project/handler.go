@@ -20,7 +20,7 @@ type Handler struct {
 	audit             *auth.AuditLogger
 	OnDeployTestEnv   func(tenantID, userID uint64, userName string, projectID, reqID uint64, reason string) (map[string]any, error)
 	OnStopTestEnv     func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
-	OnCheckTestHealth func(tenantID, projectID, reqID uint64) (map[string]any, error)
+	OnCheckTestHealth func(tenantID, userID, projectID, reqID uint64) (map[string]any, error)
 	OnInitLocalRepo     func(tenantID, projectID uint64, repoDir, defaultBranch, projectName, gitURL, preferredAgentID string) (map[string]any, error)
 	OnScanParentRepos   func(tenantID, projectID uint64, parentDir, preferredAgentID string) ([]ScannedRepoInfo, string, error)
 	OnScanParentDirMeta func(tenantID, projectID uint64, parentDir, preferredAgentID string) (*ParentDirScanMeta, error)
@@ -401,27 +401,27 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		DefaultBranch      string `json:"default_branch"`
 		LocalWorkdir       string `json:"local_workdir"`
 		PreferredAgentID   string `json:"preferred_agent_id"`
-		EnableReleaseStage *bool  `json:"enable_release_stage"`
-		SkipReview         bool   `json:"skip_review"`
-		AutoWorkflow       bool   `json:"auto_workflow"`
-		AutoStartDev       bool   `json:"auto_start_dev"`
-		AutoDeployTest          bool              `json:"auto_deploy_test"`
-		AutoSmokeTest           bool              `json:"auto_smoke_test"`
-		AutoGenTestCases        bool              `json:"auto_gen_test_cases"`
+		EnableReleaseStage      *bool             `json:"enable_release_stage"`
+		SkipReview              bool              `json:"skip_review"`
+		AutoWorkflow            *bool             `json:"auto_workflow"`
+		AutoStartDev            bool              `json:"auto_start_dev"`
+		AutoDeployTest          *bool             `json:"auto_deploy_test"`
+		AutoSmokeTest           *bool             `json:"auto_smoke_test"`
+		AutoGenTestCases        *bool             `json:"auto_gen_test_cases"`
 		QAGateMode              string            `json:"qa_gate_mode"`
-		WarnPendingTestOnCreate bool              `json:"warn_pending_test_on_create"`
+		WarnPendingTestOnCreate *bool             `json:"warn_pending_test_on_create"`
 		WorkflowBindings        map[string]uint64 `json:"workflow_bindings"`
-		TestStartCmd       string `json:"test_start_cmd"`
-		TestStopCmd        string `json:"test_stop_cmd"`
-		TestEnvURL         string `json:"test_env_url"`
-		TestHealthURL      string `json:"test_health_url"`
-		TestSessionName    string `json:"test_session_name"`
-		GitBranchIsolate   bool   `json:"git_branch_isolate"`
-		ConcurrencyMode    string `json:"concurrency_mode"`
-		MaxConcurrentRuns  int    `json:"max_concurrent_runs"`
-		TechStack          string `json:"tech_stack"`
-		CodingRules        string `json:"coding_rules"`
-		DefaultWorkflowID  uint64 `json:"default_workflow_id"`
+		TestStartCmd            string            `json:"test_start_cmd"`
+		TestStopCmd             string            `json:"test_stop_cmd"`
+		TestEnvURL              string            `json:"test_env_url"`
+		TestHealthURL           string            `json:"test_health_url"`
+		TestSessionName         string            `json:"test_session_name"`
+		GitBranchIsolate        *bool             `json:"git_branch_isolate"`
+		ConcurrencyMode         string            `json:"concurrency_mode"`
+		MaxConcurrentRuns       int               `json:"max_concurrent_runs"`
+		TechStack               string            `json:"tech_stack"`
+		CodingRules             string            `json:"coding_rules"`
+		DefaultWorkflowID       uint64            `json:"default_workflow_id"`
 		InitialMembers     []struct {
 			UserID        uint64 `json:"user_id"`
 			ProjectRoleID uint64 `json:"project_role_id"`
@@ -435,10 +435,19 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	if branch == "" {
 		branch = "main"
 	}
-	enableRelease := true
-	if req.EnableReleaseStage != nil {
-		enableRelease = *req.EnableReleaseStage
+	boolOrDefault := func(ptr *bool, def bool) bool {
+		if ptr == nil {
+			return def
+		}
+		return *ptr
 	}
+	enableRelease := boolOrDefault(req.EnableReleaseStage, true)
+	autoWorkflow := boolOrDefault(req.AutoWorkflow, true)
+	autoDeployTest := boolOrDefault(req.AutoDeployTest, true)
+	autoGenTestCases := boolOrDefault(req.AutoGenTestCases, true)
+	gitBranchIsolate := boolOrDefault(req.GitBranchIsolate, true)
+	warnPendingTest := boolOrDefault(req.WarnPendingTestOnCreate, true)
+
 	concMode := strings.TrimSpace(req.ConcurrencyMode)
 	if concMode == "" {
 		concMode = "serial"
@@ -449,9 +458,23 @@ func (h *Handler) CreateProject(c *gin.Context) {
 	}
 	techStack := strings.TrimSpace(req.TechStack)
 	if techStack == "" {
-		techStack = "custom"
+		techStack = "auto"
 	}
-	qaGateMode := normalizeQAGateMode(req.QAGateMode, req.AutoSmokeTest)
+	var qaGateMode string
+	var autoSmokeTest bool
+	if strings.TrimSpace(req.QAGateMode) == "" {
+		if req.AutoSmokeTest != nil && !*req.AutoSmokeTest {
+			qaGateMode = "off"
+			autoSmokeTest = false
+		} else {
+			qaGateMode = "observe"
+			autoSmokeTest = true
+		}
+	} else {
+		smokeHint := boolOrDefault(req.AutoSmokeTest, true)
+		qaGateMode = normalizeQAGateMode(req.QAGateMode, smokeHint)
+		autoSmokeTest = qaGateMode != "off"
+	}
 	wfBindJSON := ""
 	if len(req.WorkflowBindings) > 0 {
 		if b, err := json.Marshal(req.WorkflowBindings); err == nil {
@@ -507,32 +530,39 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		PreferredAgentID:        preferredAgentID,
 		EnableReleaseStage:      enableRelease,
 		SkipReview:              req.SkipReview,
-		AutoWorkflow:            req.AutoWorkflow,
+		AutoWorkflow:            autoWorkflow,
 		AutoStartDev:            req.AutoStartDev,
-		AutoDeployTest:          req.AutoDeployTest,
-		AutoSmokeTest:           qaGateMode != "off",
-		AutoGenTestCases:        req.AutoGenTestCases,
+		AutoDeployTest:          autoDeployTest,
+		AutoSmokeTest:           autoSmokeTest,
+		AutoGenTestCases:        autoGenTestCases,
 		QAGateMode:              qaGateMode,
-		WarnPendingTestOnCreate: req.WarnPendingTestOnCreate,
+		WarnPendingTestOnCreate: warnPendingTest,
 		WorkflowBindingsJSON:    wfBindJSON,
 		WorkflowBindings:        req.WorkflowBindings,
-		TestStartCmd:       strings.TrimSpace(req.TestStartCmd),
-		TestStopCmd:        strings.TrimSpace(req.TestStopCmd),
-		TestEnvURL:         strings.TrimSpace(req.TestEnvURL),
-		TestHealthURL:      strings.TrimSpace(req.TestHealthURL),
-		TestSessionName:    strings.TrimSpace(req.TestSessionName),
-		TestStatus:         "unknown",
-		GitBranchIsolate:   req.GitBranchIsolate,
-		ConcurrencyMode:    concMode,
-		MaxConcurrentRuns:  maxConc,
-		TechStack:          techStack,
-		CodingRules:        strings.TrimSpace(req.CodingRules),
-		DefaultWorkflowID:  req.DefaultWorkflowID,
-		CreatedBy:          p.User.ID,
+		TestStartCmd:            strings.TrimSpace(req.TestStartCmd),
+		TestStopCmd:             strings.TrimSpace(req.TestStopCmd),
+		TestEnvURL:              strings.TrimSpace(req.TestEnvURL),
+		TestHealthURL:           strings.TrimSpace(req.TestHealthURL),
+		TestSessionName:         strings.TrimSpace(req.TestSessionName),
+		TestStatus:              "unknown",
+		GitBranchIsolate:        gitBranchIsolate,
+		ConcurrencyMode:         concMode,
+		MaxConcurrentRuns:       maxConc,
+		TechStack:               techStack,
+		CodingRules:             strings.TrimSpace(req.CodingRules),
+		DefaultWorkflowID:       req.DefaultWorkflowID,
+		CreatedBy:               p.User.ID,
 	}
+	// Auto-fill default test URLs, health check, start/stop scripts and session name when omitted
+	ApplyDefaultTestConfig(h.db, &proj)
+
 	if err := h.db.Create(&proj).Error; err != nil {
 		httpx.InternalError(c, "创建项目失败")
 		return
+	}
+	if strings.TrimSpace(proj.TestSessionName) == "" {
+		proj.TestSessionName = fmt.Sprintf("p%d-test", proj.ID)
+		_ = h.db.Model(&model.Project{}).Where("id = ?", proj.ID).Update("test_session_name", proj.TestSessionName).Error
 	}
 	// Add creator as project owner
 	var ownerRole model.Role
@@ -1022,7 +1052,7 @@ func (h *Handler) CheckTestHealth(c *gin.Context) {
 		httpx.InternalError(c, "健康探针服务未初始化")
 		return
 	}
-	res, err := h.OnCheckTestHealth(p.User.TenantID, pid, body.RequirementID)
+	res, err := h.OnCheckTestHealth(p.User.TenantID, p.User.ID, pid, body.RequirementID)
 	if err != nil {
 		httpx.BadRequest(c, err.Error())
 		return

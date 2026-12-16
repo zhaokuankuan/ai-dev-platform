@@ -61,13 +61,13 @@ func TestWorkflowSetDefaultExclusivePerKind(t *testing.T) {
 
 	var geminiGen, codexGen, geminiComplex uint64
 	for _, w := range listResp.Items {
-		if w.Kind == "general" && w.CLITool == "agy" {
+		if w.Kind == "general" && (w.CLITool == "claude" || w.CLITool == "agy") {
 			geminiGen = w.ID
 		}
 		if w.Kind == "general" && w.CLITool == "codex" {
 			codexGen = w.ID
 		}
-		if w.Kind == "complex" && w.CLITool == "agy" {
+		if w.Kind == "complex" && (w.CLITool == "claude" || w.CLITool == "agy") {
 			geminiComplex = w.ID
 		}
 	}

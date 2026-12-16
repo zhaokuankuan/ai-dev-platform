@@ -544,11 +544,16 @@ export interface ProjectStackTemplate {
   key: string;
   name: string;
   description: string;
+  default_port?: number;
   test_start_cmd: string;
   test_stop_cmd: string;
   test_env_url: string;
   test_health_url: string;
   concurrency_mode: string;
+  qa_gate_mode?: string;
+  auto_deploy_test?: boolean;
+  auto_smoke_test?: boolean;
+  auto_gen_test_cases?: boolean;
   coding_rules: string;
 }
 
@@ -1150,7 +1155,17 @@ export const api = {
       `/projects/${id}/check-test-health`,
       { requirement_id }
     ),
-  projectTemplates: () => http.get<never, { items: ProjectStackTemplate[] }>('/project-templates'),
+  projectTemplates: () =>
+    http.get<
+      never,
+      {
+        items: ProjectStackTemplate[];
+        recommended_port?: number;
+        recommended_node_port?: number;
+        used_ports?: number[];
+        default_template_key?: string;
+      }
+    >('/project-templates'),
   listProjectEnvs: (pid: number) => http.get<never, { items: ProjectEnvironment[] }>(`/projects/${pid}/environments`),
   createProjectEnv: (pid: number, data: Partial<ProjectEnvironment> & { ssh_password?: string }) =>
     http.post<never, ProjectEnvironment>(`/projects/${pid}/environments`, data),
@@ -1190,11 +1205,30 @@ export const api = {
         committed?: boolean;
         merged?: boolean;
         pushed?: boolean;
+        auto_resolved?: boolean;
+        resolved_files?: string[];
+        cleaned_ephemeral?: string[];
+        message?: string;
         branch?: string;
         commit_hash?: string;
         output?: string;
       }
     >(`/requirements/${reqId}/git-commit`, data),
+  reqGitAutoMerge: (reqId: number, data?: { message?: string; push?: boolean }) =>
+    http.post<
+      never,
+      {
+        committed?: boolean;
+        merged?: boolean;
+        already_merged?: boolean;
+        auto_resolved?: boolean;
+        resolved_files?: string[];
+        cleaned_ephemeral?: string[];
+        branch?: string;
+        commit_hash?: string;
+        message?: string;
+      }
+    >(`/requirements/${reqId}/git-auto-merge`, data || {}),
   fixTestError: (reqId: number, note?: string) =>
     http.post<never, { requirement: RequirementItem; run?: { id: number }; workflow_error?: string }>(
       `/requirements/${reqId}/fix-test-error`,

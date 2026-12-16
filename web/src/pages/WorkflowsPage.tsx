@@ -458,8 +458,7 @@ export const WorkflowsPage: React.FC = () => {
       {/* Create / Edit Workflow Modal */}
       {(() => {
         const selectedCh = channels.find((c) => c.id === form.channel_id);
-        const chIsLocalLoopback =
-          !!selectedCh && /(127\.0\.0\.1|localhost)/i.test(selectedCh.base_url || '');
+        const chUsesGateway = !!selectedCh && form.cli_tool !== 'agy';
         const modelCandidates = Array.from(
           new Set([
             ...(selectedCh?.models || []),
@@ -563,12 +562,13 @@ export const WorkflowsPage: React.FC = () => {
                 </div>
               </div>
 
-              {chIsLocalLoopback && (
+              {chUsesGateway && (
                 <Banner
-                  type="warning"
+                  type="info"
                   fullMode={false}
+                  closeIcon={null}
                   style={{ width: '100%' }}
-                  description="当前所选渠道地址为 127.0.0.1 / localhost（仅云服务器本机可达），远程 Windows 执行节点无法直接访问该地址；如需远程节点走该渠道，请在「模型接入」填入外部可达地址（如 https://服务器IP/v1），或改选「使用节点本机 CLI 默认配置」。"
+                  description="已启用平台统一 LLM 网关代理：工作流运行时将通过平台受鉴权网关自动转发至所选渠道（支持云端 127.0.0.1 渠道），仅向节点下发本次运行的临时受限凭证，不暴露主 API Key、研发电脑无需执行 codex login，并自动按人/项目计量 Token 消耗。"
                 />
               )}
 

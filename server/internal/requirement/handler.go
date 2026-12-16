@@ -36,6 +36,7 @@ type Handler struct {
 	OnPrepareRelease        func(tenantID, userID uint64, userName string, projectID, reqID uint64) (map[string]any, error)
 	OnWorkflowSlotFreed     func(tenantID, projectID uint64)
 	OnWorkflowRunsCompleted func(runs []model.WorkflowRun)
+	OnRequirementAborted    func(tenantID, reqID uint64, reason string)
 	OnAutoCommit        func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error)
 	OnCompleted         func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnSyncPRD           func(tenantID, userID uint64, userName string, projectID, reqID uint64)
@@ -631,6 +632,9 @@ func (h *Handler) Delete(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "delete", prev, model.ReqStatusDeleted, "移入回收站", p)
 	})
+	if h.OnRequirementAborted != nil {
+		h.OnRequirementAborted(p.User.TenantID, req.ID, "需求已移入回收站，自动中止活动工作流并释放并发槽位")
+	}
 	h.audit.Record(c, "需求管理", "删除需求", fmt.Sprintf("将需求 #%d「%s」移入回收站", req.ID, req.Title), auth.SensitiveDelete)
 	httpx.OK(c, gin.H{"ok": true})
 }
@@ -724,6 +728,9 @@ func (h *Handler) WithdrawToDraft(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "draft_withdraw", from, model.ReqStatusDraft, "撤回为草稿", p)
 	})
+	if h.OnRequirementAborted != nil {
+		h.OnRequirementAborted(p.User.TenantID, req.ID, "需求已撤回草稿，自动取消排队或活动工作流")
+	}
 	httpx.OK(c, req)
 }
 
@@ -968,6 +975,9 @@ func (h *Handler) RejectDev(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "reject", model.ReqStatusDevPending, model.ReqStatusRejected, strings.TrimSpace(body.Reason), p)
 	})
+	if h.OnRequirementAborted != nil {
+		h.OnRequirementAborted(p.User.TenantID, req.ID, "需求已拒绝开发，自动取消排队或活动工作流")
+	}
 	httpx.OK(c, req)
 }
 
@@ -1005,6 +1015,9 @@ func (h *Handler) DevBack(c *gin.Context) {
 		}
 		return h.svc.AppendLog(tx, req, "dev_back", model.ReqStatusInDev, model.ReqStatusDevPending, strings.TrimSpace(body.Reason), p)
 	})
+	if h.OnRequirementAborted != nil {
+		h.OnRequirementAborted(p.User.TenantID, req.ID, "需求已退回开发待审，自动中止活动工作流并释放并发槽位")
+	}
 	httpx.OK(c, req)
 }
 

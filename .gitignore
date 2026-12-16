@@ -1,10 +1,12 @@
 # Runtime & build outputs
+dist/
 server/data/
 server/*.exe
 server/aidev-server
 server/config.yaml
 agent/*.exe
 agent/aidev-agent
+agent/aidev-agent-*
 web/node_modules/
 web/dist/
 *.log

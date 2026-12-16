@@ -75,6 +75,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler := term.NewHandler(db, termHub, authSvc, audit, telemetry)
 	termHandler.SetAgentBinDir(cfg.Server.AgentBinDir, cfg.Server.WebDistDir)
 	wfSvc := workflow.NewService(db, termHub)
+	wfSvc.SetLLMService(llmSvc)
 	wfHandler := workflow.NewHandler(db, wfSvc, termHub, audit)
 	jobMgr := asyncjob.NewManager(db)
 	jobHandler := asyncjob.NewHandler(db, jobMgr)
@@ -148,6 +149,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	reqHandler.OnPrepareRelease = wfSvc.EnsureWorktreeMergedForTesting
 	reqHandler.OnWorkflowSlotFreed = wfSvc.DispatchNextQueued
 	reqHandler.OnWorkflowRunsCompleted = wfSvc.OnRunsCompleted
+	reqHandler.OnRequirementAborted = wfSvc.AbortActiveRunsForRequirement
 	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	reqHandler.OnAutoCommit = func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error) {
 		if reqID > 0 {
@@ -168,7 +170,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	mcpSrv.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
 	projHandler.OnDeployTestEnv = wfSvc.DeployTestEnv
 	projHandler.OnStopTestEnv = wfSvc.StopTestEnv
-	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealth
+	projHandler.OnCheckTestHealth = wfSvc.CheckTestEnvHealthForUser
 	projHandler.OnInitLocalRepo = wfSvc.InitProjectLocalRepo
 	projHandler.OnScanParentDirMeta = func(tenantID, projectID uint64, parentDir, preferredAgentID string) (*project.ParentDirScanMeta, error) {
 		res, err := wfSvc.ScanParentDirWithMeta(tenantID, projectID, parentDir, preferredAgentID)
@@ -245,6 +247,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	qaHandler.RegisterPublicRoutes(apiV1)
 	mcpHandler.RegisterPublicRoutes(r, apiV1)
 	llmHandler.RegisterProxyRoutes(r, authSvc)
+	llmHandler.RegisterGatewayRoutes(apiV1)
 
 	// Register Authenticated API Routes
 	protected := apiV1.Group("")

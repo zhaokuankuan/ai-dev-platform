@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"ai-dev-platform/server/internal/llm"
 	"ai-dev-platform/server/internal/model"
 	"ai-dev-platform/server/internal/term"
 	"gorm.io/gorm"
@@ -53,13 +55,20 @@ func ValidateTemplateVars(tpl string) []string {
 }
 
 type Service struct {
-	db               *gorm.DB
-	termHub          *term.Hub
-	OnTestEnvHealthy func(tenantID, projectID, reqID uint64)
+	db                  *gorm.DB
+	termHub             *term.Hub
+	llmSvc              *llm.Service
+	OnTestEnvHealthy    func(tenantID, projectID, reqID uint64)
+	execLocalScriptFn   func(ctx context.Context, repoDir string, isWin bool, scriptContent, cfgJSON string) (string, error)
+	aiResolveConflictFn func(ctx context.Context, filePath, conflictedContent, targetBranch, sourceBranch string) (string, error)
 }
 
 func NewService(db *gorm.DB, termHub *term.Hub) *Service {
 	return &Service{db: db, termHub: termHub}
+}
+
+func (s *Service) SetLLMService(llmSvc *llm.Service) {
+	s.llmSvc = llmSvc
 }
 
 func (s *Service) GetDevControl(tenantID uint64) DevControlState {
@@ -299,21 +308,54 @@ func (s *Service) IssueTempMCPKey(tenantID, userID, reqID, projectID uint64, key
 	return k, plain, nil
 }
 
-func (s *Service) resolveMCPURL(tenantID uint64) string {
+func (s *Service) resolvePlatformBaseURL(tenantID uint64) string {
 	var ss model.SystemSetting
 	if err := s.db.Where("tenant_id = ? AND key = ?", tenantID, "platform_url").First(&ss).Error; err == nil {
 		var obj struct {
 			URL string `json:"url"`
 		}
 		if json.Unmarshal([]byte(ss.ValueJSON), &obj) == nil && strings.TrimSpace(obj.URL) != "" {
-			return strings.TrimRight(strings.TrimSpace(obj.URL), "/") + "/mcp/v1"
+			return strings.TrimRight(strings.TrimSpace(obj.URL), "/")
 		}
 		raw := strings.Trim(strings.TrimSpace(ss.ValueJSON), `"`)
 		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
-			return strings.TrimRight(raw, "/") + "/mcp/v1"
+			return strings.TrimRight(raw, "/")
 		}
 	}
-	return "http://127.0.0.1:8080/mcp/v1"
+	return "http://127.0.0.1:8080"
+}
+
+func (s *Service) resolveMCPURL(tenantID uint64) string {
+	return s.resolvePlatformBaseURL(tenantID) + "/mcp/v1"
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// resolveGatewayEnvForChannel computes the BaseURL and scoped credential to inject into a remote CLI session.
+// Whenever a reachable platform_url is configured (or the upstream channel itself is loopback-only),
+// traffic routes through /api/v1/llm-gateway/:channel_id/v1 using the run's short-lived MCP key
+// so the master upstream API key NEVER leaves the server and developer laptops need zero local CLI login.
+func (s *Service) resolveGatewayEnvForChannel(tenantID uint64, ch *model.ModelChannel, tempMCPKey string) (baseURL, apiKey, noProxyHost string, viaGateway bool) {
+	if ch == nil {
+		return "", "", "", false
+	}
+	platformBase := s.resolvePlatformBaseURL(tenantID)
+	if strings.TrimSpace(tempMCPKey) != "" && platformBase != "" && (!isLoopbackURL(platformBase) || isLoopbackURL(ch.BaseURL)) {
+		gwURL := fmt.Sprintf("%s/api/v1/llm-gateway/%d/v1", strings.TrimRight(platformBase, "/"), ch.ID)
+		var host string
+		if u, err := url.Parse(platformBase); err == nil {
+			host = strings.TrimSpace(u.Hostname())
+		}
+		return gwURL, strings.TrimSpace(tempMCPKey), host, true
+	}
+	return strings.TrimSpace(ch.BaseURL), strings.TrimSpace(ch.APIKey), "", false
 }
 
 func (s *Service) RenderPrompt(tpl string, proj *model.Project, req *model.Requirement, laneNo, segNo int, mcpKey string) string {
@@ -340,6 +382,20 @@ func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *m
 	reworkHist := s.BuildReworkHistory(req.ID)
 	recentDiff := s.FetchQuickDiffSummary(req.TenantID, proj.ID)
 	projRules := strings.TrimSpace(proj.CodingRules)
+	if envURL := strings.TrimSpace(proj.TestEnvURL); envURL != "" {
+		healthURL := strings.TrimSpace(proj.TestHealthURL)
+		if healthURL == "" {
+			healthURL = envURL
+		}
+		if !strings.Contains(projRules, envURL) {
+			envHint := fmt.Sprintf("【平台默认测试环境约定】测试访问地址：%s；健康检查地址：%s（请确保服务支持对应端口监听与健康检查返回 HTTP 200，且将 test_server.log / test_server.err.log 加入 .gitignore）。", envURL, healthURL)
+			if projRules != "" {
+				projRules = projRules + "\n" + envHint
+			} else {
+				projRules = envHint
+			}
+		}
+	}
 	var fixRows []model.TestFixture
 	_ = s.db.Where("tenant_id = ? AND project_id = ? AND enabled = ?", req.TenantID, proj.ID, true).Order("id ASC").Limit(20).Find(&fixRows).Error
 	var fixLines []string
@@ -555,6 +611,8 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 	// Item 5 + M11: Concurrency guard (repo-level overlap for multi-repo projects, project-level for single-repo).
 	// In Plan A multi-developer mode, runs executing on DIFFERENT developer machines have isolated local clones
 	// and do not block each other on local filesystem locks.
+	// Auto-heal any zombie active runs whose requirement was already deleted so they never deadlock the serial slot.
+	s.cleanupOrphanedActiveRuns(tenantID, proj.ID)
 	concMode, concLimit := s.projectConcurrencyLimit(&proj)
 	targetRepos := s.ResolveRequirementRepos(tenantID, &req)
 	reqRepoIDs := ParseRepoIDs(req.RepoIDsJSON)
@@ -746,18 +804,21 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 	if cliTool == "" {
 		cliTool = DetectCLITool(wf.LaunchCmd)
 	}
-	launchCmd := strings.TrimSpace(wf.LaunchCmd)
-	if launchCmd == "" {
-		launchCmd = DefaultLaunchCmdForTool(cliTool)
-	}
+	launchCmd := ResolveLaunchCmdForAgent(cliTool, wf.LaunchCmd, s.lookupAgentOS(tenantID, agentID))
 
 	var ch *model.ModelChannel
 	channelLabel := "本机CLI默认配置"
+	gwURL, gwKey, gwHost, viaGW := "", "", "", false
 	if wf.ChannelID > 0 {
 		var found model.ModelChannel
 		if err := s.db.Where("tenant_id = ? AND id = ? AND enabled = ?", tenantID, wf.ChannelID, true).First(&found).Error; err == nil {
 			ch = &found
-			channelLabel = found.Name
+			gwURL, gwKey, gwHost, viaGW = s.resolveGatewayEnvForChannel(tenantID, ch, plainKey)
+			if viaGW {
+				channelLabel = found.Name + "（平台统一网关）"
+			} else {
+				channelLabel = found.Name
+			}
 		}
 	}
 
@@ -863,8 +924,13 @@ func (s *Service) StartRun(tenantID, userID uint64, userName string, reqID, work
 			env["AIDEV_CHANNEL_ID"] = fmt.Sprintf("%d", ch.ID)
 			env["AIDEV_CHANNEL_NAME"] = ch.Name
 			env["AIDEV_CHANNEL_PROVIDER"] = ch.Provider
-			env["AIDEV_BASE_URL"] = strings.TrimSpace(ch.BaseURL)
-			env["AIDEV_API_KEY"] = strings.TrimSpace(ch.APIKey)
+			env["AIDEV_BASE_URL"] = gwURL
+			env["AIDEV_API_KEY"] = gwKey
+			if viaGW && gwHost != "" {
+				noProxy := fmt.Sprintf("%s,localhost,127.0.0.1,::1", gwHost)
+				env["NO_PROXY"] = noProxy
+				env["no_proxy"] = noProxy
+			}
 		}
 		sess, _ := s.termHub.EnsureSession(tenantID, userID, proj.ID, req.ID, agentID, sessName, execWorkdir, launchCmd, env)
 		if sess != nil {
@@ -906,9 +972,9 @@ func DefaultLaunchCmdForTool(cliTool string) string {
 	case "agy":
 		return `chcp 65001 >nul && powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q=[string][char]34; $bq='\'+$q; $txt=$u.GetString([Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); Write-Host ('[AGY] Start req #'+$env:AIDEV_REQ_ID+' model='+$env:AIDEV_MODEL+' effort='+$env:AIDEV_EFFORT); $a=@('--dangerously-skip-permissions','--disable-slash-commands','--output-format','stream-json'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('--effort',$env:AIDEV_EFFORT)}; $tmp=''; if($txt.Length -gt 12000){$tmp=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllText($tmp,$txt,$u); $a+=@('--add-dir',$env:TEMP,'-p',('Read and strictly execute the task instructions in file: '+$tmp))} else {$a+=@('-p',$txt.Replace($q,$bq))}; & agy.exe @a | ForEach-Object { $l=$_; try { $o=$l|ConvertFrom-Json; if($o.event -eq 'init'){ Write-Host ('[AGY] Connected model='+$o.init.model+' cwd='+$o.init.cwd) } elseif($o.event -eq 'step_update'){ $s=$o.step_update; if($s.step_type -eq 'tool' -and $s.state -eq 'ACTIVE'){ $arg=''; if($s.tool_info -and $s.tool_info.parameters){ $p=$s.tool_info.parameters; $arg=($p.CommandLine,$p.TargetFile,$p.Path,$p.AbsolutePath,$p.Query | Where-Object {$_} | Select-Object -First 1); if($arg -and $arg.Length -gt 100){$arg=$arg.Substring(0,100)+'...'} }; Write-Host ('[TOOL #'+$s.step_index+'] '+$s.tool_name+' '+$arg) } elseif($s.step_type -eq 'tool' -and $s.state -eq 'DONE'){ Write-Host ('[TOOL #'+$s.step_index+'] done ('+[math]::Round([double]$s.duration_seconds,1)+'s)') } elseif($s.step_type -eq 'agent_response' -and $s.text_delta){ Write-Host -NoNewline $s.text_delta } } elseif($o.event -eq 'result'){ $r=$o.result; Write-Host ''; Write-Host ('[AGY] Done status='+$r.status+' duration='+[math]::Round([double]$r.duration_seconds,1)+'s turns='+$r.num_turns+' tokens='+$r.usage.total_tokens) } } catch { if($l){Write-Host $l} } }; if($tmp){Remove-Item $tmp -ErrorAction SilentlyContinue}"`
 	case "claude":
-		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){$b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0'; $a+=@('--setting-sources','')}; Get-Content -Raw -Encoding UTF8 $f | & claude.cmd @a; Remove-Item $f -ErrorAction SilentlyContinue"`
+		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $claudeBin=(Get-Command claude.cmd,claude.exe,claude -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $claudeBin){ Write-Error '[ERR] 本机未检测到 claude CLI，请先安装 @anthropic-ai/claude-code 并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_MODEL -and $env:AIDEV_MODEL -match 'gemini'){$a+=@('--system-prompt','You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.')}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; $cfgDir=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $cfgDir=Join-Path $env:TEMP ('aidev-claude-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; $env:CLAUDE_CONFIG_DIR=$cfgDir; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; if($env:AIDEV_MODEL){ $env:ANTHROPIC_DEFAULT_HAIKU_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_SONNET_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_OPUS_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_SMALL_FAST_MODEL=$env:AIDEV_MODEL }; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0' }; try { Get-Content -Raw -Encoding UTF8 $f | & $claudeBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($cfgDir){ Remove-Item -Recurse -Force $cfgDir -ErrorAction SilentlyContinue } }"`
 	default:
-		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $a=@('exec','-s','workspace-write','-c','approval_policy=never','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){$a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q))}; $a+='-'; Get-Content -Raw -Encoding UTF8 $f | & codex.cmd @a; Remove-Item $f -ErrorAction SilentlyContinue"`
+		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','-s','workspace-write','-c','approval_policy=never','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
 	}
 }
 
@@ -1178,7 +1244,7 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 
 	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
 	s.termHub.AppendOutput(tenantID, agentID, sessName, banner)
-	sendCmd := normalizePTYCommand(strings.ReplaceAll(cmd, "{{workdir}}", testWorkdir))
+	sendCmd := ResolveTestCmdForAgent("start", cmd, s.lookupAgentOS(tenantID, agentID), testWorkdir, proj.TestEnvURL, proj.TestHealthURL)
 	if !strings.HasSuffix(sendCmd, "\r") && !strings.HasSuffix(sendCmd, "\n") {
 		sendCmd += "\r"
 	}
@@ -1194,7 +1260,7 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 	}).Error
 
 	if strings.TrimSpace(proj.TestHealthURL) != "" || strings.TrimSpace(proj.TestEnvURL) != "" {
-		go s.probeTestEnvAsync(tenantID, proj.ID, reqID)
+		go s.probeTestEnvAsync(tenantID, userID, proj.ID, reqID)
 	}
 
 	if reqID > 0 {
@@ -1266,4 +1332,104 @@ func (s *Service) AutoDeployTestEnvIfEnabled(tenantID, userID uint64, userName s
 		reason = fmt.Sprintf("需求 #%d「%s」进入待测试", req.ID, req.Title)
 	}
 	return s.DeployTestEnv(tenantID, userID, userName, proj.ID, req.ID, reason)
+}
+
+func (s *Service) lookupAgentOS(tenantID uint64, agentID string) string {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return ""
+	}
+	var node model.AgentNode
+	if err := s.db.Select("os").Where("tenant_id = ? AND agent_id = ?", tenantID, agentID).First(&node).Error; err == nil {
+		return strings.TrimSpace(node.OS)
+	}
+	return ""
+}
+
+// cleanupOrphanedActiveRuns auto-heals any pending/starting/running workflow runs whose requirement
+// has already been moved to trash (status=0) or deleted, preventing deadlocked serial concurrency slots.
+func (s *Service) cleanupOrphanedActiveRuns(tenantID, projectID uint64) int {
+	var activeRuns []model.WorkflowRun
+	q := s.db.Where("tenant_id = ? AND status IN ?", tenantID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning})
+	if projectID > 0 {
+		q = q.Where("project_id = ?", projectID)
+	}
+	if err := q.Find(&activeRuns).Error; err != nil || len(activeRuns) == 0 {
+		return 0
+	}
+
+	reqIDs := make([]uint64, 0, len(activeRuns))
+	seen := make(map[uint64]bool, len(activeRuns))
+	for _, r := range activeRuns {
+		if r.RequirementID > 0 && !seen[r.RequirementID] {
+			seen[r.RequirementID] = true
+			reqIDs = append(reqIDs, r.RequirementID)
+		}
+	}
+	statusByReq := make(map[uint64]int, len(reqIDs))
+	if len(reqIDs) > 0 {
+		var reqs []model.Requirement
+		_ = s.db.Select("id, status").Where("tenant_id = ? AND id IN ?", tenantID, reqIDs).Find(&reqs).Error
+		for _, rq := range reqs {
+			statusByReq[rq.ID] = rq.Status
+		}
+	}
+
+	now := time.Now()
+	cleaned := 0
+	for _, run := range activeRuns {
+		st, exists := statusByReq[run.RequirementID]
+		if !exists || st == model.ReqStatusDeleted {
+			_ = s.db.Model(&model.WorkflowRun{}).Where("id = ?", run.ID).Updates(map[string]any{
+				"status":       model.WfRunReset,
+				"block_reason": "所属需求已删除，自动释放并发槽位",
+				"ended_at":     &now,
+			}).Error
+			if run.TempMCPKeyID > 0 {
+				_ = s.db.Model(&model.MCPKey{}).Where("id = ?", run.TempMCPKeyID).Update("enabled", false).Error
+			}
+			cleaned++
+		}
+	}
+	return cleaned
+}
+
+// AbortActiveRunsForRequirement terminates any active/queued workflow runs bound to reqID
+// (e.g., when a requirement is moved to trash or sent back to dev-pending), revokes their temporary MCP keys,
+// unlocks AI editing lock, and wakes the next queued requirement in the same project.
+func (s *Service) AbortActiveRunsForRequirement(tenantID, reqID uint64, reason string) {
+	if reqID == 0 {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "需求已删除或退回，自动中止活动工作流并释放并发槽位"
+	}
+
+	var runs []model.WorkflowRun
+	if err := s.db.Where("tenant_id = ? AND requirement_id = ? AND status IN ?", tenantID, reqID, []int{model.WfRunPending, model.WfRunStarting, model.WfRunRunning}).
+		Find(&runs).Error; err != nil || len(runs) == 0 {
+		return
+	}
+
+	now := time.Now()
+	var freedProjectID uint64
+	for _, r := range runs {
+		_ = s.db.Model(&model.WorkflowRun{}).Where("id = ?", r.ID).Updates(map[string]any{
+			"status":       model.WfRunReset,
+			"block_reason": reason,
+			"ended_at":     &now,
+		}).Error
+		if r.TempMCPKeyID > 0 {
+			_ = s.db.Model(&model.MCPKey{}).Where("id = ?", r.TempMCPKeyID).Update("enabled", false).Error
+		}
+		if (r.Status == model.WfRunStarting || r.Status == model.WfRunRunning) && r.ProjectID > 0 {
+			freedProjectID = r.ProjectID
+		}
+	}
+	_ = s.db.Model(&model.Requirement{}).Where("tenant_id = ? AND id = ?", tenantID, reqID).Update("ai_locked", false).Error
+
+	if freedProjectID > 0 {
+		go s.DispatchNextQueued(tenantID, freedProjectID)
+	}
 }

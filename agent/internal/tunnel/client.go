@@ -21,7 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const AgentVersion = "1.0.0-v1"
+const AgentVersion = "1.1.0-pty"
 
 type Frame struct {
 	Type        string          `json:"type"`
@@ -218,7 +218,7 @@ func (c *Client) handleFrame(f Frame) {
 		_ = c.ptyMgr.Write(f.SessionName, f.Data)
 
 	case "pty_resize":
-		// Piped shell mode safely accepts resize notifications
+		c.ptyMgr.Resize(f.SessionName, f.Cols, f.Rows)
 
 	case "fs_list":
 		var p struct{ Path string `json:"path"` }

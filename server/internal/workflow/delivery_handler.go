@@ -10,13 +10,15 @@ import (
 	"ai-dev-platform/server/internal/auth"
 	"ai-dev-platform/server/internal/httpx"
 	"ai-dev-platform/server/internal/model"
+	"ai-dev-platform/server/internal/project"
 	"github.com/gin-gonic/gin"
 )
 
 func (h *Handler) registerDeliveryRoutes(api *gin.RouterGroup) {
-	// Item 1: Git Diff & Commit/Merge/Push
+	// Item 1: Git Diff & Commit/Merge/Push (+ AI Auto-Resolve Conflict)
 	api.GET("/requirements/:id/git-diff", h.getReqGitDiff)
 	api.POST("/requirements/:id/git-commit", h.commitReqGit)
+	api.POST("/requirements/:id/git-auto-merge", h.autoResolveReqMerge)
 
 	// Item 2: Test Env Failure -> Auto-Fix by AI
 	api.POST("/requirements/:id/fix-test-error", h.fixTestError)
@@ -73,6 +75,23 @@ func (h *Handler) commitReqGit(c *gin.Context) {
 		return
 	}
 	h.audit.Record(c, "代码交付", "Git 提交", fmt.Sprintf("需求 #%d 提交代码（push=%v, merge_default=%v, repos=%d）", reqID, body.Push, body.MergeToDefault, len(body.RepoIDs)), "")
+	httpx.OK(c, res)
+}
+
+func (h *Handler) autoResolveReqMerge(c *gin.Context) {
+	p := auth.MustPrincipal(c)
+	reqID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	var body struct {
+		Message string `json:"message"`
+		Push    bool   `json:"push"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	res, err := h.svc.AutoResolveRequirementMerge(p.User.TenantID, p.User.ID, p.User.Nickname, reqID, body.Message, body.Push)
+	if err != nil {
+		httpx.BadRequest(c, err.Error())
+		return
+	}
+	h.audit.Record(c, "代码交付", "AI 自动解决冲突并合入", fmt.Sprintf("需求 #%d 自动解决冲突并合入主干：%v", reqID, res["message"]), "")
 	httpx.OK(c, res)
 }
 
@@ -395,5 +414,15 @@ func (h *Handler) listProjectDeployments(c *gin.Context) {
 }
 
 func (h *Handler) listProjectTemplates(c *gin.Context) {
-	httpx.OK(c, gin.H{"items": ProjectStackTemplates()})
+	p := auth.MustPrincipal(c)
+	usedPorts := project.CollectUsedTestPorts(h.db, p.User.TenantID)
+	recPort := project.NextAvailableTestPort(h.db, p.User.TenantID, 9000)
+	nodePort := project.NextAvailableTestPort(h.db, p.User.TenantID, 5173)
+	httpx.OK(c, gin.H{
+		"items":                 project.BuildStackTemplates(recPort, nodePort),
+		"recommended_port":      recPort,
+		"recommended_node_port": nodePort,
+		"used_ports":            usedPorts,
+		"default_template_key":  "auto",
+	})
 }

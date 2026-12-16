@@ -93,6 +93,7 @@ export const ACTION_LABELS: Record<string, string> = {
   test_env_deploy: '自动启动/重启测试环境',
   test_env_deploy_skipped: '测试环境自动启动跳过',
   test_env_healthy: '测试环境健康探测通过',
+  git_conflict_resolved: 'AI 自动解决冲突并合入',
   test_env_unhealthy: '测试环境健康探测异常',
   test_env_stop: '停止测试环境',
   git_commit: '代码提交/推送',

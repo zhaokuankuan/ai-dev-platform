@@ -17,7 +17,7 @@ import {
   Toast,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconCode, IconPlus, IconRefresh, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
+import { IconBolt, IconCode, IconPlus, IconRefresh, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
 import { api, GitDiffResp, QATestCase, QATestRun, QATestRunItem, RequirementTestReport } from '../api/client';
 import { formatDateTime } from '../constants/requirement';
 
@@ -35,6 +35,7 @@ export const RequirementGitDiffTab: React.FC<{
   const [push, setPush] = useState(false);
   const [mergeDefault, setMergeDefault] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [autoMerging, setAutoMerging] = useState(false);
   const [activeRepoId, setActiveRepoId] = useState<number | null>(null);
   const [selectedCommitRepoIds, setSelectedCommitRepoIds] = useState<number[]>([]);
 
@@ -78,6 +79,8 @@ export const RequirementGitDiffTab: React.FC<{
         } else {
           Toast.success(`多仓联动提交成功（共 ${res.committed_count || 0} 个仓库）`);
         }
+      } else if (res.auto_resolved && res.message) {
+        Toast.success({ content: res.message, duration: 5 });
       } else {
         Toast.success(
           `已提交（分支 ${res.branch} · ${res.commit_hash}${res.merged ? ' · 已合并主干' : ''}${res.pushed ? ' · 已推送远端' : ''}）`
@@ -87,6 +90,24 @@ export const RequirementGitDiffTab: React.FC<{
       onCommitted?.();
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const handleAutoResolveMerge = async () => {
+    setAutoMerging(true);
+    try {
+      const res = await api.reqGitAutoMerge(reqId, {
+        message: commitMsg.trim() || `feat(req-${reqId}): ${reqTitle}`,
+        push,
+      });
+      Toast.success({
+        content: res.message || `已自动合并至主干 ${res.branch || 'main'}（Commit ${res.commit_hash || '-'}）`,
+        duration: 5,
+      });
+      load();
+      onCommitted?.();
+    } finally {
+      setAutoMerging(false);
     }
   };
 
@@ -260,9 +281,23 @@ export const RequirementGitDiffTab: React.FC<{
             </>
           )}
         </Space>
-        <Button size="small" icon={<IconRefresh />} onClick={load} loading={loading}>
-          刷新 Diff
-        </Button>
+        <Space spacing={6}>
+          {data && data.default_branch && data.branch && data.branch !== data.default_branch && (
+            <Button
+              size="small"
+              theme="light"
+              type="warning"
+              icon={<IconBolt />}
+              loading={autoMerging}
+              onClick={handleAutoResolveMerge}
+            >
+              AI 自动解决冲突并合入 {data.default_branch}
+            </Button>
+          )}
+          <Button size="small" icon={<IconRefresh />} onClick={load} loading={loading}>
+            刷新 Diff
+          </Button>
+        </Space>
       </div>
 
       {errMsg && <Banner type="warning" description={errMsg} />}

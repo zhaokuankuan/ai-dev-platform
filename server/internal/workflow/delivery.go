@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ai-dev-platform/server/internal/model"
+	"ai-dev-platform/server/internal/project"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -317,6 +318,12 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 			return nil, fmt.Errorf("目录 %s 不是 Git 仓库，请先前往「我的工作区」点击「一键克隆 / 同步远端代码」拉取远端仓库", target.Workdir)
 		}
 	}
+	if err != nil && strings.TrimSpace(mergeTo) != "" && isAutoResolvableMergeErr(err) {
+		return s.AutoMergeWithConflictResolution(
+			tenantID, userID, userName, &proj, reqPtr,
+			target.AgentID, target.Workdir, wtDir, wtBranch, mergeTo, message, effectivePush,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -533,6 +540,10 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 // ==================== Item 2: Test Env Health Check, Stop & Auto-Fix ====================
 
 func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[string]any, error) {
+	return s.CheckTestEnvHealthForUser(tenantID, 0, projectID, reqID)
+}
+
+func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID uint64) (map[string]any, error) {
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return nil, errors.New("项目不存在")
@@ -544,7 +555,28 @@ func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[str
 	if healthURL == "" {
 		return nil, errors.New("项目尚未配置测试环境访问地址或健康检查地址")
 	}
-	agentID, _, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	var reqPtr *model.Requirement
+	if reqID > 0 {
+		var r model.Requirement
+		if s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&r).Error == nil {
+			reqPtr = &r
+		}
+	}
+	probeWorkdir := strings.TrimSpace(proj.LocalWorkdir)
+	var agentID string
+	var err error
+	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	} else if userID > 0 || reqPtr != nil {
+		var target ExecTarget
+		target, _, err = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", proj.TestSessionName)
+		agentID = target.AgentID
+		if strings.TrimSpace(target.Workdir) != "" {
+			probeWorkdir = strings.TrimSpace(target.Workdir)
+		}
+	} else {
+		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+	}
 	if err != nil || agentID == "" {
 		if err != nil {
 			return nil, err
@@ -557,7 +589,7 @@ func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[str
 	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "http_health_check", "", map[string]any{
 		"url":         healthURL,
 		"timeout_sec": 5,
-		"workdir":     proj.LocalWorkdir,
+		"workdir":     probeWorkdir,
 	})
 	if err != nil {
 		return nil, err
@@ -638,7 +670,7 @@ func normalizePTYCommand(raw string) string {
 	return s
 }
 
-func (s *Service) probeTestEnvAsync(tenantID, projectID, reqID uint64) {
+func (s *Service) probeTestEnvAsync(tenantID, userID, projectID, reqID uint64) {
 	waits := []time.Duration{
 		3 * time.Second,
 		4 * time.Second,
@@ -654,7 +686,7 @@ func (s *Service) probeTestEnvAsync(tenantID, projectID, reqID uint64) {
 		if isLast {
 			logReqID = reqID
 		}
-		res, err := s.CheckTestEnvHealth(tenantID, projectID, logReqID)
+		res, err := s.CheckTestEnvHealthForUser(tenantID, userID, projectID, logReqID)
 		if err == nil {
 			if ok, _ := res["healthy"].(bool); ok {
 				if !isLast && reqID > 0 {
@@ -697,7 +729,27 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 		}
 		sessName = slug + "-test"
 	}
-	agentID, existingSess, err := s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	var reqPtr *model.Requirement
+	if reqID > 0 {
+		var r model.Requirement
+		if s.db.Where("tenant_id = ? AND id = ?", tenantID, reqID).First(&r).Error == nil {
+			reqPtr = &r
+		}
+	}
+	var agentID string
+	var existingSess *model.TermSession
+	var err error
+	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
+	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+		agentID, existingSess, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	} else {
+		var target ExecTarget
+		target, existingSess, err = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", sessName)
+		agentID = target.AgentID
+		if strings.TrimSpace(target.Workdir) != "" {
+			testWorkdir = strings.TrimSpace(target.Workdir)
+		}
+	}
 	if err != nil || agentID == "" {
 		if err != nil {
 			return nil, err
@@ -705,13 +757,13 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 		return nil, errors.New("当前无在线执行节点，无法停止测试环境")
 	}
 	if existingSess == nil || existingSess.Status != "active" {
-		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, proj.LocalWorkdir, "", nil); err != nil {
+		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, testWorkdir, "", nil); err != nil {
 			return nil, err
 		}
 		time.Sleep(350 * time.Millisecond)
 	}
 	s.termHub.AppendOutput(tenantID, agentID, sessName, "\r\n[AI自动化开发平台] 执行停止测试环境命令\r\n")
-	cmd = normalizePTYCommand(strings.ReplaceAll(cmd, "{{workdir}}", proj.LocalWorkdir))
+	cmd = ResolveTestCmdForAgent("stop", cmd, s.lookupAgentOS(tenantID, agentID), testWorkdir, proj.TestEnvURL, proj.TestHealthURL)
 	if !strings.HasSuffix(cmd, "\r") && !strings.HasSuffix(cmd, "\n") {
 		cmd += "\r"
 	}
@@ -893,6 +945,7 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 	if projectID == 0 {
 		return
 	}
+	s.cleanupOrphanedActiveRuns(tenantID, projectID)
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return
@@ -915,6 +968,17 @@ func (s *Service) DispatchNextQueued(tenantID, projectID uint64) {
 	var chosen *model.WorkflowRun
 	for i := range queuedList {
 		q := &queuedList[i]
+		var qReq model.Requirement
+		if err := s.db.Select("id, status").Where("tenant_id = ? AND id = ?", tenantID, q.RequirementID).First(&qReq).Error; err != nil ||
+			(qReq.Status != model.ReqStatusDevPending && qReq.Status != model.ReqStatusInDev) {
+			nowSkip := time.Now()
+			_ = s.db.Model(q).Updates(map[string]any{
+				"status":       model.WfRunReset,
+				"block_reason": "需求状态已变更或已删除，自动移出等待队列",
+				"ended_at":     &nowSkip,
+			}).Error
+			continue
+		}
 		if len(s.GetUnmetPrereqs(q.RequirementID)) == 0 {
 			chosen = q
 			break
@@ -1161,63 +1225,8 @@ func callDeployWebhook(urlStr string, payload map[string]any) (string, error) {
 
 // ==================== Item 7: Project Stack Templates ====================
 
-type ProjectStackTemplate struct {
-	Key             string `json:"key"`
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	TestStartCmd    string `json:"test_start_cmd"`
-	TestStopCmd     string `json:"test_stop_cmd"`
-	TestEnvURL      string `json:"test_env_url"`
-	TestHealthURL   string `json:"test_health_url"`
-	ConcurrencyMode string `json:"concurrency_mode"`
-	CodingRules     string `json:"coding_rules"`
-}
+type ProjectStackTemplate = project.StackTemplate
 
 func ProjectStackTemplates() []ProjectStackTemplate {
-	return []ProjectStackTemplate{
-		{
-			Key:             "python",
-			Name:            "Python Web / API（FastAPI / Flask / Stdlib）",
-			Description:     "适用于 Python 后端/全栈服务，默认 9000 端口后台启动并执行 unittest/pytest 自测",
-			TestStartCmd:    `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 9000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600}; $proc=Start-Process -FilePath python -ArgumentList '-u','server.py','--host','0.0.0.0','--port','9000' -WorkingDirectory '{{workdir}}' -WindowStyle Hidden -RedirectStandardOutput '{{workdir}}\test_server.log' -RedirectStandardError '{{workdir}}\test_server.err.log' -PassThru; Start-Sleep -Seconds 2; Write-Host ('[OK] Started PID=' + $proc.Id)"`,
-			TestStopCmd:     `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 9000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force; Write-Host ('[OK] Stopped PID=' + ($p -join ','))} else {Write-Host '[INFO] Port 9000 not running'}"`,
-			TestEnvURL:      "http://127.0.0.1:9000/",
-			TestHealthURL:   "http://127.0.0.1:9000/",
-			ConcurrencyMode: "serial",
-			CodingRules:     "1. 遵循 PEP8 规范与模块化拆分；\n2. 每次改动必须补充/更新单元测试并执行 `python -m unittest -v` 或 `pytest` 确保 100% 通过；\n3. 避免在主线程阻塞或硬编码敏感密钥；\n4. 完成后通过 MCP `submit_test_report` 提交测试报告再调用 `update_requirement_progress(100)`。",
-		},
-		{
-			Key:             "node_react",
-			Name:            "Node.js / React / Vite 全栈项目",
-			Description:     "适用于前端或 Node BFF 项目，默认 5173 端口后台运行并执行 npm run build / test 校验",
-			TestStartCmd:    `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600}; $proc=Start-Process -FilePath cmd.exe -ArgumentList '/c','npm run dev -- --host 0.0.0.0 --port 5173' -WorkingDirectory '{{workdir}}' -WindowStyle Hidden -RedirectStandardOutput '{{workdir}}\test_server.log' -RedirectStandardError '{{workdir}}\test_server.err.log' -PassThru; Start-Sleep -Seconds 3; Write-Host ('[OK] Vite PID=' + $proc.Id)"`,
-			TestStopCmd:     `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force; Write-Host ('[OK] Stopped PID=' + ($p -join ','))} else {Write-Host '[INFO] Port 5173 not running'}"`,
-			TestEnvURL:      "http://127.0.0.1:5173/",
-			TestHealthURL:   "http://127.0.0.1:5173/",
-			ConcurrencyMode: "serial",
-			CodingRules:     "1. 使用 TypeScript 严格类型校验，禁止新增未处理的 any；\n2. 修改后必须执行 `npm run build` 确保编译零报错；\n3. 组件保持职责单一，界面风格与现有设计体系一致；\n4. 完成后通过 MCP `submit_test_report` 提交构建与测试报告。",
-		},
-		{
-			Key:             "go",
-			Name:            "Go 后端微服务（Gin / Echo / Stdlib）",
-			Description:     "适用于 Go 服务项目，自动识别 ./cmd/server 或根目录入口，默认 9000 端口后台编译运行并执行 go test ./...",
-			TestStartCmd:    `chcp 65001 >nul && powershell -NoProfile -Command "$env:PORT='9000'; $p=Get-NetTCPConnection -LocalPort 9000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600}; Set-Location '{{workdir}}'; $pkg='.'; if(Test-Path '.\cmd\server\main.go'){$pkg='./cmd/server'} elseif(Test-Path '.\cmd'){$m=Get-ChildItem '.\cmd' -Recurse -Filter main.go -ErrorAction SilentlyContinue | Select-Object -First 1; if($m){$pkg='./'+(Resolve-Path -Relative $m.DirectoryName).Replace('\','/').TrimStart('./')}}; Write-Host ('[BUILD] go build -o test_server.exe ' + $pkg); go build -o test_server.exe $pkg; if($LASTEXITCODE -ne 0){Write-Error '[ERR] go build failed'; exit $LASTEXITCODE}; $proc=Start-Process -FilePath '{{workdir}}\test_server.exe' -WorkingDirectory '{{workdir}}' -WindowStyle Hidden -RedirectStandardOutput '{{workdir}}\test_server.log' -RedirectStandardError '{{workdir}}\test_server.err.log' -PassThru; Start-Sleep -Seconds 2; Write-Host ('[OK] Go PID=' + $proc.Id + ' PORT=9000')"`,
-			TestStopCmd:     `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 9000 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force; Write-Host ('[OK] Stopped PID=' + ($p -join ','))} else {Write-Host '[INFO] Port 9000 not running'}"`,
-			TestEnvURL:      "http://127.0.0.1:9000/",
-			TestHealthURL:   "http://127.0.0.1:9000/api/ping",
-			ConcurrencyMode: "serial",
-			CodingRules:     "1. 遵循 Go idiomatic 规范，所有 error 必须显式处理；\n2. 每次提交前必须执行 `go test ./...` 全部通过；\n3. 新增数据库字段需兼容 AutoMigrate 且不影响历史数据；\n4. 完成后调用 MCP `submit_test_report` 与 `update_requirement_progress(100)`。",
-		},
-		{
-			Key:             "java",
-			Name:            "Java Spring Boot 后端服务",
-			Description:     "适用于 Maven/Gradle Spring Boot 项目，默认 8080 端口启动并执行 mvn test",
-			TestStartCmd:    `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600}; $proc=Start-Process -FilePath cmd.exe -ArgumentList '/c','mvn spring-boot:run' -WorkingDirectory '{{workdir}}' -WindowStyle Hidden -RedirectStandardOutput '{{workdir}}\test_server.log' -RedirectStandardError '{{workdir}}\test_server.err.log' -PassThru; Start-Sleep -Seconds 5; Write-Host ('[OK] SpringBoot PID=' + $proc.Id)"`,
-			TestStopCmd:     `chcp 65001 >nul && powershell -NoProfile -Command "$p=Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; if($p){Stop-Process -Id $p -Force; Write-Host ('[OK] Stopped PID=' + ($p -join ','))} else {Write-Host '[INFO] Port 8080 not running'}"`,
-			TestEnvURL:      "http://127.0.0.1:8080/",
-			TestHealthURL:   "http://127.0.0.1:8080/actuator/health",
-			ConcurrencyMode: "serial",
-			CodingRules:     "1. 严格分层（Controller / Service / Repository / DTO）；\n2. 变更后必须运行 `mvn test` 确保所有单测通过；\n3. 接口保持向后兼容，异常统一通过全局异常处理器返回；\n4. 完成后通过 MCP `submit_test_report` 上报结果。",
-		},
-	}
+	return project.BuildStackTemplates(9000, 5173)
 }

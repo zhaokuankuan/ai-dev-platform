@@ -716,6 +716,32 @@ func (s *Service) CommitRequirementMultiRepo(tenantID, userID uint64, userName s
 		cancel()
 		cr := commitRes{RepoID: rp.ID, RepoName: rp.Name, MergeTo: targetBranch}
 		if rpcErr != nil {
+			if targetBranch != "" && isAutoResolvableMergeErr(rpcErr) {
+				wtDirSub := ""
+				srcBrSub := ""
+				if reqID > 0 && (strings.TrimSpace(proj.ConcurrencyMode) == "worktree" || proj.GitBranchIsolate) {
+					srcBrSub = fmt.Sprintf("feat/req-%d", reqID)
+					if strings.TrimSpace(proj.ConcurrencyMode) == "worktree" {
+						wtDirSub = joinRemotePath(resolvedDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
+					}
+				}
+				if resolvedRes, resErr := s.AutoMergeWithConflictResolution(
+					tenantID, userID, userName, &proj, &req,
+					agentID, resolvedDir, wtDirSub, srcBrSub, targetBranch, message, effectivePush,
+				); resErr == nil {
+					cr.Merged, _ = resolvedRes["merged"].(bool)
+					cr.Pushed, _ = resolvedRes["pushed"].(bool)
+					cr.Branch, _ = resolvedRes["branch"].(string)
+					cr.CommitHash, _ = resolvedRes["commit_hash"].(string)
+					committedSummary = append(committedSummary, fmt.Sprintf("%s(%s@%s,AI自动合并)", rp.Name, cr.Branch, cr.CommitHash))
+					results = append(results, cr)
+					continue
+				} else {
+					cr.Error = resErr.Error()
+					results = append(results, cr)
+					continue
+				}
+			}
 			if strings.Contains(strings.ToLower(rpcErr.Error()), "nothing to commit") || strings.Contains(rpcErr.Error(), "无变更") {
 				cr.Skipped = true
 			} else {

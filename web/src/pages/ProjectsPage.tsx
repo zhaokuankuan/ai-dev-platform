@@ -9,6 +9,7 @@ import {
   Dropdown,
   Empty,
   Input,
+  InputNumber,
   Modal,
   Progress,
   Select,
@@ -82,6 +83,55 @@ const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' 
   unhealthy: { label: '测试异常', color: 'red' },
   stopped: { label: '测试已停止', color: 'grey' },
 };
+
+function extractUrlPort(raw?: string): number {
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  try {
+    const u = new URL(s.includes('://') ? s : `http://${s}`);
+    const p = Number(u.port);
+    return Number.isInteger(p) && p > 0 && p <= 65535 ? p : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function computeNextFreePort(projects: ProjectItem[], basePort = 9000): number {
+  const used = new Set<number>([8080]);
+  projects.forEach((p) => {
+    if (p.status === 2) return;
+    const p1 = extractUrlPort(p.test_env_url);
+    const p2 = extractUrlPort(p.test_health_url);
+    if (p1 > 0) used.add(p1);
+    if (p2 > 0) used.add(p2);
+  });
+  for (let port = basePort; port < basePort + 500; port += 1) {
+    if (!used.has(port)) return port;
+  }
+  return basePort;
+}
+
+function sanitizeSessionSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 48);
+}
+
+function rewritePortInText(text: string, fromPort: number, toPort: number): string {
+  if (!text || !fromPort || !toPort || fromPort === toPort) return text;
+  const f = String(fromPort);
+  const t = String(toPort);
+  return text
+    .replace(new RegExp(`(:)${f}(?=\\b|/|'|"|$)`, 'g'), `$1${t}`)
+    .replace(new RegExp(`(\\$port\\s*=\\s*)${f}\\b`, 'g'), `$1${t}`)
+    .replace(new RegExp(`(-LocalPort\\s+)${f}\\b`, 'g'), `$1${t}`)
+    .replace(new RegExp(`(PORT\\s*=\\s*['"]?)${f}\\b`, 'g'), `$1${t}`)
+    .replace(new RegExp(`((?:port|Port)\\s+)${f}\\b`, 'g'), `$1${t}`)
+    .replace(new RegExp(`((?:端口为|测试端口|监听|兜底)\\s*)${f}\\b`, 'g'), `$1${t}`);
+}
 
 export const ProjectsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -160,14 +210,18 @@ export const ProjectsPage: React.FC = () => {
   const [testEnvUrl, setTestEnvUrl] = useState('');
   const [testHealthUrl, setTestHealthUrl] = useState('');
   const [testSessionName, setTestSessionName] = useState('');
-  const [gitBranchIsolate, setGitBranchIsolate] = useState(false);
-  const [concurrencyMode, setConcurrencyMode] = useState('serial');
-  const [techStack, setTechStack] = useState('custom');
+  const [testPort, setTestPort] = useState<number>(9000);
+  const [testSessionManual, setTestSessionManual] = useState(false);
+  const [gitBranchIsolate, setGitBranchIsolate] = useState(true);
+  const [concurrencyMode, setConcurrencyMode] = useState('worktree');
+  const [techStack, setTechStack] = useState('auto');
   const [codingRules, setCodingRules] = useState('');
   const [defaultWorkflowId, setDefaultWorkflowId] = useState<number>(0);
   const [showAdvancedFlow, setShowAdvancedFlow] = useState(false);
   const [deployingId, setDeployingId] = useState<number | null>(null);
   const [templates, setTemplates] = useState<ProjectStackTemplate[]>([]);
+  const [recommendedPort, setRecommendedPort] = useState<number>(9000);
+  const [usedPorts, setUsedPorts] = useState<number[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
 
   // Project config & members drawer
@@ -192,6 +246,17 @@ export const ProjectsPage: React.FC = () => {
   const [extraTarget, setExtraTarget] = useState<ProjectMemberView | null>(null);
   const [extraSelected, setExtraSelected] = useState<string[]>([]);
 
+  const loadTemplates = useCallback(async () => {
+    try {
+      const r = await api.projectTemplates();
+      setTemplates(r.items || []);
+      if (r.recommended_port && r.recommended_port > 0) setRecommendedPort(r.recommended_port);
+      if (Array.isArray(r.used_ports)) setUsedPorts(r.used_ports);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -205,12 +270,13 @@ export const ProjectsPage: React.FC = () => {
       setItems(filteredRes.items);
       if (filteredRes.summary) setSummary(filteredRes.summary);
       setAllProjects(allRes ? allRes.items : filteredRes.items);
+      loadTemplates();
     } catch {
       // handled
     } finally {
       setLoading(false);
     }
-  }, [selectedFilterProjectId, statusFilter]);
+  }, [selectedFilterProjectId, statusFilter, loadTemplates]);
 
   const drillToRequirements = (status?: number) => {
     const params = new URLSearchParams();
@@ -239,7 +305,6 @@ export const ProjectsPage: React.FC = () => {
 
   useEffect(() => {
     load();
-    api.projectTemplates().then((r) => setTemplates(r.items || [])).catch(() => {});
     v1Api.listWorkflows().then((r) => setWorkflows(r.items || [])).catch(() => {});
     api
       .projectCandidateOptions()
@@ -251,21 +316,59 @@ export const ProjectsPage: React.FC = () => {
       .catch(() => {});
   }, [load]);
 
-  const applyTemplate = (key: string) => {
-    setTechStack(key);
-    const tpl = templates.find((t) => t.key === key);
-    if (!tpl) return;
-    const wd = workdir.trim();
-    const fill = (s: string) => (wd ? s.replace(/\{\{workdir\}\}/g, wd) : s);
-    setTestStartCmd(fill(tpl.test_start_cmd));
-    setTestStopCmd(fill(tpl.test_stop_cmd));
-    setTestEnvUrl(tpl.test_env_url);
-    setTestHealthUrl(tpl.test_health_url);
-    setConcurrencyMode(tpl.concurrency_mode || 'serial');
-    setCodingRules(tpl.coding_rules);
-    setAutoDeployTest(true);
-    Toast.success(`已一键套用「${tpl.name}」配置模板`);
+  const applyTemplate = useCallback(
+    (key: string, opts?: { silent?: boolean; port?: number }) => {
+      setTechStack(key);
+      const tpl = templates.find((t) => t.key === key) || templates[0];
+      if (!tpl) return;
+      const tplPort = tpl.default_port || extractUrlPort(tpl.test_env_url) || 9000;
+      const targetPort = opts?.port || (key === 'node_react' ? tplPort : testPort || tplPort);
+      const rewrite = (s: string) => rewritePortInText(s, tplPort, targetPort);
+      setTestPort(targetPort);
+      setTestStartCmd(rewrite(tpl.test_start_cmd));
+      setTestStopCmd(rewrite(tpl.test_stop_cmd));
+      setTestEnvUrl(rewrite(tpl.test_env_url));
+      setTestHealthUrl(rewrite(tpl.test_health_url));
+      setConcurrencyMode(tpl.concurrency_mode || 'worktree');
+      setCodingRules(rewrite(tpl.coding_rules));
+      setAutoDeployTest(tpl.auto_deploy_test !== false);
+      setAutoSmokeTest(tpl.auto_smoke_test !== false);
+      setAutoGenTestCases(tpl.auto_gen_test_cases !== false);
+      setQaGateMode(tpl.qa_gate_mode || 'observe');
+      setShowTestEnvConfig(true);
+      if (!opts?.silent) {
+        Toast.success(`已一键套用「${tpl.name}」配置模板（端口 ${targetPort}）`);
+      }
+    },
+    [templates, testPort]
+  );
+
+  const handleChangeTestPort = (val: number | string) => {
+    const nextPort = Number(val);
+    if (!Number.isInteger(nextPort) || nextPort < 1024 || nextPort > 65535) return;
+    const prevPort = testPort || extractUrlPort(testEnvUrl) || 9000;
+    setTestPort(nextPort);
+    setTestEnvUrl((prev) =>
+      prev ? rewritePortInText(prev, prevPort, nextPort) : `http://127.0.0.1:${nextPort}`
+    );
+    setTestHealthUrl((prev) =>
+      prev ? rewritePortInText(prev, prevPort, nextPort) : `http://127.0.0.1:${nextPort}/`
+    );
+    setTestStartCmd((prev) => rewritePortInText(prev, prevPort, nextPort));
+    setTestStopCmd((prev) => rewritePortInText(prev, prevPort, nextPort));
+    setCodingRules((prev) => rewritePortInText(prev, prevPort, nextPort));
+    if (!editing && !testSessionManual && !sanitizeSessionSlug(code)) {
+      setTestSessionName(`app-${nextPort}-test`);
+    }
   };
+
+  // If templates arrive right after user clicked "新建项目", populate the default test config automatically
+  useEffect(() => {
+    if (!editing && formOpen && templates.length > 0 && !testStartCmd.trim()) {
+      const nextPort = recommendedPort > 0 ? recommendedPort : computeNextFreePort(allProjects, 9000);
+      applyTemplate('auto', { silent: true, port: nextPort });
+    }
+  }, [editing, formOpen, templates, testStartCmd, recommendedPort, allProjects, applyTemplate]);
 
   const activePresetMode =
     skipReview && autoStartDev && autoWorkflow && autoDeployTest
@@ -320,9 +423,14 @@ export const ProjectsPage: React.FC = () => {
   };
 
   const openCreate = () => {
+    const nextPort = recommendedPort > 0 ? recommendedPort : computeNextFreePort(allProjects, 9000);
+    const defaultTpl = templates.find((t) => t.key === 'auto') || templates[0];
+    const tplPort = defaultTpl?.default_port || extractUrlPort(defaultTpl?.test_env_url) || nextPort;
+    const rewrite = (s?: string) => rewritePortInText(s || '', tplPort, nextPort);
+
     setEditing(null);
     setShowAdvancedFlow(false);
-    setShowTestEnvConfig(false);
+    setShowTestEnvConfig(true);
     setName('');
     setCode('');
     setDesc('');
@@ -338,23 +446,25 @@ export const ProjectsPage: React.FC = () => {
     setMultiScanResult(null);
     setEnableRelease(true);
     setSkipReview(false);
-    setAutoWorkflow(false);
+    setAutoWorkflow(true);
     setAutoStartDev(false);
-    setAutoDeployTest(false);
-    setAutoSmokeTest(false);
-    setAutoGenTestCases(false);
-    setQaGateMode('observe');
+    setAutoDeployTest(defaultTpl ? defaultTpl.auto_deploy_test !== false : true);
+    setAutoSmokeTest(defaultTpl ? defaultTpl.auto_smoke_test !== false : true);
+    setAutoGenTestCases(defaultTpl ? defaultTpl.auto_gen_test_cases !== false : true);
+    setQaGateMode(defaultTpl?.qa_gate_mode || 'observe');
     setWarnPendingTest(true);
     setWorkflowBindings({});
-    setTestStartCmd('');
-    setTestStopCmd('');
-    setTestEnvUrl('');
-    setTestHealthUrl('');
-    setTestSessionName('');
-    setGitBranchIsolate(false);
-    setConcurrencyMode('serial');
-    setTechStack('custom');
-    setCodingRules('');
+    setTestPort(nextPort);
+    setTestSessionManual(false);
+    setTestStartCmd(defaultTpl ? rewrite(defaultTpl.test_start_cmd) : '');
+    setTestStopCmd(defaultTpl ? rewrite(defaultTpl.test_stop_cmd) : '');
+    setTestEnvUrl(defaultTpl ? rewrite(defaultTpl.test_env_url) : `http://127.0.0.1:${nextPort}`);
+    setTestHealthUrl(defaultTpl ? rewrite(defaultTpl.test_health_url) : `http://127.0.0.1:${nextPort}/`);
+    setTestSessionName(`app-${nextPort}-test`);
+    setGitBranchIsolate(true);
+    setConcurrencyMode(defaultTpl?.concurrency_mode || 'worktree');
+    setTechStack(defaultTpl?.key || 'auto');
+    setCodingRules(defaultTpl ? rewrite(defaultTpl.coding_rules) : '');
     setDefaultWorkflowId(0);
     setFormOpen(true);
   };
@@ -395,6 +505,8 @@ export const ProjectsPage: React.FC = () => {
     setQaGateMode(p.qa_gate_mode || 'observe');
     setWarnPendingTest(p.warn_pending_test_on_create !== false);
     setWorkflowBindings(p.workflow_bindings ? { ...p.workflow_bindings } : {});
+    setTestPort(extractUrlPort(p.test_env_url) || extractUrlPort(p.test_health_url) || 9000);
+    setTestSessionManual(true);
     setTestStartCmd(p.test_start_cmd || '');
     setTestStopCmd(p.test_stop_cmd || '');
     setTestEnvUrl(p.test_env_url || '');
@@ -1362,7 +1474,17 @@ export const ProjectsPage: React.FC = () => {
             </div>
             <div>
               <div style={{ fontSize: 12, marginBottom: 4 }}>项目标识（英文）</div>
-              <Input value={code} onChange={setCode} placeholder="如：smart-cs" />
+              <Input
+                value={code}
+                onChange={(v) => {
+                  setCode(v);
+                  if (!editing && !testSessionManual) {
+                    const slug = sanitizeSessionSlug(v);
+                    setTestSessionName(slug ? `${slug}-test` : `app-${testPort || 9000}-test`);
+                  }
+                }}
+                placeholder="如：smart-cs"
+              />
             </div>
           </div>
           <div>
@@ -1941,24 +2063,56 @@ export const ProjectsPage: React.FC = () => {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <Space spacing={6}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>测试环境自动启动与健康探测配置（可选）</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>测试环境自动启动与健康探测配置</span>
                 {(testEnvUrl || testStartCmd) && (
                   <Tag size="small" color="green" type="light">
-                    已配置
+                    {editing ? `已配置 · 端口 ${testPort}` : `已默认预填 · 端口 ${testPort}`}
                   </Tag>
                 )}
               </Space>
-              <Button
-                size="small"
-                theme="borderless"
-                icon={showTestEnvConfig ? <IconChevronUp /> : <IconChevronDown />}
-                onClick={() => setShowTestEnvConfig((v) => !v)}
-              >
-                {showTestEnvConfig ? '收起测试环境配置' : '展开配置测试环境'}
-              </Button>
+              <Space spacing={4}>
+                {templates.length > 0 && (
+                  <Button
+                    size="small"
+                    theme="borderless"
+                    type="tertiary"
+                    icon={<IconRefresh />}
+                    onClick={() => {
+                      const nextPort =
+                        !editing && recommendedPort > 0
+                          ? recommendedPort
+                          : testPort || computeNextFreePort(allProjects, 9000);
+                      applyTemplate(techStack && techStack !== 'custom' ? techStack : 'auto', {
+                        port: nextPort,
+                      });
+                      const slug = sanitizeSessionSlug(code);
+                      setTestSessionName(slug ? `${slug}-test` : `app-${nextPort}-test`);
+                      setTestSessionManual(false);
+                    }}
+                  >
+                    恢复默认配置
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  theme="borderless"
+                  icon={showTestEnvConfig ? <IconChevronUp /> : <IconChevronDown />}
+                  onClick={() => setShowTestEnvConfig((v) => !v)}
+                >
+                  {showTestEnvConfig ? '收起测试环境配置' : '展开配置测试环境'}
+                </Button>
+              </Space>
             </div>
             <Collapsible isOpen={showTestEnvConfig}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
+                {!editing && (
+                  <Typography.Text type="tertiary" size="small">
+                    已按「{templates.find((t) => t.key === techStack)?.name || '智能通用自适应'}」自动预填测试访问地址、健康探测、启停脚本与自动化测试开关；
+                    {usedPorts.length > 0
+                      ? `已自动避开已有项目占用的端口（${usedPorts.join('、')}），分配空闲端口 ${testPort}，可直接创建或按需调整。`
+                      : `当前默认分配端口 ${testPort}（避开平台 8080 端口），可直接创建或按需调整。`}
+                  </Typography.Text>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: sourceMode === 'remote_git' ? '1fr 1fr' : '1fr', gap: 10 }}>
                   <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试服务执行节点（可选，留空走触发者本人节点）</div>
@@ -1987,27 +2141,55 @@ export const ProjectsPage: React.FC = () => {
                     </div>
                   )}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>测试服务端口（联动）</div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      min={1024}
+                      max={65535}
+                      hideButtons
+                      value={testPort}
+                      onChange={handleChangeTestPort}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（随项目标识自动生成）</div>
+                    <Input
+                      value={testSessionName}
+                      onChange={(v) => {
+                        setTestSessionManual(true);
+                        setTestSessionName(v);
+                      }}
+                      placeholder={`app-${testPort}-test`}
+                    />
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境访问地址</div>
-                    <Input value={testEnvUrl} onChange={setTestEnvUrl} placeholder="http://127.0.0.1:9000/login" />
+                    <Input
+                      value={testEnvUrl}
+                      onChange={(v) => {
+                        setTestEnvUrl(v);
+                        const p = extractUrlPort(v);
+                        if (p >= 1024) setTestPort(p);
+                      }}
+                      placeholder={`http://127.0.0.1:${testPort}`}
+                    />
                   </div>
                   <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址）</div>
-                    <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder="http://127.0.0.1:9000/login" />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 12, marginBottom: 4 }}>测试终端会话名（可选）</div>
-                    <Input value={testSessionName} onChange={setTestSessionName} placeholder="ai-im-test" />
+                    <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder={`http://127.0.0.1:${testPort}/`} />
                   </div>
                 </div>
                 <div>
-                  <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（支持 {'{{workdir}}'} 变量，建议后台启动）</div>
-                  <TextArea rows={2} value={testStartCmd} onChange={setTestStartCmd} placeholder="chcp 65001 >nul && powershell ..." />
+                  <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境启动/重启命令（支持 {'{{workdir}}'} 动态工作区变量，建议后台启动）</div>
+                  <TextArea rows={2} value={testStartCmd} onChange={setTestStartCmd} placeholder="powershell -NoProfile -Command ..." />
                 </div>
                 <div>
                   <div style={{ fontSize: 12, marginBottom: 4 }}>测试环境停止命令（可选）</div>
-                  <TextArea rows={2} value={testStopCmd} onChange={setTestStopCmd} placeholder="chcp 65001 >nul && powershell ..." />
+                  <TextArea rows={2} value={testStopCmd} onChange={setTestStopCmd} placeholder="powershell -NoProfile -Command ..." />
                 </div>
               </div>
             </Collapsible>
