@@ -814,10 +814,9 @@ func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, 
 		}
 	}
 
+	// Create in WfRunStarting while Git/Worktree preparation & PTY session launch execute,
+	// so Watchdog never misidentifies a prior closed session as an active-run crash mid-startup.
 	status := model.WfRunStarting
-	if agentID != "" && s.termHub != nil && s.termHub.IsAgentOnline(agentID) {
-		status = model.WfRunRunning
-	}
 
 	run := &model.WorkflowRun{
 		TenantID:      tenantID,
@@ -986,6 +985,15 @@ func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, 
 				note = string([]rune(note)[:120])
 			}
 			_ = s.db.Model(&model.TermSession{}).Where("id = ?", sess.ID).Update("note", note).Error
+		}
+		if s.termHub.IsAgentOnline(agentID) {
+			launchedAt := time.Now()
+			if res := s.db.Model(&model.WorkflowRun{}).
+				Where("id = ? AND status = ?", run.ID, model.WfRunStarting).
+				Updates(map[string]any{"status": model.WfRunRunning, "started_at": &launchedAt}); res.Error == nil && res.RowsAffected > 0 {
+				run.Status = model.WfRunRunning
+				run.StartedAt = &launchedAt
+			}
 		}
 		// When LaunchCmd consumes AIDEV_PROMPT_B64 directly (non-TTY / Windows exec mode),
 		// do not inject multi-line prompt text into shell stdin.

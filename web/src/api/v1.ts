@@ -579,14 +579,14 @@ export const v1Api = {
   listWorkflowRuns: () => http.get<never, { items: WorkflowRunItem[] }>('/workflow-runs'),
   listReqWorkflowRuns: (reqId: number) => http.get<never, { items: WorkflowRunItem[] }>(`/requirements/${reqId}/workflow-runs`),
   startReqWorkflow: (reqId: number, data?: { workflow_id?: number; agent_id?: string; lane_no?: number }) =>
-    http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/requirements/${reqId}/workflow-start`, data || {}),
-  resetWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/reset`),
+    http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/requirements/${reqId}/workflow-start`, data || {}, { timeout: 120000 }),
+  resetWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/reset`, {}, { timeout: 60000 }),
   forceStartWorkflowRun: (id: number) =>
-    http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/workflow-runs/${id}/force-start`),
-  completeWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/complete`),
+    http.post<never, { run: WorkflowRunItem; rendered_prompt: string }>(`/workflow-runs/${id}/force-start`, {}, { timeout: 120000 }),
+  completeWorkflowRun: (id: number) => http.post(`/workflow-runs/${id}/complete`, {}, { timeout: 60000 }),
   listTakeovers: (reqId: number) => http.get<never, { items: TakeoverItem[] }>(`/requirements/${reqId}/takeovers`),
   startTakeover: (reqId: number, data: { kind: 'human' | 'bypass'; reason: string; agent_id?: string }) =>
-    http.post<never, { takeover: TakeoverItem; bypass_mcp_key?: string }>(`/requirements/${reqId}/takeover`, data),
+    http.post<never, { takeover: TakeoverItem; bypass_mcp_key?: string }>(`/requirements/${reqId}/takeover`, data, { timeout: 60000 }),
   releaseTakeover: (reqId: number, mode: 'resume' | 'restart' | 'keep_paused') =>
     http.post(`/requirements/${reqId}/takeover/release`, { mode }),
   listBypassRequests: () => http.get<never, { items: BypassAuthReq[] }>('/bypass-auth-requests'),

@@ -499,7 +499,7 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 	}
 	branch := fmt.Sprintf("feat/req-%d", reqID)
 	wtPath := joinRemotePath(repoDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "worktree_create", "", map[string]any{
 		"repo_dir":      repoDir,

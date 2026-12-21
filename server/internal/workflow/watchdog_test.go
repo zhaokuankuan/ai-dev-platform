@@ -429,3 +429,65 @@ func TestWatchdogGatewayTokenHeartbeatPreventsFalseTimeout(t *testing.T) {
 		t.Fatalf("expected runDead session closed, got status=%q", gotSessDead.Status)
 	}
 }
+
+func TestWatchdogDoesNotKillStartingRunOnPriorClosedSession(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+	svc.ClosedSessionGrace = 10 * time.Second
+
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", ConcurrencyMode: "worktree"}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "[Gemini] 通用研发交付工作流", Kind: "general", CLITool: "claude", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+	req := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Req 22", Status: model.ReqStatusInDev, AILocked: true}
+	db.Create(&req)
+
+	now := time.Now()
+	priorClosedAt := now.Add(-40 * time.Second)
+	runStartedAt := now.Add(-25 * time.Second)
+
+	// Session was closed by a PRIOR run 40s ago
+	sess := model.TermSession{
+		TenantID: 1, ProjectID: proj.ID, RequirementID: req.ID,
+		AgentID: "ag-1", Name: "wf-r22-l1", Status: "closed",
+	}
+	db.Create(&sess)
+	db.Model(&sess).UpdateColumn("updated_at", priorClosedAt)
+
+	key := model.MCPKey{TenantID: 1, KeyHash: "h_start", KeyPrefix: "mk_st", Enabled: true}
+	db.Create(&key)
+
+	// New run started 25s ago, still preparing Worktree (WfRunStarting)
+	runStarting := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: req.ID,
+		AgentID: "ag-1", SessionName: "wf-r22-l1", Status: model.WfRunStarting,
+		TempMCPKeyID: key.ID, StartedAt: &runStartedAt,
+	}
+	db.Create(&runStarting)
+
+	if rel := svc.CheckAndReleaseStaleRuns(now); rel != 0 {
+		t.Fatalf("expected starting run not to be killed by prior closed session, got released=%d", rel)
+	}
+	var gotRun model.WorkflowRun
+	db.First(&gotRun, runStarting.ID)
+	if gotRun.Status != model.WfRunStarting {
+		t.Fatalf("expected runStarting to remain WfRunStarting, got status=%d reason=%q", gotRun.Status, gotRun.BlockReason)
+	}
+	var gotKey model.MCPKey
+	db.First(&gotKey, key.ID)
+	if !gotKey.Enabled {
+		t.Fatalf("expected runStarting TempMCPKey to stay enabled")
+	}
+
+	// Even if already WfRunRunning, a closed session whose updated_at predates runStartedAt must NOT kill the new run
+	db.Model(&runStarting).Update("status", model.WfRunRunning)
+	if rel := svc.CheckAndReleaseStaleRuns(now); rel != 0 {
+		t.Fatalf("expected running run not to be killed by stale closed session older than StartedAt, got released=%d", rel)
+	}
+
+	// Once the session is actually closed AFTER runStartedAt, Watchdog MUST release it
+	db.Model(&sess).UpdateColumn("updated_at", now.Add(-5*time.Second))
+	if rel := svc.CheckAndReleaseStaleRuns(now); rel != 1 {
+		t.Fatalf("expected running run to be released when session closed after StartedAt, got released=%d", rel)
+	}
+}

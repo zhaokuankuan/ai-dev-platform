@@ -220,13 +220,27 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 		}
 
 		// 1. Bound session is already closed
-		if hasSess && sess.Status == "closed" && now.Sub(baseStart) >= closedGrace {
-			if s.releaseRunToAttention(run, 2, "关联终端会话已关闭，已自动转为待介入并释放并发槽位", "workflow_session_closed", now, false) {
-				released++
-				k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
-				freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+		// Protect runs still in WfRunStarting (Git/Worktree/session setup) and ignore stale closed sessions
+		// whose updated_at predates this run's start time (left over from a prior run on the same session_name).
+		if run.Status == model.WfRunStarting {
+			if now.Sub(baseStart) >= 3*time.Minute {
+				if s.releaseRunToAttention(run, 2, "工作流启动阶段超过 3 分钟未就绪，已自动转为待介入并释放并发槽位", "workflow_start_timeout", now, true) {
+					released++
+					k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+					freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+				}
 			}
 			continue
+		}
+		if hasSess && sess.Status == "closed" && now.Sub(baseStart) >= closedGrace {
+			if sess.UpdatedAt.IsZero() || !sess.UpdatedAt.Before(baseStart.Add(-1*time.Second)) {
+				if s.releaseRunToAttention(run, 2, "关联终端会话已关闭，已自动转为待介入并释放并发槽位", "workflow_session_closed", now, false) {
+					released++
+					k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+					freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+				}
+				continue
+			}
 		}
 
 		// 2. Bound agent has been offline past grace window
