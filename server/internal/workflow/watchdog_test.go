@@ -34,6 +34,7 @@ func setupWatchdogTestDB(t *testing.T) *gorm.DB {
 		&model.AgentNode{},
 		&model.TermSession{},
 		&model.TermLogRecord{},
+		&model.TokenUsageRecord{},
 	)
 	if err != nil {
 		t.Fatalf("automigrate: %v", err)
@@ -128,13 +129,18 @@ func TestWatchdog15MinSilentTimeoutAndSessionCloseRelease(t *testing.T) {
 	keyStuck := model.MCPKey{TenantID: 1, KeyHash: "h_stuck", KeyPrefix: "mk_s", Enabled: true}
 	db.Create(&keyStuck)
 
-	// Stuck run: started 20 min ago, last output 16 min ago -> MUST be released!
+	// Stuck run: started 20 min ago, last output 16 min ago -> MUST be released AND close its active TermSession!
 	runStuck := model.WorkflowRun{
 		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqStuck.ID,
 		AgentID: "ag-1", SessionName: "wf-stuck", Status: model.WfRunRunning,
 		TempMCPKeyID: keyStuck.ID, StartedAt: &twentyMinAgo,
 	}
 	db.Create(&runStuck)
+	sessStuck := model.TermSession{
+		TenantID: 1, ProjectID: proj.ID, RequirementID: reqStuck.ID,
+		AgentID: "ag-1", Name: "wf-stuck", Status: "active", CLIState: "idle",
+	}
+	db.Create(&sessStuck)
 	db.Create(&model.TermLogRecord{
 		TenantID: 1, AgentID: "ag-1", SessionName: "wf-stuck", Direction: "out",
 		Content: "last line", RecordedAt: now.Add(-16 * time.Minute),
@@ -178,6 +184,11 @@ func TestWatchdog15MinSilentTimeoutAndSessionCloseRelease(t *testing.T) {
 	db.First(&rqStuck, reqStuck.ID)
 	if rqStuck.AILocked {
 		t.Fatalf("expected reqStuck ai_locked unlocked after stale timeout")
+	}
+	var sStuck model.TermSession
+	db.First(&sStuck, sessStuck.ID)
+	if sStuck.Status != "closed" {
+		t.Fatalf("expected stale timeout to close zombie active TermSession, got status=%q", sStuck.Status)
 	}
 
 	// Healthy run must remain running
@@ -354,5 +365,67 @@ func TestStartRunAdminAutoPickUsesNodeWorkspaceAndRevokesSupersededKey(t *testin
 	}
 	if !key2.Enabled {
 		t.Fatalf("expected active run2 TempMCPKey #%d to remain enabled", key2.ID)
+	}
+}
+
+func TestWatchdogGatewayTokenHeartbeatPreventsFalseTimeout(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+	svc.StaleOutputTimeout = 15 * time.Minute
+
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", ConcurrencyMode: "worktree"}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "[Gemini] 通用研发交付工作流", Kind: "general", CLITool: "claude", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+
+	reqAlive := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Silent CLI but active gateway", Status: model.ReqStatusInDev, AILocked: true}
+	reqDead := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: "Both silent", Status: model.ReqStatusInDev, AILocked: true}
+	db.Create(&reqAlive)
+	db.Create(&reqDead)
+
+	now := time.Now()
+	twentyMinAgo := now.Add(-20 * time.Minute)
+	eighteenMinAgo := now.Add(-18 * time.Minute)
+	twoMinAgo := now.Add(-2 * time.Minute)
+
+	// Run 1: terminal silent for 18 min, BUT LLM gateway recorded token usage 2 min ago -> MUST STAY RUNNING
+	runAlive := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqAlive.ID,
+		AgentID: "ag-1", SessionName: "wf-r-alive", Status: model.WfRunRunning, StartedAt: &twentyMinAgo,
+	}
+	db.Create(&runAlive)
+	db.Create(&model.TermSession{TenantID: 1, ProjectID: proj.ID, RequirementID: reqAlive.ID, AgentID: "ag-1", Name: "wf-r-alive", Status: "active"})
+	db.Create(&model.TermLogRecord{TenantID: 1, AgentID: "ag-1", SessionName: "wf-r-alive", Direction: "out", Content: "prompt>", RecordedAt: eighteenMinAgo})
+	db.Create(&model.TokenUsageRecord{TenantID: 1, ProjectID: proj.ID, RequirementID: reqAlive.ID, Source: "cli_gateway", ModelName: "gemini-4-neon", InputTokens: 5000, OutputTokens: 300, RecordedAt: twoMinAgo})
+
+	// Run 2: terminal silent for 18 min, AND last gateway token usage was 17 min ago -> MUST BE RELEASED
+	runDead := model.WorkflowRun{
+		TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: reqDead.ID,
+		AgentID: "ag-2", SessionName: "wf-r-dead", Status: model.WfRunRunning, StartedAt: &twentyMinAgo,
+	}
+	db.Create(&runDead)
+	sessDead := model.TermSession{TenantID: 1, ProjectID: proj.ID, RequirementID: reqDead.ID, AgentID: "ag-2", Name: "wf-r-dead", Status: "active"}
+	db.Create(&sessDead)
+	db.Create(&model.TermLogRecord{TenantID: 1, AgentID: "ag-2", SessionName: "wf-r-dead", Direction: "out", Content: "prompt>", RecordedAt: eighteenMinAgo})
+	db.Create(&model.TokenUsageRecord{TenantID: 1, ProjectID: proj.ID, RequirementID: reqDead.ID, Source: "cli_gateway", ModelName: "gemini-4-neon", InputTokens: 5000, OutputTokens: 300, RecordedAt: now.Add(-17 * time.Minute)})
+
+	released := svc.CheckAndReleaseStaleRuns(now)
+	if released != 1 {
+		t.Fatalf("expected exactly 1 dead run released while gateway-active run survives, got %d", released)
+	}
+
+	var gotAlive, gotDead model.WorkflowRun
+	db.First(&gotAlive, runAlive.ID)
+	db.First(&gotDead, runDead.ID)
+	if gotAlive.Status != model.WfRunRunning {
+		t.Fatalf("expected runAlive with recent gateway token heartbeat to stay running, got status=%d reason=%q", gotAlive.Status, gotAlive.BlockReason)
+	}
+	if gotDead.Status != model.WfRunAttention {
+		t.Fatalf("expected runDead with stale terminal & stale gateway tokens to be Attention, got status=%d", gotDead.Status)
+	}
+	var gotSessDead model.TermSession
+	db.First(&gotSessDead, sessDead.ID)
+	if gotSessDead.Status != "closed" {
+		t.Fatalf("expected runDead session closed, got status=%q", gotSessDead.Status)
 	}
 }

@@ -853,16 +853,48 @@ func (h *Handler) restartSession(c *gin.Context) {
 	}
 	var sess model.TermSession
 	err := h.db.Where("tenant_id = ? AND agent_id = ? AND name = ?", p.User.TenantID, agentID, name).First(&sess).Error
+	// Guard: workflow sessions (wf-*) embed a one-time temporary MCP/gateway key in their init_script.
+	// Once the workflow run ends or its temp key is revoked, replaying the old init_script would hit
+	// 401 Unauthorized (disabled key) or run stale commands.
+	staleWorkflowSession := false
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "wf-") || (err == nil && sess.RequirementID > 0) {
+		var latestRun model.WorkflowRun
+		if h.db.Where("tenant_id = ? AND agent_id = ? AND session_name = ?", p.User.TenantID, agentID, name).
+			Order("id DESC").First(&latestRun).Error == nil {
+			isRunActive := latestRun.Status == model.WfRunStarting || latestRun.Status == model.WfRunRunning
+			keyDisabled := false
+			if latestRun.TempMCPKeyID > 0 {
+				var k model.MCPKey
+				if h.db.Select("enabled").First(&k, latestRun.TempMCPKeyID).Error == nil && !k.Enabled {
+					keyDisabled = true
+				}
+			}
+			if !isRunActive || keyDisabled {
+				staleWorkflowSession = true
+			}
+		}
+	}
 	h.hub.SetActivePreset(agentID, name, 0)
 	if err == nil && sess.Status == "closed" {
-		// Reopen a previously closed session by recreating its PTY while keeping existing metadata
+		// Reopen a previously closed session by recreating its PTY while keeping existing metadata.
+		// For ended workflow sessions, strip the stale init_script so we never replay a revoked temp key.
 		now := time.Now()
-		_, _ = h.hub.EnsureSession(p.User.TenantID, p.User.ID, sess.ProjectID, sess.RequirementID, agentID, name, sess.Workdir, sess.InitScript, nil)
+		reopenInit := sess.InitScript
+		banner := "\r\n\x1b[36m[AI自动化开发平台] 会话已重新打开\x1b[0m\r\n"
+		if staleWorkflowSession {
+			reopenInit = ""
+			banner = "\r\n\x1b[33m[AI自动化开发平台] 关联工作流已结束（临时凭证已失效），已以普通交互终端打开工作目录；如需重新执行 AI，请前往需求详情点击「启动工作流」\x1b[0m\r\n"
+		}
+		_, _ = h.hub.EnsureSession(p.User.TenantID, p.User.ID, sess.ProjectID, sess.RequirementID, agentID, name, sess.Workdir, reopenInit, nil)
 		_ = h.db.Model(&model.TermSession{}).
 			Where("agent_id = ? AND name = ?", agentID, name).
-			Updates(map[string]any{"status": "active", "cli_state": "idle", "cli_state_since": now}).Error
-		h.hub.AppendOutput(p.User.TenantID, agentID, name, "\r\n\x1b[36m[AI自动化开发平台] 会话已重新打开\x1b[0m\r\n")
-		httpx.OK(c, gin.H{"restarted": true, "reopened": true})
+			Updates(map[string]any{"status": "active", "cli_state": "idle", "cli_state_since": now, "init_script": reopenInit}).Error
+		h.hub.AppendOutput(p.User.TenantID, agentID, name, banner)
+		httpx.OK(c, gin.H{"restarted": true, "reopened": true, "plain_shell": staleWorkflowSession})
+		return
+	}
+	if staleWorkflowSession {
+		httpx.BadRequest(c, "该工作流会话关联的运行已结束或临时网关凭证已失效，禁止直接重启旧 AI 进程；请前往对应需求详情页重新点击「启动工作流」以签发新凭证")
 		return
 	}
 	h.hub.ClearScreen(agentID, name)

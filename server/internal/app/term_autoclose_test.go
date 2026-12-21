@@ -112,12 +112,20 @@ func TestWorkflowCompleteAutoClosesSessionAndProjectPresets(t *testing.T) {
 		}
 	}
 
-	// Verify restarting a closed session reopens it back to active
-	if st := doJSON("POST", "/api/v1/term/sessions/ag-test/wf-r99-l1/restart", map[string]any{}, nil); st != 200 {
+	// Verify restarting a closed workflow session reopens it as a plain shell (stripping stale init_script)
+	// and restarting an already-active ended workflow session is blocked to avoid replaying revoked temp keys.
+	var reopenRes map[string]any
+	if st := doJSON("POST", "/api/v1/term/sessions/ag-test/wf-r99-l1/restart", map[string]any{}, &reopenRes); st != 200 {
 		t.Fatalf("reopen closed session HTTP %d", st)
 	}
 	if err := srv.DB.First(&refreshed, sess.ID).Error; err != nil || refreshed.Status != "active" {
 		t.Fatalf("expected restarted closed session to reopen as active, got %q (err=%v)", refreshed.Status, err)
+	}
+	if plain, _ := reopenRes["plain_shell"].(bool); !plain {
+		t.Fatalf("expected closed ended workflow session to reopen as plain_shell=true, got %+v", reopenRes)
+	}
+	if st := doJSON("POST", "/api/v1/term/sessions/ag-test/wf-r99-l1/restart", map[string]any{}, nil); st != 400 {
+		t.Fatalf("expected active ended workflow session restart to be rejected with HTTP 400, got %d", st)
 	}
 
 	// 2. Project-scoped presets

@@ -90,7 +90,7 @@ func (s *Service) OnTermSessionClosed(agentID, sessionName, reason string) {
 	now := time.Now()
 	freedProjects := make(map[string][2]uint64)
 	for i := range activeRuns {
-		if s.releaseRunToAttention(&activeRuns[i], 2, msg, "workflow_session_closed", now) && activeRuns[i].ProjectID > 0 {
+		if s.releaseRunToAttention(&activeRuns[i], 2, msg, "workflow_session_closed", now, false) && activeRuns[i].ProjectID > 0 {
 			k := fmt.Sprintf("%d:%d", activeRuns[i].TenantID, activeRuns[i].ProjectID)
 			freedProjects[k] = [2]uint64{activeRuns[i].TenantID, activeRuns[i].ProjectID}
 		}
@@ -165,7 +165,7 @@ func (s *Service) OnTermCLIState(agentID, sessionName, state string) {
 		if runStart.After(eventAt) {
 			continue
 		}
-		if s.releaseRunToAttention(run, 2, msg, "workflow_process_exited", now) && run.ProjectID > 0 {
+		if s.releaseRunToAttention(run, 2, msg, "workflow_process_exited", now, true) && run.ProjectID > 0 {
 			k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
 			freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
 		}
@@ -221,7 +221,7 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 
 		// 1. Bound session is already closed
 		if hasSess && sess.Status == "closed" && now.Sub(baseStart) >= closedGrace {
-			if s.releaseRunToAttention(run, 2, "关联终端会话已关闭，已自动转为待介入并释放并发槽位", "workflow_session_closed", now) {
+			if s.releaseRunToAttention(run, 2, "关联终端会话已关闭，已自动转为待介入并释放并发槽位", "workflow_session_closed", now, false) {
 				released++
 				k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
 				freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
@@ -244,7 +244,7 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 					mins = 1
 				}
 				reason := fmt.Sprintf("执行节点 %s 已离线超过 %d 分钟，已自动转为待介入并释放并发槽位（节点上线后可重试）", agentID, mins)
-				if s.releaseRunToAttention(run, 2, reason, "workflow_agent_offline", now) {
+				if s.releaseRunToAttention(run, 2, reason, "workflow_agent_offline", now, true) {
 					released++
 					k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
 					freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
@@ -269,13 +269,23 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 				lastActivity = lastLog.RecordedAt
 			}
 		}
+		// Also check recent LLM gateway token_usage_records for this requirement (since run start),
+		// so quiet/batch CLIs actively making model calls are never false-positive killed.
+		if run.RequirementID > 0 {
+			var lastTok model.TokenUsageRecord
+			if err := s.db.Select("recorded_at").
+				Where("tenant_id = ? AND requirement_id = ? AND recorded_at >= ?", run.TenantID, run.RequirementID, baseStart).
+				Order("recorded_at DESC").First(&lastTok).Error; err == nil && lastTok.RecordedAt.After(lastActivity) {
+				lastActivity = lastTok.RecordedAt
+			}
+		}
 		if now.Sub(lastActivity) >= staleTimeout {
 			mins := int(staleTimeout.Minutes())
 			if mins < 1 {
 				mins = 1
 			}
-			reason := fmt.Sprintf("终端已连续 %d 分钟无任何输出（疑似卡死或进程已结束未完结），已自动转为待介入并释放并发槽位", mins)
-			if s.releaseRunToAttention(run, 2, reason, "workflow_stale_timeout", now) {
+			reason := fmt.Sprintf("终端与模型网关已连续 %d 分钟无任何活跃输出（疑似卡死或进程已结束未完结），已自动转为待介入并释放并发槽位", mins)
+			if s.releaseRunToAttention(run, 2, reason, "workflow_stale_timeout", now, true) {
 				released++
 				k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
 				freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
@@ -289,7 +299,7 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 	return released
 }
 
-func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, reason, logAction string, now time.Time) bool {
+func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, reason, logAction string, now time.Time, closeSession bool) bool {
 	if run == nil {
 		return false
 	}
@@ -306,6 +316,27 @@ func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, r
 	}
 	if run.TempMCPKeyID > 0 {
 		_ = s.db.Model(&model.MCPKey{}).Where("id = ?", run.TempMCPKeyID).Update("enabled", false).Error
+	}
+	// Close the bound terminal session when watchdog/exit releases the run so WebTerm never retains zombie active tabs.
+	if closeSession && strings.TrimSpace(run.AgentID) != "" && strings.TrimSpace(run.SessionName) != "" {
+		var newerActive int64
+		_ = s.db.Model(&model.WorkflowRun{}).
+			Where("agent_id = ? AND session_name = ? AND id != ? AND status IN ?",
+				run.AgentID, run.SessionName, run.ID, []int{model.WfRunStarting, model.WfRunRunning}).
+			Count(&newerActive).Error
+		if newerActive == 0 {
+			if s.termHub != nil {
+				s.termHub.CloseSession(run.AgentID, run.SessionName, fmt.Sprintf("工作流 Run #%d 已自动转为待介入并关闭终端会话", run.ID))
+			} else {
+				_ = s.db.Model(&model.TermSession{}).
+					Where("agent_id = ? AND name = ? AND status != ?", run.AgentID, run.SessionName, "closed").
+					Updates(map[string]any{
+						"status":          "closed",
+						"cli_state":       "done",
+						"cli_state_since": now,
+					}).Error
+			}
+		}
 	}
 	if run.RequirementID > 0 {
 		_ = s.db.Model(&model.Requirement{}).Where("id = ?", run.RequirementID).Update("ai_locked", false).Error

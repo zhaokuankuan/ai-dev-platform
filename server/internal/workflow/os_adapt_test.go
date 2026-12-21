@@ -39,12 +39,17 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 		t.Fatalf("darwin codex command must not contain powershell/codex.cmd: %s", macCodex)
 	}
 
-	// Linux node translates Windows PowerShell Claude/Gemini template to POSIX bash
+	// Linux node translates Windows PowerShell Claude/Gemini template to POSIX bash with real-time stream-json output
+	for _, want := range []string{"--verbose", "--output-format", "stream-json", "[TOOL]"} {
+		if !strings.Contains(winClaude, want) {
+			t.Fatalf("windows claude command missing %q: %s", want, winClaude)
+		}
+	}
 	linuxClaude := ResolveLaunchCmdForAgent("claude", winClaude, "linux")
 	if !strings.HasPrefix(linuxClaude, "bash -lc ") {
 		t.Fatalf("expected linux claude command to start with bash -lc, got: %s", linuxClaude)
 	}
-	for _, want := range []string{"CLAUDE_CONFIG_DIR=", "ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "gemini", "--system-prompt"} {
+	for _, want := range []string{"CLAUDE_CONFIG_DIR=", "ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "gemini", "--system-prompt", "--verbose", "--output-format", "stream-json"} {
 		if !strings.Contains(linuxClaude, want) {
 			t.Fatalf("linux claude command missing %q: %s", want, linuxClaude)
 		}

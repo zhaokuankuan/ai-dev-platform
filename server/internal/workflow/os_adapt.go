@@ -34,14 +34,15 @@ func DefaultPOSIXLaunchCmdForTool(cliTool string) string {
 	pathSetup := `export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; if [ -d "$HOME/.nvm/versions/node" ]; then _nv=$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1); [ -n "$_nv" ] && export PATH="$HOME/.nvm/versions/node/$_nv/bin:$PATH"; fi`
 	switch strings.ToLower(strings.TrimSpace(cliTool)) {
 	case "claude":
-		return `bash -lc '` + pathSetup + `; ` +
+		return `bash -lc '` + pathSetup + `; set -o pipefail; ` +
 			`_f=$(mktemp "${TMPDIR:-/tmp}/aidev-p-${AIDEV_WORKFLOW_RUN:-0}-XXXXXX.txt"); ` +
 			`_cfg=""; ` +
 			`trap '\''rm -f "$_f"; [ -n "$_cfg" ] && rm -rf "$_cfg"'\'' EXIT; ` +
 			`(printf "%s" "$AIDEV_PROMPT_B64" | base64 --decode > "$_f" 2>/dev/null || printf "%s" "$AIDEV_PROMPT_B64" | base64 -D > "$_f"); ` +
 			`_bin=$(command -v claude 2>/dev/null || true); ` +
 			`if [ -z "$_bin" ]; then echo "[ERR] 本机未检测到 claude CLI，请先执行 npm i -g @anthropic-ai/claude-code" >&2; exit 1; fi; ` +
-			`args=(-p --permission-mode bypassPermissions --no-session-persistence); ` +
+			`echo "[AI] 启动 Claude/Gemini CLI req=#${AIDEV_REQ_ID:-0} model=${AIDEV_MODEL:-default} effort=${AIDEV_EFFORT:-medium}"; ` +
+			`args=(-p --permission-mode bypassPermissions --no-session-persistence --verbose --output-format stream-json); ` +
 			`[ -n "$AIDEV_MODEL" ] && args+=(--model "$AIDEV_MODEL"); ` +
 			`case "$AIDEV_MODEL" in *gemini*|*GEMINI*) args+=(--system-prompt "You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.") ;; esac; ` +
 			`if [ -n "$AIDEV_EFFORT" ]; then _ef="$AIDEV_EFFORT"; [ "$_ef" = "xhigh" ] && _ef="max"; args+=(--effort "$_ef"); fi; ` +
@@ -55,7 +56,9 @@ func DefaultPOSIXLaunchCmdForTool(cliTool string) string {
 			`if [ -n "$AIDEV_MODEL" ]; then export ANTHROPIC_DEFAULT_HAIKU_MODEL="$AIDEV_MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$AIDEV_MODEL" ANTHROPIC_DEFAULT_OPUS_MODEL="$AIDEV_MODEL" ANTHROPIC_SMALL_FAST_MODEL="$AIDEV_MODEL"; fi; ` +
 			`export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0; ` +
 			`fi; ` +
-			`"$_bin" "${args[@]}" < "$_f"'`
+			`if command -v node >/dev/null 2>&1; then ` +
+			`"$_bin" "${args[@]}" < "$_f" 2>&1 | node -e "const rl=require(\"readline\").createInterface({input:process.stdin});rl.on(\"line\",l=>{if(!l.trim())return;try{const o=JSON.parse(l);if(o.type===\"system\"&&o.subtype===\"init\")console.log(\"[INIT] model=\"+o.model+\" cwd=\"+o.cwd);else if(o.type===\"system\"&&o.subtype===\"api_retry\")console.log(\"[RETRY #\"+o.attempt+\"] status=\"+o.error_status+\" \"+(o.error||\"\"));else if(o.type===\"assistant\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"text\"&&b.text)console.log(b.text);else if(b.type===\"tool_use\"){let a=\"\";const p=b.input||{};for(const k of [\"command\",\"file_path\",\"path\",\"pattern\",\"query\",\"url\",\"description\"]){if(p[k]){a=String(p[k]);break;}}a=a.replace(/[\\r\\n]+/g,\" \");if(a.length>140)a=a.slice(0,140)+\"...\";console.log(\"[TOOL] \"+b.name+\" \"+a);}}}else if(o.type===\"user\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"tool_result\"&&b.is_error){let e=String(b.content||\"\").replace(/[\\r\\n]+/g,\" \");if(e.length>180)e=e.slice(0,180)+\"...\";console.log(\"[TOOL ERR] \"+e);}}}else if(o.type===\"result\"){const s=o.duration_ms?Math.round(o.duration_ms/100)/10:0;console.log(\"[DONE] status=\"+o.subtype+\" turns=\"+o.num_turns+\" duration=\"+s+\"s\");if(o.is_error&&o.result)console.log(\"[ERR] \"+o.result);}}catch{if(!l.includes(\"unrecognized_model\"))console.log(l);}});"; ` +
+			`else "$_bin" "${args[@]}" < "$_f"; fi'`
 	case "agy":
 		return `bash -lc '` + pathSetup + `; ` +
 			`_f=$(mktemp "${TMPDIR:-/tmp}/aidev-p-${AIDEV_WORKFLOW_RUN:-0}-XXXXXX.txt"); ` +
