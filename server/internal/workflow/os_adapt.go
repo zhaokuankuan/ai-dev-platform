@@ -1,8 +1,12 @@
 package workflow
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"ai-dev-platform/server/internal/project"
 )
@@ -41,10 +45,10 @@ func DefaultPOSIXLaunchCmdForTool(cliTool string) string {
 			`(printf "%s" "$AIDEV_PROMPT_B64" | base64 --decode > "$_f" 2>/dev/null || printf "%s" "$AIDEV_PROMPT_B64" | base64 -D > "$_f"); ` +
 			`_bin=$(command -v claude 2>/dev/null || true); ` +
 			`if [ -z "$_bin" ]; then echo "[ERR] 本机未检测到 claude CLI，请先执行 npm i -g @anthropic-ai/claude-code" >&2; exit 1; fi; ` +
-			`echo "[AI] 启动 Claude/Gemini CLI req=#${AIDEV_REQ_ID:-0} model=${AIDEV_MODEL:-default} effort=${AIDEV_EFFORT:-medium}"; ` +
+			`printf "\033[33m[AI] 启动 Claude/Gemini CLI req=#%s model=%s effort=%s\033[0m\n" "${AIDEV_REQ_ID:-0}" "${AIDEV_MODEL:-default}" "${AIDEV_EFFORT:-medium}"; ` +
 			`args=(-p --permission-mode bypassPermissions --no-session-persistence --verbose --output-format stream-json); ` +
 			`[ -n "$AIDEV_MODEL" ] && args+=(--model "$AIDEV_MODEL"); ` +
-			`case "$AIDEV_MODEL" in *gemini*|*GEMINI*) args+=(--system-prompt "You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.") ;; esac; ` +
+			`case "$AIDEV_MODEL" in *gemini*|*GEMINI*) args+=(--system-prompt "You are a senior full-stack software engineer working autonomously in a local git repository. Before major phases (exploration, design, editing, testing, fixing), emit a brief 1-sentence Chinese progress note explaining what you found and what you are doing next. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.") ;; esac; ` +
 			`if [ -n "$AIDEV_EFFORT" ]; then _ef="$AIDEV_EFFORT"; [ "$_ef" = "xhigh" ] && _ef="max"; args+=(--effort "$_ef"); fi; ` +
 			`if [ -n "$AIDEV_BASE_URL" ] && [ -n "$AIDEV_API_KEY" ]; then ` +
 			`_cfg=$(mktemp -d "${TMPDIR:-/tmp}/aidev-claude-${AIDEV_WORKFLOW_RUN:-0}-XXXXXX"); ` +
@@ -57,7 +61,7 @@ func DefaultPOSIXLaunchCmdForTool(cliTool string) string {
 			`export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CODE_ATTRIBUTION_HEADER=0; ` +
 			`fi; ` +
 			`if command -v node >/dev/null 2>&1; then ` +
-			`"$_bin" "${args[@]}" < "$_f" 2>&1 | node -e "const rl=require(\"readline\").createInterface({input:process.stdin});rl.on(\"line\",l=>{if(!l.trim())return;try{const o=JSON.parse(l);if(o.type===\"system\"&&o.subtype===\"init\")console.log(\"[INIT] model=\"+o.model+\" cwd=\"+o.cwd);else if(o.type===\"system\"&&o.subtype===\"api_retry\")console.log(\"[RETRY #\"+o.attempt+\"] status=\"+o.error_status+\" \"+(o.error||\"\"));else if(o.type===\"assistant\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"text\"&&b.text)console.log(b.text);else if(b.type===\"tool_use\"){let a=\"\";const p=b.input||{};for(const k of [\"command\",\"file_path\",\"path\",\"pattern\",\"query\",\"url\",\"description\"]){if(p[k]){a=String(p[k]);break;}}a=a.replace(/[\\r\\n]+/g,\" \");if(a.length>140)a=a.slice(0,140)+\"...\";console.log(\"[TOOL] \"+b.name+\" \"+a);}}}else if(o.type===\"user\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"tool_result\"&&b.is_error){let e=String(b.content||\"\").replace(/[\\r\\n]+/g,\" \");if(e.length>180)e=e.slice(0,180)+\"...\";console.log(\"[TOOL ERR] \"+e);}}}else if(o.type===\"result\"){const s=o.duration_ms?Math.round(o.duration_ms/100)/10:0;console.log(\"[DONE] status=\"+o.subtype+\" turns=\"+o.num_turns+\" duration=\"+s+\"s\");if(o.is_error&&o.result)console.log(\"[ERR] \"+o.result);}}catch{if(!l.includes(\"unrecognized_model\"))console.log(l);}});"; ` +
+			`"$_bin" "${args[@]}" < "$_f" 2>&1 | node -e "const rl=require(\"readline\").createInterface({input:process.stdin});const tools=new Map();let lastTxt=\"\";rl.on(\"line\",l=>{if(!l.trim())return;try{const o=JSON.parse(l);if(o.type===\"system\"&&o.subtype===\"init\")console.log(\"\\x1b[36m[INIT] model=\"+o.model+\" cwd=\"+o.cwd+\"\\x1b[0m\");else if(o.type===\"system\"&&o.subtype===\"api_retry\")console.log(\"\\x1b[33m[RETRY #\"+o.attempt+\"] status=\"+o.error_status+\" \"+(o.error||\"\")+\"\\x1b[0m\");else if(o.type===\"assistant\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"thinking\"&&b.thinking){let th=String(b.thinking).trim().replace(/(\\r?\\n){3,}/g,\"\\n\");if(th.length>600)th=th.slice(0,600)+\"...\";console.log(\"\\x1b[90m[THINK] \"+th+\"\\x1b[0m\");}else if(b.type===\"text\"&&b.text){const tx=String(b.text).trim();if(tx){lastTxt=tx;console.log(\"\\x1b[32m[AI]\\x1b[0m \"+tx);}}else if(b.type===\"tool_use\"){if(b.id)tools.set(String(b.id),String(b.name||\"\"));let a=\"\";const p=b.input||{};for(const k of [\"command\",\"file_path\",\"path\",\"pattern\",\"query\",\"url\",\"description\"]){if(p[k]){a=String(p[k]);break;}}a=a.replace(/[\\r\\n]+/g,\" \");if(a.length>180)a=a.slice(0,180)+\"...\";console.log(\"\\x1b[36m[TOOL] \"+b.name+\"\\x1b[0m \"+a);}}}else if(o.type===\"user\"&&o.message&&Array.isArray(o.message.content)){for(const b of o.message.content){if(b.type===\"tool_result\"){const tn=tools.get(String(b.tool_use_id||\"\"))||\"\";let txt=\"\";if(typeof b.content===\"string\")txt=b.content;else if(Array.isArray(b.content))txt=b.content.map(c=>typeof c===\"string\"?c:(c&&c.text?String(c.text):\"\")).join(\"\\n\");txt=txt.trim();const ls=txt?txt.split(/\\r?\\n/):[];if(b.is_error){let et=ls.slice(0,8).join(\"\\n\");if(et.length>600)et=et.slice(0,600)+\"...\";console.log(\"\\x1b[31m[ERR \"+tn+\"] \"+et+\"\\x1b[0m\");}else if(/^(Read|Glob|Grep|LS)$/.test(tn)){console.log(\"\\x1b[90m  [OK] \"+tn+\" (\"+ls.length+\" 行, \"+txt.length+\" 字符)\\x1b[0m\");}else if(/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tn)){let fl=ls[0]||\"\";if(fl.length>160)fl=fl.slice(0,160)+\"...\";console.log(\"\\x1b[32m  [OK] \"+fl+\"\\x1b[0m\");}else if(!txt){console.log(\"\\x1b[90m  [OUT] (无输出)\\x1b[0m\");}else{let show=ls.length<=12?ls.join(\"\\n\"):[...ls.slice(0,6),\"  ... (省略 \"+(ls.length-12)+\" 行) ...\",...ls.slice(-6)].join(\"\\n\");if(show.length>1000)show=show.slice(0,1000)+\"...\";console.log(\"\\x1b[90m  [OUT] \"+show+\"\\x1b[0m\");}}}}else if(o.type===\"result\"){const s=o.duration_ms?Math.round(o.duration_ms/100)/10:0;const tok=o.usage?\" tokens=in:\"+o.usage.input_tokens+\"/out:\"+o.usage.output_tokens:\"\";console.log(\"\\x1b[33m[DONE] status=\"+o.subtype+\" turns=\"+o.num_turns+\" duration=\"+s+\"s\"+tok+\"\\x1b[0m\");if(o.result){const rs=String(o.result).trim();if(rs&&rs!==lastTxt){console.log((o.is_error?\"\\x1b[31m[ERR] \":\"\\x1b[32m[SUMMARY]\\x1b[0m \")+rs+(o.is_error?\"\\x1b[0m\":\"\"));}}}}catch{if(!l.includes(\"unrecognized_model\"))console.log(l);}});"; ` +
 			`else "$_bin" "${args[@]}" < "$_f"; fi'`
 	case "agy":
 		return `bash -lc '` + pathSetup + `; ` +
@@ -120,44 +124,96 @@ func BuildPOSIXTestStopCmd(port int) string {
 		port = 9000
 	}
 	return fmt.Sprintf(
-		`bash -lc 'PIDS=$(lsof -tiTCP:%d -sTCP:LISTEN 2>/dev/null || true); if [ -n "$PIDS" ]; then kill -9 $PIDS 2>/dev/null || true; echo "[OK] Stopped port %d PID=$PIDS"; else echo "[INFO] Port %d not running"; fi'`,
-		port, port, port,
+		`bash -lc 'PIDS=$(lsof -tiTCP:%d -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | awk -F"pid=" "/:%d /{print \$2}" | cut -d, -f1 || true); if [ -n "$PIDS" ]; then kill -9 $PIDS 2>/dev/null || true; echo "[OK] Stopped port %d PID=$PIDS"; else echo "[INFO] Port %d not running"; fi'`,
+		port, port, port, port,
 	)
 }
 
-// BuildPOSIXTestStartCmd builds a macOS/Linux auto-detecting background test server start command.
+// BuildPOSIXTestStartCmd builds a macOS/Linux auto-detecting background test server start command
+// that binds 0.0.0.0 so remote browsers can access shared test nodes directly.
 func BuildPOSIXTestStartCmd(port int, workdir string) string {
 	if port <= 0 {
 		port = 9000
 	}
 	wdEsc := escapeSingleQuotesShell(strings.TrimSpace(workdir))
 	return fmt.Sprintf(
-		`bash -lc 'PORT=%d; export PORT; cd "%s" || exit 1; `+
-			`PIDS=$(lsof -tiTCP:$PORT -sTCP:LISTEN 2>/dev/null || true); if [ -n "$PIDS" ]; then kill -9 $PIDS 2>/dev/null || true; sleep 0.6; fi; `+
+		`bash -lc 'export PATH="/usr/local/go/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; PORT=%d; HOST=0.0.0.0; export PORT HOST; cd "%s" || { echo "[ERR] 工作目录不存在: %s"; exit 1; }; `+
+			`PIDS=$(lsof -tiTCP:$PORT -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | awk -F"pid=" "/:$PORT /{print \$2}" | cut -d, -f1 || true); if [ -n "$PIDS" ]; then kill -9 $PIDS 2>/dev/null || true; sleep 0.6; fi; `+
 			`if [ -f pom.xml ]; then `+
-			`mvn -q package -DskipTests; `+
+			`mvn -q package -DskipTests || { echo "[ERR] mvn package failed"; exit 1; }; `+
 			`JAR=$(ls -t target/*.jar 2>/dev/null | grep -vE "(original-|-sources\.jar|-javadoc\.jar)" | head -n 1 || true); `+
-			`if [ -n "$JAR" ]; then nohup java -jar "$JAR" --server.port=$PORT > test_server.log 2> test_server.err.log </dev/null & else nohup mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=$PORT" > test_server.log 2> test_server.err.log </dev/null & fi; `+
-			`sleep 3; echo "[OK] Java PID=$! PORT=$PORT"; `+
-			`elif [ -f go.mod ]; then `+
-			`PKG="."; [ -f ./cmd/server/main.go ] && PKG="./cmd/server"; `+
-			`go build -o test_server "$PKG" && nohup ./test_server > test_server.log 2> test_server.err.log </dev/null & `+
-			`sleep 2; echo "[OK] Go PID=$! PORT=$PORT"; `+
+			`if [ -n "$JAR" ]; then nohup java -jar "$JAR" --server.address=0.0.0.0 --server.port=$PORT > test_server.log 2> test_server.err.log </dev/null & else nohup mvn spring-boot:run -Dspring-boot.run.arguments="--server.address=0.0.0.0 --server.port=$PORT" > test_server.log 2> test_server.err.log </dev/null & fi; `+
+			`PID=$!; sleep 3; kill -0 $PID 2>/dev/null && echo "[OK] Java PID=$PID PORT=$PORT" || { echo "[ERR] Java exited early"; tail -n 20 test_server.err.log 2>/dev/null; exit 1; }; `+
+			`elif [ -f go.mod ] || [ -f vas-backend/go.mod ] || [ -f backend/go.mod ] || [ -f server/go.mod ]; then `+
+			`GDIR="."; [ -f go.mod ] || { [ -f vas-backend/go.mod ] && GDIR="vas-backend" || { [ -f backend/go.mod ] && GDIR="backend" || GDIR="server"; }; }; `+
+			`PKG="."; [ -f "$GDIR/cmd/vasd/main.go" ] && PKG="./cmd/vasd" || { [ -f "$GDIR/cmd/server/main.go" ] && PKG="./cmd/server"; }; `+
+			`(cd "$GDIR" && go build -o test_server "$PKG") || { echo "[ERR] go build failed"; exit 1; }; `+
+			`(cd "$GDIR" && nohup ./test_server > "%s/test_server.log" 2> "%s/test_server.err.log" </dev/null & echo $! > "%s/.test_server.pid"); `+
+			`PID=$(cat "%s/.test_server.pid" 2>/dev/null); sleep 2; kill -0 "$PID" 2>/dev/null && echo "[OK] Go PID=$PID PORT=$PORT" || { echo "[ERR] Go exited early"; tail -n 20 test_server.err.log 2>/dev/null; exit 1; }; `+
 			`elif [ -f package.json ]; then `+
 			`nohup npm run dev -- --host 0.0.0.0 --port $PORT > test_server.log 2> test_server.err.log </dev/null & `+
-			`sleep 3; echo "[OK] Node PID=$! PORT=$PORT"; `+
+			`PID=$!; sleep 3; kill -0 $PID 2>/dev/null && echo "[OK] Node PID=$PID PORT=$PORT" || { echo "[ERR] Node exited early"; tail -n 20 test_server.err.log 2>/dev/null; exit 1; }; `+
 			`elif [ -f server.py ] || [ -f app.py ] || [ -f main.py ]; then `+
 			`ENTRY="server.py"; [ -f "$ENTRY" ] || { [ -f app.py ] && ENTRY="app.py" || ENTRY="main.py"; }; `+
 			`PY=$(command -v python3 || command -v python); `+
 			`nohup "$PY" -u "$ENTRY" --host 0.0.0.0 --port $PORT > test_server.log 2> test_server.err.log </dev/null & `+
-			`sleep 2; echo "[OK] Python PID=$! PORT=$PORT"; `+
-			`else echo "[WARN] 未检测到可运行的入口文件（pom.xml / go.mod / package.json / server.py），请在项目配置中自定义启动命令"; fi'`,
-		port, wdEsc,
+			`PID=$!; sleep 2; kill -0 $PID 2>/dev/null && echo "[OK] Python PID=$PID PORT=$PORT" || { echo "[ERR] Python exited early"; tail -n 20 test_server.err.log 2>/dev/null; exit 1; }; `+
+			`elif [ -f index.html ]; then `+
+			`PY=$(command -v python3 || command -v python); `+
+			`nohup "$PY" -m http.server $PORT --bind 0.0.0.0 > test_server.log 2> test_server.err.log </dev/null & `+
+			`PID=$!; sleep 1; kill -0 $PID 2>/dev/null && echo "[OK] Static HTTP PID=$PID PORT=$PORT" || { echo "[ERR] Static HTTP exited early"; exit 1; }; `+
+			`else echo "[WARN] 未检测到可运行的入口文件（pom.xml / go.mod / package.json / server.py / index.html），请在项目配置中自定义启动命令"; exit 1; fi'`,
+		port, wdEsc, wdEsc, wdEsc, wdEsc, wdEsc, wdEsc,
 	)
 }
 
+var reWinPSCmd = regexp.MustCompile(`(?is)^(?:chcp\s+65001\s*>nul\s*&&\s*)?(powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-(?:NoProfile|NonInteractive)\s+|-(?:ExecutionPolicy)\s+\S+\s+)*-Command\s+"(.+)"$`)
+
+const (
+	winPSUTF8Prelude = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8;`
+	winPSPathPrelude = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8;$_e=@('C:\Program Files\Go\bin','D:\Go\bin','C:\Go\bin','C:\Program Files\nodejs')|Where-Object{Test-Path $_};$env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'))+$_e|Where-Object{$_}|ForEach-Object{$_-split';'}|Where-Object{$_}|Select-Object -Unique)-join';';`
+)
+
+// extractWindowsPowerShellCommand parses a single-line Windows cmd/PowerShell command of the form
+// `[chcp 65001 >nul &&] powershell [-NoProfile] -Command "<script>"` so it can be re-encoded safely
+// via -EncodedCommand (UTF-16LE Base64), avoiding cmd.exe GBK(936) corruption of Chinese paths.
+func extractWindowsPowerShellCommand(cmd string) (exe string, script string, ok bool) {
+	m := reWinPSCmd.FindStringSubmatch(strings.TrimSpace(cmd))
+	if len(m) != 3 {
+		return "", "", false
+	}
+	inner := m[2]
+	// Reject if there is an unescaped double quote inside (e.g. chained `... " && ... "`),
+	// which indicates multiple commands rather than a single -Command "..." argument.
+	var sb strings.Builder
+	sb.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) && inner[i+1] == '"' {
+			sb.WriteByte('"')
+			i++
+			continue
+		}
+		if inner[i] == '"' {
+			return "", "", false
+		}
+		sb.WriteByte(inner[i])
+	}
+	return m[1], sb.String(), true
+}
+
+func encodePowerShellUTF16LEBase64(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[i*2:], v)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
 // ResolveTestCmdForAgent translates Windows PowerShell test commands into POSIX bash commands
-// automatically when executing on a macOS or Linux agent node.
+// automatically when executing on a macOS or Linux agent node, and wraps Windows PowerShell test
+// commands in UTF-16LE -EncodedCommand with automatic PATH refresh so Chinese workdirs never get
+// corrupted by cmd.exe GBK(936) codepages and newly installed toolchains (Go/Node/Java) are found.
 func ResolveTestCmdForAgent(kind, rawCmd, agentOS, workdir, envURL, healthURL string) string {
 	if isUnixAgentOS(agentOS) && looksLikeWindowsShellCmd(rawCmd) {
 		port := project.ExtractURLPort(envURL)
@@ -172,5 +228,26 @@ func ResolveTestCmdForAgent(kind, rawCmd, agentOS, workdir, envURL, healthURL st
 		}
 		return BuildPOSIXTestStartCmd(port, workdir)
 	}
-	return normalizePTYCommand(strings.ReplaceAll(rawCmd, "{{workdir}}", workdir))
+	resolved := normalizePTYCommand(strings.ReplaceAll(rawCmd, "{{workdir}}", workdir))
+	if !isUnixAgentOS(agentOS) {
+		if exe, script, ok := extractWindowsPowerShellCommand(resolved); ok {
+			prelude := winPSUTF8Prelude
+			if kind != "stop" {
+				prelude = winPSPathPrelude
+			}
+			fullScript := prelude + script
+			wrapped := fmt.Sprintf("chcp 65001 >nul && %s -NoProfile -EncodedCommand %s", exe, encodePowerShellUTF16LEBase64(fullScript))
+			if len(wrapped) <= 7600 {
+				return wrapped
+			}
+			// Fallback for larger multi-stack scripts (e.g., auto template): UTF-8 Base64 is half the size
+			// of UTF-16LE and remains 100% pure ASCII so cmd.exe GBK(936) never corrupts Chinese paths.
+			utf8B64 := base64.StdEncoding.EncodeToString([]byte(fullScript))
+			compact := fmt.Sprintf(`chcp 65001 >nul && %s -NoProfile -Command "Invoke-Expression ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')))"`, exe, utf8B64)
+			if len(compact) <= 7800 {
+				return compact
+			}
+		}
+	}
+	return resolved
 }

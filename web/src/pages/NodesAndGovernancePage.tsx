@@ -300,6 +300,12 @@ export const NodesAndGovernancePage: React.FC = () => {
                   <div>
                     <strong>{r.name}</strong>{' '}
                     <Tag size="small" color={r.online ? 'green' : 'grey'}>{r.online ? '在线' : '离线'}</Tag>
+                    {r.is_shared && (
+                      <>
+                        {' '}
+                        <Tag size="small" color="teal" type="solid">共享测试机</Tag>
+                      </>
+                    )}
                     {user?.id && r.owner_id === user.id && (
                       <>
                         {' '}
@@ -308,6 +314,7 @@ export const NodesAndGovernancePage: React.FC = () => {
                     )}
                     <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
                       <code>{r.agent_id}</code> · {r.os}/{r.arch} · {r.remote_ip || '-'}
+                      {r.public_host ? ` · 对外 ${r.public_host}` : ''}
                     </div>
                   </div>
                 ),
@@ -385,6 +392,47 @@ export const NodesAndGovernancePage: React.FC = () => {
                   />
                 ),
               },
+              ...(isAdmin
+                ? [
+                    {
+                      title: '共享测试机',
+                      render: (_: unknown, r: AgentNode) => (
+                        <Space vertical align="start" spacing={4}>
+                          <Switch
+                            checked={Boolean(r.is_shared)}
+                            onChange={(v) =>
+                              v1Api
+                                .updateAgent(r.agent_id, { is_shared: v })
+                                .then(() => {
+                                  Toast.success(v ? '已设为团队共享测试机（全员项目可选用）' : '已取消共享测试机标识');
+                                  loadAll();
+                                })
+                            }
+                          />
+                          {r.is_shared && (
+                            <Input
+                              size="small"
+                              style={{ width: 148 }}
+                              defaultValue={r.public_host || ''}
+                              placeholder="对外 IP/域名 (如 64.83.14.102)"
+                              onBlur={(e) => {
+                                const val = e.target.value.trim();
+                                if (val !== (r.public_host || '')) {
+                                  v1Api
+                                    .updateAgent(r.agent_id, { public_host: val })
+                                    .then(() => {
+                                      Toast.success('已更新对外访问地址');
+                                      loadAll();
+                                    });
+                                }
+                              }}
+                            />
+                          )}
+                        </Space>
+                      ),
+                    },
+                  ]
+                : []),
               {
                 title: 'API 兜底',
                 render: (_, r) => (

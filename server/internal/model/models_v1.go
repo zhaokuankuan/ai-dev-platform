@@ -203,6 +203,8 @@ type AgentNode struct {
 	Online            bool       `gorm:"not null;default:false" json:"online"`
 	Enabled           bool       `gorm:"not null;default:true" json:"enabled"`
 	RemoteOnly        bool       `gorm:"not null;default:false" json:"remote_only"`
+	IsShared          bool       `gorm:"not null;default:false" json:"is_shared"`
+	PublicHost        string     `gorm:"size:128" json:"public_host"`
 	MaxConcurrency    int        `gorm:"not null;default:3" json:"max_concurrency"`
 	MinFreeMemGB      float64    `gorm:"not null;default:2" json:"min_free_mem_gb"`
 	QuotaThresholdPct int        `gorm:"not null;default:90" json:"quota_threshold_pct"`

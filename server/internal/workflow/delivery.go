@@ -401,10 +401,10 @@ func (s *Service) EnsureWorktreeMergedForTesting(tenantID, userID uint64, userNa
 		}
 	}
 	target := s.ResolveWorkspaceForUser(tenantID, userID, &proj, reqPtr, "")
-	// When developer works on their own distributed workspace while a separate shared test node exists,
-	// push to remote origin so the test node can pull the merged code cleanly.
+	// When a separate shared test node is configured alongside a remote Git repo, always push merged commits
+	// to origin so the shared test node pulls the latest code cleanly on restart.
 	shouldPush := target.AutoPushGit && strings.TrimSpace(proj.GitURL) != ""
-	if !shouldPush && target.FromUserWorkspace && strings.TrimSpace(proj.GitURL) != "" &&
+	if !shouldPush && strings.TrimSpace(proj.GitURL) != "" &&
 		strings.TrimSpace(proj.PreferredAgentID) != "" && target.AgentID != strings.TrimSpace(proj.PreferredAgentID) {
 		shouldPush = true
 	}
@@ -567,6 +567,9 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 	var err error
 	if strings.TrimSpace(proj.PreferredAgentID) != "" {
 		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+		if err == nil && agentID != "" {
+			probeWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+		}
 	} else if userID > 0 || reqPtr != nil {
 		var target ExecTarget
 		target, _, err = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", proj.TestSessionName)
@@ -576,6 +579,9 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 		}
 	} else {
 		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
+		if err == nil && agentID != "" {
+			probeWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+		}
 	}
 	if err != nil || agentID == "" {
 		if err != nil {
@@ -742,6 +748,9 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
 	if strings.TrimSpace(proj.PreferredAgentID) != "" {
 		agentID, existingSess, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+		if err == nil && agentID != "" {
+			testWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+		}
 	} else {
 		var target ExecTarget
 		target, existingSess, err = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", sessName)

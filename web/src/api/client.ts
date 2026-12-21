@@ -155,6 +155,8 @@ export interface ProjectItem {
   preferred_agent_id?: string;
   preferred_agent_name?: string;
   preferred_agent_online?: boolean;
+  preferred_agent_shared?: boolean;
+  preferred_agent_public_host?: string;
   my_workspace_agent_id?: string;
   my_workspace_agent_name?: string;
   my_workspace_agent_online?: boolean;
@@ -177,6 +179,7 @@ export interface ProjectItem {
   test_env_url?: string;
   test_health_url?: string;
   test_session_name?: string;
+  test_workdir?: string;
   test_status?: string;
   test_status_msg?: string;
   test_checked_at?: string;
@@ -1365,7 +1368,15 @@ export const api = {
     http.get<never, {
       users: { id: number; username: string; nickname: string }[];
       project_roles: { id: number; name: string; code: string }[];
-      agents: { agent_id: string; name: string; hostname: string; os: string; online: boolean }[];
+      agents: {
+        agent_id: string;
+        name: string;
+        hostname: string;
+        os: string;
+        online: boolean;
+        is_shared?: boolean;
+        public_host?: string;
+      }[];
     }>('/projects/candidate-options'),
   initProjectLocalRepo: (data: {
     project_id?: number;

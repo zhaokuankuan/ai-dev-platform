@@ -242,8 +242,10 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		ActiveEpicTitle      string `json:"active_epic_title"`
 		ActiveEpicVersion    string `json:"active_epic_version"`
 		ActiveEpicProgress   int    `json:"active_epic_progress"`
-		PreferredAgentName     string `json:"preferred_agent_name"`
-		PreferredAgentOnline   bool   `json:"preferred_agent_online"`
+		PreferredAgentName       string `json:"preferred_agent_name"`
+		PreferredAgentOnline     bool   `json:"preferred_agent_online"`
+		PreferredAgentShared     bool   `json:"preferred_agent_shared"`
+		PreferredAgentPublicHost string `json:"preferred_agent_public_host"`
 		MyWorkspaceAgentID     string `json:"my_workspace_agent_id"`
 		MyWorkspaceAgentName   string `json:"my_workspace_agent_name"`
 		MyWorkspaceAgentOnline bool   `json:"my_workspace_agent_online"`
@@ -258,8 +260,10 @@ func (h *Handler) ListProjects(c *gin.Context) {
 	}
 	userNames := h.loadUserNames(p.User.TenantID)
 	var agentNodes []model.AgentNode
-	_ = h.db.Select("agent_id, name, hostname").Where("tenant_id = ?", p.User.TenantID).Find(&agentNodes).Error
+	_ = h.db.Select("agent_id, name, hostname, is_shared, public_host").Where("tenant_id = ?", p.User.TenantID).Find(&agentNodes).Error
 	agentNameMap := map[string]string{}
+	agentSharedMap := map[string]bool{}
+	agentPublicHostMap := map[string]string{}
 	for _, an := range agentNodes {
 		lbl := strings.TrimSpace(an.Name)
 		if lbl == "" {
@@ -269,6 +273,8 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			lbl = an.AgentID
 		}
 		agentNameMap[an.AgentID] = lbl
+		agentSharedMap[an.AgentID] = an.IsShared
+		agentPublicHostMap[an.AgentID] = strings.TrimSpace(an.PublicHost)
 	}
 	var myWorkspaces []model.ProjectWorkspace
 	_ = h.db.Where("tenant_id = ? AND user_id = ?", p.User.TenantID, p.User.ID).Find(&myWorkspaces).Error
@@ -349,8 +355,10 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			ActiveEpicTitle:        epicTitle,
 			ActiveEpicVersion:      epicVer,
 			ActiveEpicProgress:     epicProg,
-			PreferredAgentName:     agentNameMap[proj.PreferredAgentID],
-			PreferredAgentOnline:   agentOnline,
+			PreferredAgentName:       agentNameMap[proj.PreferredAgentID],
+			PreferredAgentOnline:     agentOnline,
+			PreferredAgentShared:     agentSharedMap[proj.PreferredAgentID],
+			PreferredAgentPublicHost: agentPublicHostMap[proj.PreferredAgentID],
 			MyWorkspaceAgentID:     myWS.AgentID,
 			MyWorkspaceAgentName:   agentNameMap[myWS.AgentID],
 			MyWorkspaceAgentOnline: myWSAgentOnline,
@@ -416,6 +424,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		TestEnvURL              string            `json:"test_env_url"`
 		TestHealthURL           string            `json:"test_health_url"`
 		TestSessionName         string            `json:"test_session_name"`
+		TestWorkdir             string            `json:"test_workdir"`
 		GitBranchIsolate        *bool             `json:"git_branch_isolate"`
 		ConcurrencyMode         string            `json:"concurrency_mode"`
 		MaxConcurrentRuns       int               `json:"max_concurrent_runs"`
@@ -546,6 +555,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		TestEnvURL:              strings.TrimSpace(req.TestEnvURL),
 		TestHealthURL:           strings.TrimSpace(req.TestHealthURL),
 		TestSessionName:         strings.TrimSpace(req.TestSessionName),
+		TestWorkdir:             strings.TrimSpace(req.TestWorkdir),
 		TestStatus:              "unknown",
 		GitBranchIsolate:        gitBranchIsolate,
 		ConcurrencyMode:         concMode,
@@ -779,6 +789,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		TestEnvURL         *string `json:"test_env_url"`
 		TestHealthURL      *string `json:"test_health_url"`
 		TestSessionName    *string `json:"test_session_name"`
+		TestWorkdir        *string `json:"test_workdir"`
 		GitBranchIsolate   *bool   `json:"git_branch_isolate"`
 		ConcurrencyMode    *string `json:"concurrency_mode"`
 		MaxConcurrentRuns  *int    `json:"max_concurrent_runs"`
@@ -891,6 +902,9 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.TestSessionName != nil {
 		proj.TestSessionName = strings.TrimSpace(*req.TestSessionName)
+	}
+	if req.TestWorkdir != nil {
+		proj.TestWorkdir = strings.TrimSpace(*req.TestWorkdir)
 	}
 	if req.GitBranchIsolate != nil {
 		proj.GitBranchIsolate = *req.GitBranchIsolate
@@ -1536,9 +1550,9 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 	var nodes []model.AgentNode
 	nodeQ := h.db.Where("tenant_id = ? AND enabled = ?", p.User.TenantID, true)
 	if !p.IsSystemAdmin {
-		nodeQ = nodeQ.Where("owner_id = ?", p.User.ID)
+		nodeQ = nodeQ.Where("owner_id = ? OR is_shared = ?", p.User.ID, true)
 	}
-	_ = nodeQ.Order("id ASC").Find(&nodes).Error
+	_ = nodeQ.Order("is_shared DESC, id ASC").Find(&nodes).Error
 	userMap := make(map[uint64]model.User, len(users))
 	for _, u := range users {
 		userMap[u.ID] = u
@@ -1552,6 +1566,8 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 		OwnerUsername string `json:"owner_username"`
 		OwnerNickname string `json:"owner_nickname"`
 		Online        bool   `json:"online"`
+		IsShared      bool   `json:"is_shared"`
+		PublicHost    string `json:"public_host"`
 	}
 	aOpts := make([]agentOpt, 0, len(nodes))
 	for _, n := range nodes {
@@ -1569,6 +1585,8 @@ func (h *Handler) CandidateOptions(c *gin.Context) {
 			OwnerUsername: ou.Username,
 			OwnerNickname: ou.Nickname,
 			Online:        online,
+			IsShared:      n.IsShared,
+			PublicHost:    strings.TrimSpace(n.PublicHost),
 		})
 	}
 

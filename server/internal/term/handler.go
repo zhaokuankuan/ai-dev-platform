@@ -437,14 +437,19 @@ func (h *Handler) listAgents(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var nodes []model.AgentNode
 	q := h.db.Where("tenant_id = ?", p.User.TenantID)
+	includeShared := c.Query("include_shared") == "1" || strings.EqualFold(c.Query("include_shared"), "true")
 	if !canManageAllNodes(p) {
-		q = q.Where("owner_id = ?", p.User.ID)
+		if includeShared {
+			q = q.Where("owner_id = ? OR is_shared = ?", p.User.ID, true)
+		} else {
+			q = q.Where("owner_id = ?", p.User.ID)
+		}
 	} else if oidStr := strings.TrimSpace(c.Query("owner_id")); oidStr != "" {
 		if oid, err := strconv.ParseUint(oidStr, 10, 64); err == nil && oid > 0 {
 			q = q.Where("owner_id = ?", oid)
 		}
 	}
-	_ = q.Order("online DESC, id DESC").Find(&nodes).Error
+	_ = q.Order("is_shared DESC, online DESC, id DESC").Find(&nodes).Error
 	userMap := h.loadUserMap(p.User.TenantID)
 	type agentRow struct {
 		model.AgentNode
@@ -484,6 +489,8 @@ func (h *Handler) updateAgent(c *gin.Context) {
 		OwnerID           *uint64  `json:"owner_id"`
 		Enabled           *bool    `json:"enabled"`
 		RemoteOnly        *bool    `json:"remote_only"`
+		IsShared          *bool    `json:"is_shared"`
+		PublicHost        *string  `json:"public_host"`
 		MaxConcurrency    *int     `json:"max_concurrency"`
 		MinFreeMemGB      *float64 `json:"min_free_mem_gb"`
 		QuotaThresholdPct *int     `json:"quota_threshold_pct"`
@@ -517,6 +524,24 @@ func (h *Handler) updateAgent(c *gin.Context) {
 	}
 	if req.RemoteOnly != nil {
 		node.RemoteOnly = *req.RemoteOnly
+	}
+	if req.IsShared != nil {
+		if !canManageAllNodes(p) {
+			httpx.Forbidden(c, "仅系统管理员可设置团队公共共享测试机")
+			return
+		}
+		node.IsShared = *req.IsShared
+		// 设为共享测试机时，若未显式指定 remote_only，自动开启 remote_only 防止被 AI 编码工作流误占
+		if *req.IsShared && req.RemoteOnly == nil {
+			node.RemoteOnly = true
+		}
+	}
+	if req.PublicHost != nil {
+		if !canManageAllNodes(p) {
+			httpx.Forbidden(c, "仅系统管理员可配置节点对外访问地址")
+			return
+		}
+		node.PublicHost = strings.TrimSpace(*req.PublicHost)
 	}
 	if req.MaxConcurrency != nil && *req.MaxConcurrency > 0 {
 		node.MaxConcurrency = *req.MaxConcurrency

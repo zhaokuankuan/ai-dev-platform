@@ -1,11 +1,15 @@
 package workflow
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"ai-dev-platform/server/internal/model"
+	"ai-dev-platform/server/internal/project"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
@@ -39,8 +43,8 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 		t.Fatalf("darwin codex command must not contain powershell/codex.cmd: %s", macCodex)
 	}
 
-	// Linux node translates Windows PowerShell Claude/Gemini template to POSIX bash with real-time stream-json output
-	for _, want := range []string{"--verbose", "--output-format", "stream-json", "[TOOL]"} {
+	// Linux node translates Windows PowerShell Claude/Gemini template to POSIX bash with rich real-time stream-json output
+	for _, want := range []string{"chcp 65001", "--verbose", "--output-format", "stream-json", "[TOOL]", "[THINK]", "[OUT]"} {
 		if !strings.Contains(winClaude, want) {
 			t.Fatalf("windows claude command missing %q: %s", want, winClaude)
 		}
@@ -49,7 +53,7 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 	if !strings.HasPrefix(linuxClaude, "bash -lc ") {
 		t.Fatalf("expected linux claude command to start with bash -lc, got: %s", linuxClaude)
 	}
-	for _, want := range []string{"CLAUDE_CONFIG_DIR=", "ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "gemini", "--system-prompt", "--verbose", "--output-format", "stream-json"} {
+	for _, want := range []string{"CLAUDE_CONFIG_DIR=", "ANTHROPIC_BASE_URL=", "ANTHROPIC_AUTH_TOKEN=", "gemini", "--system-prompt", "--verbose", "--output-format", "stream-json", "[THINK]", "[OUT]"} {
 		if !strings.Contains(linuxClaude, want) {
 			t.Fatalf("linux claude command missing %q: %s", want, linuxClaude)
 		}
@@ -62,13 +66,65 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 	}
 }
 
+func decodeUTF16LEBase64(t *testing.T, b64 string) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("decode base64 failed: %v", err)
+	}
+	if len(raw)%2 != 0 {
+		t.Fatalf("expected even UTF-16LE byte length, got %d", len(raw))
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
+	}
+	return string(utf16.Decode(u16))
+}
+
 func TestResolveTestCmdForAgent(t *testing.T) {
-	winStart := `powershell -NoProfile -Command "$port=9001; Get-NetTCPConnection -LocalPort $port; Start-Process java"`
+	winStart := `chcp 65001 >nul && powershell -NoProfile -Command "$wd='{{workdir}}'; $port=9001; Get-NetTCPConnection -LocalPort $port; Start-Process java"`
 	winStop := `powershell -NoProfile -Command "$port=9001; Get-NetTCPConnection -LocalPort $port"`
 
-	// Windows node keeps PowerShell command with {{workdir}} replaced
-	if got := ResolveTestCmdForAgent("start", winStart, "windows", `E:\git\app`, "http://127.0.0.1:9001", ""); !strings.Contains(got, "powershell") {
-		t.Fatalf("expected windows test start cmd to remain powershell, got: %s", got)
+	// Windows node encodes PowerShell command as pure-ASCII UTF-16LE -EncodedCommand so Chinese paths
+	// (e.g. D:\漏扫代码) survive cmd.exe GBK(936) codepages and auto-refreshes PATH for Go/Node.
+	gotWin := ResolveTestCmdForAgent("start", winStart, "windows", `D:\漏扫代码`, "http://127.0.0.1:9001", "")
+	if !strings.HasPrefix(gotWin, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ") {
+		t.Fatalf("expected windows test start cmd to use -EncodedCommand, got: %s", gotWin)
+	}
+	for i := 0; i < len(gotWin); i++ {
+		if gotWin[i] >= 128 {
+			t.Fatalf("expected pure-ASCII cmd line to avoid cmd.exe GBK mangling, found non-ASCII byte at %d in: %s", i, gotWin)
+		}
+	}
+	b64Part := strings.TrimPrefix(gotWin, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ")
+	decoded := decodeUTF16LEBase64(t, b64Part)
+	for _, want := range []string{`D:\漏扫代码`, `C:\Program Files\Go\bin`, `GetEnvironmentVariable('Path','Machine')`, `Start-Process java`} {
+		if !strings.Contains(decoded, want) {
+			t.Fatalf("decoded windows test start script missing %q: %s", want, decoded)
+		}
+	}
+
+	// Windows stop command also uses -EncodedCommand cleanly without PATH bloat
+	gotStop := ResolveTestCmdForAgent("stop", winStop, "windows", `D:\漏扫代码`, "http://127.0.0.1:9001", "")
+	if !strings.HasPrefix(gotStop, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ") {
+		t.Fatalf("expected windows test stop cmd to use -EncodedCommand, got: %s", gotStop)
+	}
+
+	// Every built-in stack template must wrap cleanly into a pure-ASCII command under Windows cmd.exe 8191-char limit
+	for _, tpl := range project.BuildStackTemplates(9000, 5173) {
+		got := ResolveTestCmdForAgent("start", tpl.TestStartCmd, "windows", `D:\漏扫代码`, tpl.TestEnvURL, tpl.TestHealthURL)
+		if !strings.HasPrefix(got, "chcp 65001 >nul && powershell -NoProfile ") {
+			t.Fatalf("stack %s did not wrap cleanly (len=%d): %s", tpl.Key, len(got), got[:min(120, len(got))])
+		}
+		for i := 0; i < len(got); i++ {
+			if got[i] >= 128 {
+				t.Fatalf("stack %s contains non-ASCII byte at %d (would be corrupted by cmd.exe GBK): len=%d", tpl.Key, i, len(got))
+			}
+		}
+		if len(got) > 7800 {
+			t.Fatalf("stack %s wrapped command too long for cmd.exe: %d", tpl.Key, len(got))
+		}
 	}
 
 	// macOS node auto-adapts Windows PowerShell start/stop commands to POSIX lsof/nohup with extracted port
@@ -80,6 +136,54 @@ func TestResolveTestCmdForAgent(t *testing.T) {
 	macStop := ResolveTestCmdForAgent("stop", winStop, "darwin", "/Users/dev/6cloud", "http://127.0.0.1:9002", "")
 	if !strings.HasPrefix(macStop, "bash -lc ") || !strings.Contains(macStop, "lsof -tiTCP:9002") || !strings.Contains(macStop, "kill -9") {
 		t.Fatalf("unexpected darwin test stop cmd: %s", macStop)
+	}
+}
+
+func TestResolveWorkdirForAgentPrefersBoundWorkspace(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Project{}, &model.ProjectWorkspace{}, &model.AgentNode{}); err != nil {
+		t.Fatalf("automigrate: %v", err)
+	}
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", LocalWorkdir: `E:\git\LIZI`}
+	db.Create(&proj)
+	db.Create(&model.ProjectWorkspace{
+		TenantID:     1,
+		ProjectID:    proj.ID,
+		UserID:       5,
+		AgentID:      "ag-lihanchen",
+		LocalWorkdir: `D:\漏扫代码`,
+	})
+	db.Create(&model.AgentNode{
+		TenantID:   1,
+		AgentID:    "ag-cloud-test",
+		Name:       "云端共享测试机",
+		OS:         "linux",
+		IsShared:   true,
+		RemoteOnly: true,
+		PublicHost: "64.83.14.102",
+	})
+	svc := NewService(db, nil)
+	if got := svc.resolveTestWorkdirForAgent(1, &proj, "ag-lihanchen"); got != `D:\漏扫代码` {
+		t.Fatalf("expected bound workspace D:\\漏扫代码, got %q", got)
+	}
+	if got := svc.resolveTestWorkdirForAgent(1, &proj, "ag-cloud-test"); got != "/opt/ai-dev-platform/test-workspaces/p1-lizi" {
+		t.Fatalf("expected auto linux test workdir for windows project, got %q", got)
+	}
+	proj.TestWorkdir = "/srv/custom-lizi"
+	if got := svc.resolveTestWorkdirForAgent(1, &proj, "ag-cloud-test"); got != "/srv/custom-lizi" {
+		t.Fatalf("expected explicit test_workdir /srv/custom-lizi, got %q", got)
+	}
+	if !svc.isSharedTestOnlyNode(1, "ag-cloud-test") {
+		t.Fatalf("expected ag-cloud-test to be detected as shared test-only node")
+	}
+	// Shared test-only node must not hijack AI coding workspace resolution
+	proj.PreferredAgentID = "ag-cloud-test"
+	wsTarget := svc.ResolveWorkspaceForUser(1, 1, &proj, nil, "")
+	if wsTarget.AgentID == "ag-cloud-test" {
+		t.Fatalf("expected AI dev workspace resolution to skip shared test-only node, got %q", wsTarget.AgentID)
 	}
 }
 

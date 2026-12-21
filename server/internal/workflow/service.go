@@ -1027,7 +1027,7 @@ func DefaultLaunchCmdForTool(cliTool string) string {
 	case "agy":
 		return `chcp 65001 >nul && powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q=[string][char]34; $bq='\'+$q; $txt=$u.GetString([Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); Write-Host ('[AGY] Start req #'+$env:AIDEV_REQ_ID+' model='+$env:AIDEV_MODEL+' effort='+$env:AIDEV_EFFORT); $a=@('--dangerously-skip-permissions','--disable-slash-commands','--output-format','stream-json'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('--effort',$env:AIDEV_EFFORT)}; $tmp=''; if($txt.Length -gt 12000){$tmp=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllText($tmp,$txt,$u); $a+=@('--add-dir',$env:TEMP,'-p',('Read and strictly execute the task instructions in file: '+$tmp))} else {$a+=@('-p',$txt.Replace($q,$bq))}; & agy.exe @a | ForEach-Object { $l=$_; try { $o=$l|ConvertFrom-Json; if($o.event -eq 'init'){ Write-Host ('[AGY] Connected model='+$o.init.model+' cwd='+$o.init.cwd) } elseif($o.event -eq 'step_update'){ $s=$o.step_update; if($s.step_type -eq 'tool' -and $s.state -eq 'ACTIVE'){ $arg=''; if($s.tool_info -and $s.tool_info.parameters){ $p=$s.tool_info.parameters; $arg=($p.CommandLine,$p.TargetFile,$p.Path,$p.AbsolutePath,$p.Query | Where-Object {$_} | Select-Object -First 1); if($arg -and $arg.Length -gt 100){$arg=$arg.Substring(0,100)+'...'} }; Write-Host ('[TOOL #'+$s.step_index+'] '+$s.tool_name+' '+$arg) } elseif($s.step_type -eq 'tool' -and $s.state -eq 'DONE'){ Write-Host ('[TOOL #'+$s.step_index+'] done ('+[math]::Round([double]$s.duration_seconds,1)+'s)') } elseif($s.step_type -eq 'agent_response' -and $s.text_delta){ Write-Host -NoNewline $s.text_delta } } elseif($o.event -eq 'result'){ $r=$o.result; Write-Host ''; Write-Host ('[AGY] Done status='+$r.status+' duration='+[math]::Round([double]$r.duration_seconds,1)+'s turns='+$r.num_turns+' tokens='+$r.usage.total_tokens) } } catch { if($l){Write-Host $l} } }; if($tmp){Remove-Item $tmp -ErrorAction SilentlyContinue}"`
 	case "claude":
-		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $claudeBin=(Get-Command claude.cmd,claude.exe,claude -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $claudeBin){ Write-Error '[ERR] 本机未检测到 claude CLI，请先安装 @anthropic-ai/claude-code 并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; Write-Host ('[AI] 启动 Claude/Gemini CLI req=#'+$env:AIDEV_REQ_ID+' model='+$env:AIDEV_MODEL+' effort='+$env:AIDEV_EFFORT); $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence','--verbose','--output-format','stream-json'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_MODEL -and $env:AIDEV_MODEL -match 'gemini'){$a+=@('--system-prompt','You are a senior full-stack software engineer working autonomously in a local git repository. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.')}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; $cfgDir=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $cfgDir=Join-Path $env:TEMP ('aidev-claude-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; $env:CLAUDE_CONFIG_DIR=$cfgDir; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; if($env:AIDEV_MODEL){ $env:ANTHROPIC_DEFAULT_HAIKU_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_SONNET_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_OPUS_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_SMALL_FAST_MODEL=$env:AIDEV_MODEL }; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0' }; $ec=0; try { Get-Content -Raw -Encoding UTF8 $f | & $claudeBin.Source @a 2>&1 | ForEach-Object { $l=[string]$_; if(-not $l.Trim()){ return }; try { $o=$l | ConvertFrom-Json -ErrorAction Stop; if($o.type -eq 'system' -and $o.subtype -eq 'init'){ Write-Host ('[INIT] model='+$o.model+' cwd='+$o.cwd) } elseif($o.type -eq 'system' -and $o.subtype -eq 'api_retry'){ Write-Host ('[RETRY #'+$o.attempt+'] status='+$o.error_status+' '+$o.error) } elseif($o.type -eq 'assistant' -and $o.message -and $o.message.content){ foreach($b in $o.message.content){ if($b.type -eq 'text' -and $b.text){ Write-Host $b.text } elseif($b.type -eq 'tool_use'){ $arg=''; if($b.input){ $p=$b.input; foreach($k in @('command','file_path','path','pattern','query','url','description')){ if($p.PSObject.Properties[$k] -and $p.$k){ $arg=[string]$p.$k; break } } }; $arg=$arg -replace '[\r\n]+',' '; if($arg.Length -gt 140){ $arg=$arg.Substring(0,140)+'...' }; Write-Host ('[TOOL] '+$b.name+' '+$arg) } } } elseif($o.type -eq 'user' -and $o.message -and $o.message.content){ foreach($b in $o.message.content){ if($b.type -eq 'tool_result' -and $b.is_error){ $et=([string]$b.content) -replace '[\r\n]+',' '; if($et.Length -gt 180){$et=$et.Substring(0,180)+'...'}; Write-Host ('[TOOL ERR] '+$et) } } } elseif($o.type -eq 'result'){ $sec=0; if($o.duration_ms){$sec=[math]::Round([double]$o.duration_ms/1000,1)}; Write-Host ('[DONE] status='+$o.subtype+' turns='+$o.num_turns+' duration='+$sec+'s'); if($o.is_error -and $o.result){ Write-Host ('[ERR] '+$o.result) } } } catch { if($l -notmatch 'unrecognized_model'){ Write-Host $l } } }; $ec=$LASTEXITCODE } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($cfgDir){ Remove-Item -Recurse -Force $cfgDir -ErrorAction SilentlyContinue } }; exit $ec"`
+		return `chcp 65001 >nul && powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $e=[char]27; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $claudeBin=(Get-Command claude.cmd,claude.exe,claude -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $claudeBin){ Write-Error '[ERR] 本机未检测到 claude CLI，请先安装 @anthropic-ai/claude-code 并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; Write-Host ($e+'[33m[AI] 启动 Claude/Gemini CLI req=#'+$env:AIDEV_REQ_ID+' model='+$env:AIDEV_MODEL+' effort='+$env:AIDEV_EFFORT+$e+'[0m'); $a=@('-p','--permission-mode','bypassPermissions','--no-session-persistence','--verbose','--output-format','stream-json'); if($env:AIDEV_MODEL){$a+=@('--model',$env:AIDEV_MODEL)}; if($env:AIDEV_MODEL -and $env:AIDEV_MODEL -match 'gemini'){$a+=@('--system-prompt','You are a senior full-stack software engineer working autonomously in a local git repository. Before major phases (exploration, design, editing, testing, fixing), emit a brief 1-sentence Chinese progress note explaining what you found and what you are doing next. Use the provided tools to read code, implement changes cleanly, run automated tests, and report results via the platform MCP HTTP API.')}; if($env:AIDEV_EFFORT){$ef=$env:AIDEV_EFFORT; if($ef -eq 'xhigh'){$ef='max'}; $a+=@('--effort',$ef)}; $cfgDir=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $cfgDir=Join-Path $env:TEMP ('aidev-claude-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null; $env:CLAUDE_CONFIG_DIR=$cfgDir; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $b=$env:AIDEV_BASE_URL -replace '/v1/?$',''; $env:ANTHROPIC_BASE_URL=$b; $env:ANTHROPIC_AUTH_TOKEN=$env:AIDEV_API_KEY; $env:ANTHROPIC_API_KEY=''; if($env:AIDEV_MODEL){ $env:ANTHROPIC_DEFAULT_HAIKU_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_SONNET_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_DEFAULT_OPUS_MODEL=$env:AIDEV_MODEL; $env:ANTHROPIC_SMALL_FAST_MODEL=$env:AIDEV_MODEL }; $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1'; $env:CLAUDE_CODE_ATTRIBUTION_HEADER='0' }; $tools=@{}; $lastTxt=''; $ec=0; try { Get-Content -Raw -Encoding UTF8 $f | & $claudeBin.Source @a 2>&1 | ForEach-Object { $l=[string]$_; if(-not $l.Trim()){ return }; try { $o=$l | ConvertFrom-Json -ErrorAction Stop; if($o.type -eq 'system' -and $o.subtype -eq 'init'){ Write-Host ($e+'[36m[INIT] model='+$o.model+' cwd='+$o.cwd+$e+'[0m') } elseif($o.type -eq 'system' -and $o.subtype -eq 'api_retry'){ Write-Host ($e+'[33m[RETRY #'+$o.attempt+'] status='+$o.error_status+' '+$o.error+$e+'[0m') } elseif($o.type -eq 'assistant' -and $o.message -and $o.message.content){ foreach($b in $o.message.content){ if($b.type -eq 'thinking' -and $b.thinking){ $th=([string]$b.thinking).Trim() -replace '(\r?\n){3,}',[Environment]::NewLine; if($th.Length -gt 600){ $th=$th.Substring(0,600)+'...' }; Write-Host ($e+'[90m[THINK] '+$th+$e+'[0m') } elseif($b.type -eq 'text' -and $b.text){ $tx=([string]$b.text).Trim(); if($tx){ $lastTxt=$tx; Write-Host ($e+'[32m[AI]'+$e+'[0m '+$tx) } } elseif($b.type -eq 'tool_use'){ if($b.id){ $tools[[string]$b.id]=[string]$b.name }; $arg=''; if($b.input){ $p=$b.input; foreach($k in @('command','file_path','path','pattern','query','url','description')){ if($p.PSObject.Properties[$k] -and $p.$k){ $arg=[string]$p.$k; break } } }; $arg=$arg -replace '[\r\n]+',' '; if($arg.Length -gt 180){ $arg=$arg.Substring(0,180)+'...' }; Write-Host ($e+'[36m[TOOL] '+$b.name+$e+'[0m '+$arg) } } } elseif($o.type -eq 'user' -and $o.message -and $o.message.content){ foreach($b in $o.message.content){ if($b.type -eq 'tool_result'){ $tn=''; if($b.tool_use_id -and $tools.ContainsKey([string]$b.tool_use_id)){ $tn=$tools[[string]$b.tool_use_id] }; $txt=''; if($b.content -is [string]){ $txt=$b.content } elseif($b.content){ $parts=@(); foreach($c in @($b.content)){ if($c -is [string]){ $parts+=$c } elseif($c.text){ $parts+=[string]$c.text } }; $txt=($parts -join [Environment]::NewLine) }; $txt=$txt.Trim(); $ls=@(); if($txt){ $ls=@($txt -split '\r?\n') }; if($b.is_error){ $et=($ls | Select-Object -First 8) -join [Environment]::NewLine; if($et.Length -gt 600){ $et=$et.Substring(0,600)+'...' }; Write-Host ($e+'[31m[ERR '+$tn+'] '+$et+$e+'[0m') } elseif($tn -match '^(Read|Glob|Grep|LS)$'){ Write-Host ($e+'[90m  [OK] '+$tn+' ('+$ls.Count+' 行, '+$txt.Length+' 字符)'+$e+'[0m') } elseif($tn -match '^(Write|Edit|MultiEdit|NotebookEdit)$'){ $fl=''; if($ls.Count -gt 0){ $fl=$ls[0] }; if($fl.Length -gt 160){ $fl=$fl.Substring(0,160)+'...' }; Write-Host ($e+'[32m  [OK] '+$fl+$e+'[0m') } else{ if(-not $txt){ Write-Host ($e+'[90m  [OUT] (无输出)'+$e+'[0m') } else { if($ls.Count -le 12){ $show=$ls -join [Environment]::NewLine } else { $show=(($ls | Select-Object -First 6) + @('  ... (省略 '+($ls.Count-12)+' 行) ...') + ($ls | Select-Object -Last 6)) -join [Environment]::NewLine }; if($show.Length -gt 1000){ $show=$show.Substring(0,1000)+'...' }; Write-Host ($e+'[90m  [OUT] '+$show+$e+'[0m') } } } } } elseif($o.type -eq 'result'){ $sec=0; if($o.duration_ms){$sec=[math]::Round([double]$o.duration_ms/1000,1)}; $tok=''; if($o.usage){ $tok=' tokens=in:'+$o.usage.input_tokens+'/out:'+$o.usage.output_tokens }; Write-Host ($e+'[33m[DONE] status='+$o.subtype+' turns='+$o.num_turns+' duration='+$sec+'s'+$tok+$e+'[0m'); if($o.result){ $rs=([string]$o.result).Trim(); if($rs -and $rs -ne $lastTxt){ if($o.is_error){ Write-Host ($e+'[31m[ERR] '+$rs+$e+'[0m') } else { Write-Host ($e+'[32m[SUMMARY]'+$e+'[0m '+$rs) } } } } } catch { if($l -notmatch 'unrecognized_model'){ Write-Host $l } } }; $ec=$LASTEXITCODE } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($cfgDir){ Remove-Item -Recurse -Force $cfgDir -ErrorAction SilentlyContinue } }; exit $ec"`
 	default:
 		return `powershell -NoProfile -Command "$u=[Text.UTF8Encoding]::new($false); $OutputEncoding=$u; [Console]::OutputEncoding=$u; $q='\'+[char]34; $f=Join-Path $env:TEMP ('aidev-p-'+$env:AIDEV_WORKFLOW_RUN+'.txt'); [IO.File]::WriteAllBytes($f,[Convert]::FromBase64String($env:AIDEV_PROMPT_B64)); $codexBin=(Get-Command codex.cmd,codex.exe,codex -ErrorAction SilentlyContinue | Select-Object -First 1); if(-not $codexBin){ Write-Error '[ERR] 本机未检测到 codex CLI，请先安装并确保已加入 PATH'; Remove-Item $f -ErrorAction SilentlyContinue; exit 1 }; $a=@('exec','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check'); if($env:AIDEV_MODEL){$a+=@('-m',$env:AIDEV_MODEL)}; if($env:AIDEV_EFFORT){$a+=@('-c',('model_reasoning_effort='+$env:AIDEV_EFFORT))}; $codexHome=''; if($env:AIDEV_BASE_URL -and $env:AIDEV_API_KEY){ $baseDir=$env:LOCALAPPDATA; if(-not $baseDir){$baseDir=$env:TEMP}; $codexHome=Join-Path $baseDir ('aidev-codex-'+$env:AIDEV_WORKFLOW_RUN); New-Item -ItemType Directory -Force -Path $codexHome | Out-Null; $env:CODEX_HOME=$codexHome; Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue; $env:CODEX_API_KEY=$env:AIDEV_API_KEY; $a+=@('-c',('model_provider='+$q+'aidev_ch'+$q),'-c',('model_providers.aidev_ch.name='+$q+'AIDevChannel'+$q),'-c',('model_providers.aidev_ch.base_url='+$q+$env:AIDEV_BASE_URL+$q),'-c',('model_providers.aidev_ch.env_key='+$q+'AIDEV_API_KEY'+$q),'-c',('model_providers.aidev_ch.wire_api='+$q+'responses'+$q)) }; $a+='-'; try { Get-Content -Raw -Encoding UTF8 $f | & $codexBin.Source @a } finally { Remove-Item $f -ErrorAction SilentlyContinue; if($codexHome){ Remove-Item -Recurse -Force $codexHome -ErrorAction SilentlyContinue } }"`
 	}
@@ -1231,10 +1231,24 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 	var agentID string
 	var existingSess *model.TermSession
 	var resolveErr error
+	isSharedTestNode := strings.TrimSpace(proj.PreferredAgentID) != ""
 	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
-	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+	if isSharedTestNode {
 		agentID, existingSess, resolveErr = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+		if resolveErr == nil && agentID != "" {
+			testWorkdir = s.resolveTestWorkdirForAgent(tenantID, &proj, agentID)
+		}
 	} else {
+		// 纯本地模式（未配共享测试机且未配远端 Git）下，若当前触发者未绑定个人工作区、非项目创建者，
+		// 且已有其他成员绑定了个人工作区，直接提示配置「远端 Git + 共享测试机」避免在无代码本机空跑报错。
+		if strings.TrimSpace(proj.GitURL) == "" && userID > 0 && userID != proj.CreatedBy {
+			var myWSCnt, otherWSCnt int64
+			s.db.Model(&model.ProjectWorkspace{}).Where("tenant_id = ? AND project_id = ? AND user_id = ?", tenantID, proj.ID, userID).Count(&myWSCnt)
+			s.db.Model(&model.ProjectWorkspace{}).Where("tenant_id = ? AND project_id = ? AND user_id != ?", tenantID, proj.ID, userID).Count(&otherWSCnt)
+			if myWSCnt == 0 && otherWSCnt > 0 {
+				return nil, errors.New("该项目未配置远端 Git 与共享测试机（当前为纯本地开发模式），您本机暂无项目代码；请由管理员在项目设置中配置「远端 Git + 共享测试机」，或由代码所在开发者启动测试环境")
+			}
+		}
 		var target ExecTarget
 		target, existingSess, resolveErr = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", sessName)
 		agentID = target.AgentID
@@ -1265,19 +1279,11 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 		return nil, errors.New(errMsg)
 	}
 
-	// Ensure the WebTerm session exists without killing an already-live session
-	if !hasExistingSess {
-		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, testWorkdir, "", nil); err != nil {
-			return nil, err
-		}
-		time.Sleep(350 * time.Millisecond)
-	} else if existingSess.ProjectID == 0 {
-		_ = s.db.Model(&existingSess).Update("project_id", proj.ID).Error
-	}
-
-	// Plan A: Before restarting the shared test environment, sync latest default branch from remote Git when configured.
+	// Plan 1: Before starting/restarting the test environment, clone/pull latest default branch from remote Git
+	// BEFORE creating the WebTerm PTY so fresh shared test workspaces exist and are up to date on first deploy.
+	syncNote := ""
 	if strings.TrimSpace(proj.GitURL) != "" && testWorkdir != "" && s.termHub.IsAgentOnline(agentID) {
-		ctxSync, cancelSync := context.WithTimeout(context.Background(), 25*time.Second)
+		ctxSync, cancelSync := context.WithTimeout(context.Background(), 60*time.Second)
 		rawSync, syncErr := s.termHub.CallAgentRPC(ctxSync, agentID, "git_clone_or_sync", "", map[string]any{
 			"repo_dir":       testWorkdir,
 			"git_url":        proj.GitURL,
@@ -1289,12 +1295,34 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 			var out map[string]any
 			if json.Unmarshal(rawSync, &out) == nil {
 				if msg, _ := out["message"].(string); msg != "" {
-					s.termHub.AppendOutput(tenantID, agentID, sessName, fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步：%s\r\n", msg))
+					syncNote = fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步：%s\r\n", msg)
 				}
 			}
+		} else if isSharedTestNode {
+			nowFail := time.Now()
+			errMsg := fmt.Sprintf("共享测试机拉取远端 Git 代码失败（%s）：%s", testWorkdir, syncErr.Error())
+			_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+				"test_status":     "unhealthy",
+				"test_status_msg": errMsg,
+				"test_checked_at": &nowFail,
+			}).Error
+			return nil, errors.New(errMsg)
 		} else {
-			s.termHub.AppendOutput(tenantID, agentID, sessName, fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步跳过（将直接使用当前本地代码启动）：%s\r\n", syncErr.Error()))
+			syncNote = fmt.Sprintf("\r\n[AI自动化开发平台] 远端代码同步跳过（将直接使用当前本地代码启动）：%s\r\n", syncErr.Error())
 		}
+	}
+
+	// Ensure the WebTerm session exists without killing an already-live session
+	if !hasExistingSess {
+		if _, err := s.termHub.EnsureSession(tenantID, userID, proj.ID, 0, agentID, sessName, testWorkdir, "", nil); err != nil {
+			return nil, err
+		}
+		time.Sleep(350 * time.Millisecond)
+	} else if existingSess.ProjectID == 0 {
+		_ = s.db.Model(&existingSess).Update("project_id", proj.ID).Error
+	}
+	if syncNote != "" {
+		s.termHub.AppendOutput(tenantID, agentID, sessName, syncNote)
 	}
 
 	banner := fmt.Sprintf("\r\n[AI自动化开发平台] 触发测试环境启动/重启：%s\r\n", reason)
@@ -1338,11 +1366,13 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 	}
 
 	return map[string]any{
-		"triggered":    true,
-		"agent_id":     agentID,
-		"session_name": sessName,
-		"test_env_url": strings.TrimSpace(proj.TestEnvURL),
-		"test_status":  "starting",
+		"triggered":          true,
+		"agent_id":           agentID,
+		"session_name":       sessName,
+		"test_workdir":       testWorkdir,
+		"is_shared_test_env": isSharedTestNode,
+		"test_env_url":       strings.TrimSpace(proj.TestEnvURL),
+		"test_status":        "starting",
 	}, nil
 }
 

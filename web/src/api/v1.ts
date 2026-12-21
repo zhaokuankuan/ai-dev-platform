@@ -172,6 +172,8 @@ export interface AgentNode {
   online: boolean;
   enabled: boolean;
   remote_only: boolean;
+  is_shared?: boolean;
+  public_host?: string;
   max_concurrency: number;
   min_free_mem_gb: number;
   quota_threshold_pct: number;
@@ -521,8 +523,13 @@ export const v1Api = {
   createAccessCode: (data: { remark?: string; max_bind?: number; expire_days?: number }) =>
     http.post<never, EnrollmentCode>('/term/access-codes', data),
   deleteAccessCode: (id: number) => http.delete(`/term/access-codes/${id}`),
-  listAgents: (owner_id?: number) =>
-    http.get<never, { items: AgentNode[] }>('/term/agents', { params: owner_id ? { owner_id } : undefined }),
+  listAgents: (owner_id?: number, include_shared?: boolean) =>
+    http.get<never, { items: AgentNode[] }>('/term/agents', {
+      params: {
+        ...(owner_id ? { owner_id } : {}),
+        ...(include_shared ? { include_shared: 1 } : {}),
+      },
+    }),
   updateAgent: (agentId: string, data: Partial<AgentNode>) => http.put<never, AgentNode>(`/term/agents/${agentId}`, data),
   deleteAgent: (agentId: string) => http.delete(`/term/agents/${agentId}`),
   listSessions: (agent_id?: string) => http.get<never, { items: TermSession[] }>('/term/sessions', { params: agent_id ? { agent_id } : undefined }),

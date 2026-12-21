@@ -173,9 +173,10 @@ export const ProjectsPage: React.FC = () => {
   const [branch, setBranch] = useState('main');
   const [workdir, setWorkdir] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState('');
+  const [testWorkdir, setTestWorkdir] = useState('');
   const [showTestEnvConfig, setShowTestEnvConfig] = useState(false);
   const [agentOptions, setAgentOptions] = useState<
-    { agent_id: string; name: string; hostname: string; os: string; online: boolean }[]
+    { agent_id: string; name: string; hostname: string; os: string; online: boolean; is_shared?: boolean; public_host?: string }[]
   >([]);
   const [allCandidateUsers, setAllCandidateUsers] = useState<{ id: number; username: string; nickname: string }[]>([]);
   const [allProjRoles, setAllProjRoles] = useState<{ id: number; name: string; code: string }[]>([]);
@@ -428,11 +429,28 @@ export const ProjectsPage: React.FC = () => {
     }
   };
 
+  const applyAgentHostToTestEnvUrl = useCallback(
+    (agentId: string, portOverride?: number) => {
+      const port = portOverride || testPort || extractUrlPort(testEnvUrl) || 9000;
+      const node = agentOptions.find((a) => a.agent_id === agentId);
+      const pubHost = (node?.public_host || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '').trim();
+      if (agentId && pubHost) {
+        setTestEnvUrl(`http://${pubHost}:${port}`);
+      } else if (!agentId) {
+        setTestEnvUrl(`http://127.0.0.1:${port}`);
+      }
+    },
+    [agentOptions, testPort, testEnvUrl]
+  );
+
   const openCreate = () => {
     const nextPort = recommendedPort > 0 ? recommendedPort : computeNextFreePort(allProjects, 9000);
     const defaultTpl = templates.find((t) => t.key === 'auto') || templates[0];
     const tplPort = defaultTpl?.default_port || extractUrlPort(defaultTpl?.test_env_url) || nextPort;
     const rewrite = (s?: string) => rewritePortInText(s || '', tplPort, nextPort);
+    const defaultSharedNode =
+      agentOptions.find((a) => a.is_shared && a.online) || agentOptions.find((a) => a.is_shared) || null;
+    const sharedHost = (defaultSharedNode?.public_host || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '').trim();
 
     setEditing(null);
     setShowAdvancedFlow(false);
@@ -445,7 +463,8 @@ export const ProjectsPage: React.FC = () => {
     setGitUrl('');
     setBranch('main');
     setWorkdir('');
-    setPreferredAgentId('');
+    setPreferredAgentId(defaultSharedNode ? defaultSharedNode.agent_id : '');
+    setTestWorkdir('');
     setInitMemberIds([]);
     setInitMemberRoleId(0);
     setRepoInitMsg('');
@@ -464,7 +483,13 @@ export const ProjectsPage: React.FC = () => {
     setTestSessionManual(false);
     setTestStartCmd(defaultTpl ? rewrite(defaultTpl.test_start_cmd) : '');
     setTestStopCmd(defaultTpl ? rewrite(defaultTpl.test_stop_cmd) : '');
-    setTestEnvUrl(defaultTpl ? rewrite(defaultTpl.test_env_url) : `http://127.0.0.1:${nextPort}`);
+    setTestEnvUrl(
+      sharedHost
+        ? `http://${sharedHost}:${nextPort}`
+        : defaultTpl
+          ? rewrite(defaultTpl.test_env_url)
+          : `http://127.0.0.1:${nextPort}`
+    );
     setTestHealthUrl(defaultTpl ? rewrite(defaultTpl.test_health_url) : `http://127.0.0.1:${nextPort}/`);
     setTestSessionName(`app-${nextPort}-test`);
     setGitBranchIsolate(true);
@@ -498,6 +523,7 @@ export const ProjectsPage: React.FC = () => {
     setBranch(p.default_branch || 'main');
     setWorkdir(p.local_workdir || '');
     setPreferredAgentId(p.preferred_agent_id || '');
+    setTestWorkdir(p.test_workdir || '');
     setShowTestEnvConfig(Boolean(p.test_env_url || p.test_start_cmd || p.preferred_agent_id));
     setInitMemberIds([]);
     setInitMemberRoleId(0);
@@ -569,6 +595,7 @@ export const ProjectsPage: React.FC = () => {
       test_env_url: testEnvUrl.trim(),
       test_health_url: testHealthUrl.trim(),
       test_session_name: testSessionName.trim(),
+      test_workdir: testWorkdir.trim(),
       git_branch_isolate: gitBranchIsolate,
       concurrency_mode: concurrencyMode,
       max_concurrent_runs: concurrencyMode === 'serial' ? 1 : Math.max(1, Math.min(200, Number(maxConcurrentRuns) || 50)),
@@ -1217,15 +1244,21 @@ export const ProjectsPage: React.FC = () => {
                         </Button>
                       )}
                       {r.test_env_url && (
-                        <Tooltip content={`在新标签页打开测试环境：${r.test_env_url}`}>
+                        <Tooltip
+                          content={
+                            r.preferred_agent_id
+                              ? `打开团队共享测试环境（${r.preferred_agent_name || r.preferred_agent_id} · 无需本地代码）：${r.test_env_url}`
+                              : `打开本机测试环境（仅服务所在电脑 127.0.0.1 可访问）：${r.test_env_url}`
+                          }
+                        >
                           <Button
                             size="small"
                             theme="light"
-                            type="secondary"
+                            type={r.preferred_agent_id ? 'secondary' : 'tertiary'}
                             icon={<IconExternalOpen />}
                             onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
                           >
-                            打开测试环境
+                            {r.preferred_agent_id ? '打开共享测试环境' : '打开测试环境(本机)'}
                           </Button>
                         </Tooltip>
                       )}
@@ -2143,34 +2176,53 @@ export const ProjectsPage: React.FC = () => {
                       : `当前默认分配端口 ${testPort}（避开平台 8080 端口），可直接创建或按需调整。`}
                   </Typography.Text>
                 )}
-                <div style={{ display: 'grid', gridTemplateColumns: sourceMode === 'remote_git' ? '1fr 1fr' : '1fr', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
-                    <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试服务执行节点（可选，留空走触发者本人节点）</div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>
+                      测试环境部署节点（推荐绑定共享测试机，全员无需本地代码直接验收）
+                    </div>
                     <Select
                       style={{ width: '100%' }}
                       value={preferredAgentId}
-                      onChange={(v) => setPreferredAgentId(String(v || ''))}
+                      onChange={(v) => {
+                        const nextId = String(v || '');
+                        setPreferredAgentId(nextId);
+                        applyAgentHostToTestEnvUrl(nextId);
+                      }}
                       optionList={[
-                        { value: '', label: '默认使用触发者本人在线节点' },
+                        { value: '', label: '仅触发者本机（127.0.0.1，仅本机可打开）' },
                         ...agentOptions.map((a) => ({
                           value: a.agent_id,
-                          label: `${a.name || a.hostname || a.agent_id} [${a.online ? '在线' : '离线'}]`,
+                          label: `${a.is_shared ? '[共享测试机] ' : ''}${a.name || a.hostname || a.agent_id}${a.public_host ? ` (${a.public_host})` : ''} [${a.online ? '在线' : '离线'}]`,
                         })),
                       ]}
                     />
                   </div>
-                  {sourceMode === 'remote_git' && (
-                    <div>
-                      <div style={{ fontSize: 12, marginBottom: 4 }}>公共测试机代码目录（可选，留空走研发工作区目录）</div>
-                      <Input
-                        prefix={<IconFolder />}
-                        value={workdir}
-                        onChange={setWorkdir}
-                        placeholder="如：/opt/test-apps/repo（仅固定公共测试机时需要填写）"
-                      />
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>
+                      共享测试机部署目录（可选，留空在 Linux 测试机自动隔离分配）
                     </div>
-                  )}
+                    <Input
+                      prefix={<IconFolder />}
+                      value={testWorkdir}
+                      onChange={setTestWorkdir}
+                      placeholder="留空自动分配（如 /opt/ai-dev-platform/test-workspaces/p1-app）"
+                      disabled={!preferredAgentId}
+                    />
+                  </div>
                 </div>
+                {preferredAgentId && sourceMode === 'local_only' && (
+                  <Banner
+                    type="warning"
+                    fullMode={false}
+                    description="已选择共享测试机，但当前源码模式为「仅本地目录」。多人协作时请先在上方切换为「远端 Git 协作」并填写 Git 地址，共享测试机才能自动拉取团队最新代码。"
+                  />
+                )}
+                {!preferredAgentId && (
+                  <Typography.Text type="tertiary" size="small">
+                    提示：未绑定共享测试机时，测试服务运行在触发者本地（127.0.0.1），未拉代码的测试/产品同学无法直接打开；多人协作建议上方选择「共享测试机」+ 远端 Git。
+                  </Typography.Text>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: 10 }}>
                   <div>
                     <div style={{ fontSize: 12, marginBottom: 4 }}>测试服务端口（联动）</div>

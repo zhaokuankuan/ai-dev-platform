@@ -53,6 +53,8 @@ export const ProjectReadinessBar: React.FC<Props> = ({
   const nodeReady = onlineAgents.length > 0;
   const workspaceReady = Boolean(project.my_workspace_dir || project.local_workdir);
   const testReady = Boolean(project.test_start_cmd || project.test_env_url);
+  const isSharedTestEnv = Boolean(project.preferred_agent_id);
+  const isLocalOnlyUrl = Boolean(project.test_env_url && /\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(project.test_env_url));
   const allReady = nodeReady && workspaceReady && testReady;
 
   if (allReady) {
@@ -97,7 +99,7 @@ export const ProjectReadinessBar: React.FC<Props> = ({
               }
               type="light"
             >
-              测试环境：
+              {isSharedTestEnv ? `共享测试机(${project.preferred_agent_name || project.preferred_agent_id})：` : '测试环境：'}
               {project.test_status === 'healthy'
                 ? '运行中'
                 : project.test_status === 'starting'
@@ -106,6 +108,11 @@ export const ProjectReadinessBar: React.FC<Props> = ({
                     ? '待重启'
                     : '已配置'}
             </Tag>
+            {!isSharedTestEnv && isLocalOnlyUrl && (
+              <Tooltip content="当前测试地址为 127.0.0.1（仅启动服务的电脑本机可打开）；如需让团队全员免拉代码直接验收，请在项目设置中绑定「共享测试机 + 远端 Git」。">
+                <Tag size="small" color="amber" type="light">仅本机可访问</Tag>
+              </Tooltip>
+            )}
           </Space>
           <Space spacing={4} wrap>
             {project.test_env_url && (
@@ -260,22 +267,62 @@ export const ProjectReadinessBar: React.FC<Props> = ({
             }}
           >
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                 <IconPlay size="small" style={{ color: testReady ? '#10b981' : '#6b7280' }} />
-                <span>③ 自动化测试环境</span>
-                <Tag size="small" color={testReady ? 'green' : 'grey'} type="light">
-                  {testReady ? '已配置' : '可选'}
+                <span>③ {isSharedTestEnv ? '共享测试环境' : '自动化测试环境'}</span>
+                <Tag size="small" color={isSharedTestEnv && project.preferred_agent_online ? 'green' : testReady ? 'cyan' : 'grey'} type="light">
+                  {isSharedTestEnv
+                    ? project.preferred_agent_online
+                      ? '共享机在线 · 免本地代码'
+                      : '共享机离线'
+                    : testReady
+                      ? '已配置'
+                      : '可选'}
                 </Tag>
               </div>
               <Typography.Text type="tertiary" size="small" ellipsis={{ showTooltip: true }} style={{ display: 'block', marginTop: 2 }}>
                 {project.test_env_url || (testReady ? '已配置启动脚本' : '配置后支持开发完自动启测试')}
               </Typography.Text>
             </div>
-            {!testReady && onOpenProjectSettings && (
-              <Button size="small" theme="borderless" icon={<IconSetting />} onClick={onOpenProjectSettings}>
-                配置
-              </Button>
-            )}
+            <Space spacing={4}>
+              {isSharedTestEnv && project.test_env_url && (
+                <Button
+                  size="small"
+                  theme="light"
+                  type="secondary"
+                  icon={<IconExternalOpen />}
+                  onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
+                >
+                  打开
+                </Button>
+              )}
+              {isSharedTestEnv && project.test_start_cmd && (
+                <Button
+                  size="small"
+                  theme="borderless"
+                  type="primary"
+                  icon={<IconPlay />}
+                  loading={startingTest}
+                  onClick={async () => {
+                    setStartingTest(true);
+                    try {
+                      const res = await api.deployTestEnv(project.id, undefined, '共享测试环境一键启动/重启');
+                      Toast.success(`已触发共享测试环境启动/重启（会话 ${res.session_name}）`);
+                      onWorkspaceChanged?.();
+                    } finally {
+                      setStartingTest(false);
+                    }
+                  }}
+                >
+                  启动
+                </Button>
+              )}
+              {!testReady && onOpenProjectSettings && (
+                <Button size="small" theme="borderless" icon={<IconSetting />} onClick={onOpenProjectSettings}>
+                  配置
+                </Button>
+              )}
+            </Space>
           </div>
         </div>
       </div>

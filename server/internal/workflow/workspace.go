@@ -262,12 +262,95 @@ func (s *Service) ResolveWorkspaceForUser(tenantID, actorUserID uint64, proj *mo
 
 	target.Workdir = strings.TrimSpace(proj.LocalWorkdir)
 	pref := strings.TrimSpace(proj.PreferredAgentID)
-	if isAdmin {
-		target.AgentID = pref
-	} else if pref != "" && s.IsAgentOwnedBy(tenantID, effectiveUID, pref) {
-		target.AgentID = pref
+	// 若项目绑定的是公共共享测试专用节点（is_shared / remote_only），AI 编码开发不落到该测试机，仍走开发者本机在线节点
+	if pref != "" && !s.isSharedTestOnlyNode(tenantID, pref) {
+		if isAdmin {
+			target.AgentID = pref
+		} else if s.IsAgentOwnedBy(tenantID, effectiveUID, pref) {
+			target.AgentID = pref
+		}
 	}
 	return target
+}
+
+// isSharedTestOnlyNode 判断节点是否为团队共享测试专用机（is_shared 或 remote_only），
+// 此类节点专用于共享测试部署，不应被 AI 编码工作流自动占用。
+func (s *Service) isSharedTestOnlyNode(tenantID uint64, agentID string) bool {
+	agentID = strings.TrimSpace(agentID)
+	if s == nil || s.db == nil || agentID == "" {
+		return false
+	}
+	var node model.AgentNode
+	if s.db.Select("is_shared, remote_only").Where("tenant_id = ? AND agent_id = ?", tenantID, agentID).First(&node).Error != nil {
+		return false
+	}
+	return node.IsShared || node.RemoteOnly
+}
+
+func looksLikeWindowsDrivePath(p string) bool {
+	p = strings.TrimSpace(p)
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
+}
+
+// resolveTestWorkdirForAgent 解析共享测试机/指定节点上的测试部署目录：
+// 1) 优先使用项目显式配置的 TestWorkdir；
+// 2) 其次反查 project_workspaces 中该节点绑定的专属目录；
+// 3) 若目标节点是 Linux/macOS 且项目默认目录为空或为 Windows 盘符路径，自动分配隔离测试目录避免跨系统路径冲突；
+// 4) 兜底回退项目 LocalWorkdir。
+func (s *Service) resolveTestWorkdirForAgent(tenantID uint64, proj *model.Project, agentID string) string {
+	if proj == nil {
+		return ""
+	}
+	if tw := strings.TrimSpace(proj.TestWorkdir); tw != "" {
+		return tw
+	}
+	fallback := strings.TrimSpace(proj.LocalWorkdir)
+	agentID = strings.TrimSpace(agentID)
+	if s != nil && s.db != nil && agentID != "" {
+		var ws model.ProjectWorkspace
+		if s.db.Where("tenant_id = ? AND project_id = ? AND agent_id = ?", tenantID, proj.ID, agentID).
+			Order("updated_at DESC").First(&ws).Error == nil && strings.TrimSpace(ws.LocalWorkdir) != "" {
+			return strings.TrimSpace(ws.LocalWorkdir)
+		}
+		agentOS := strings.ToLower(strings.TrimSpace(s.lookupAgentOS(tenantID, agentID)))
+		if isUnixAgentOS(agentOS) && (fallback == "" || looksLikeWindowsDrivePath(fallback)) {
+			slug := sanitizeDirSlug(proj.Code)
+			if slug == "" {
+				slug = fmt.Sprintf("p%d", proj.ID)
+			} else {
+				slug = fmt.Sprintf("p%d-%s", proj.ID, slug)
+			}
+			if agentOS == "darwin" || agentOS == "macos" {
+				return "/tmp/aidev-test-workspaces/" + slug
+			}
+			return "/opt/ai-dev-platform/test-workspaces/" + slug
+		}
+	}
+	return fallback
+}
+
+func sanitizeDirSlug(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else if c == ' ' || c == '/' || c == '\\' {
+			b.WriteByte('-')
+		}
+	}
+	res := strings.Trim(b.String(), "-_")
+	if len(res) > 36 {
+		res = res[:36]
+	}
+	return res
+}
+
+// resolveWorkdirForAgent 按指定执行节点反查其已绑定的项目工作区目录，
+// 当项目配置了固定测试/执行节点时优先使用该节点专属目录，避免跨机器误用全局默认目录。
+func (s *Service) resolveWorkdirForAgent(tenantID uint64, proj *model.Project, agentID string) string {
+	return s.resolveTestWorkdirForAgent(tenantID, proj, agentID)
 }
 
 // applyNodeWorkspaceFallback 在管理员自动选定执行节点后，按目标节点反查其已绑定的项目工作区目录，

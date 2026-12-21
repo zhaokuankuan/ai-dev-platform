@@ -307,7 +307,20 @@ func ApplyDefaultTestConfig(db *gorm.DB, proj *model.Project) {
 
 	tpl := FindStackTemplate(stackKey, port)
 	if strings.TrimSpace(proj.TestEnvURL) == "" {
-		proj.TestEnvURL = tpl.TestEnvURL
+		envHost := ""
+		if db != nil && strings.TrimSpace(proj.PreferredAgentID) != "" {
+			var node model.AgentNode
+			if db.Select("public_host").Where("tenant_id = ? AND agent_id = ?", proj.TenantID, strings.TrimSpace(proj.PreferredAgentID)).First(&node).Error == nil {
+				envHost = strings.TrimSpace(node.PublicHost)
+			}
+		}
+		if envHost != "" {
+			envHost = strings.TrimPrefix(strings.TrimPrefix(envHost, "http://"), "https://")
+			envHost = strings.TrimRight(envHost, "/")
+			proj.TestEnvURL = fmt.Sprintf("http://%s:%d", envHost, port)
+		} else {
+			proj.TestEnvURL = tpl.TestEnvURL
+		}
 	}
 	if strings.TrimSpace(proj.TestHealthURL) == "" {
 		proj.TestHealthURL = tpl.TestHealthURL

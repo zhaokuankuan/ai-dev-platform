@@ -199,25 +199,34 @@ export const ProjectWorkspacePage: React.FC = () => {
             )
           )}
           {project.test_env_url && (
-            <Tag
-              size="small"
-              color={testHealthy ? 'green' : project.test_status === 'unhealthy' ? 'red' : project.test_status === 'starting' ? 'blue' : 'grey'}
-              type={testHealthy ? 'solid' : 'light'}
-              style={{ cursor: 'pointer' }}
-              onClick={() => {
-                if (project.test_env_url) {
-                  window.open(project.test_env_url, '_blank', 'noopener,noreferrer');
-                }
-              }}
+            <Tooltip
+              content={
+                project.preferred_agent_id
+                  ? `团队共享测试环境（运行于 ${project.preferred_agent_name || project.preferred_agent_id} · 全员免本地代码访问）：${project.test_env_url}`
+                  : `本机测试环境（仅服务所在电脑可访问）：${project.test_env_url}`
+              }
             >
-              {testHealthy
-                ? '测试环境运行中 ↗'
-                : project.test_status === 'starting'
-                  ? '测试环境启动中...'
-                  : project.test_status === 'unhealthy'
-                    ? '测试环境异常 ↗'
-                    : '测试环境 ↗'}
-            </Tag>
+              <Tag
+                size="small"
+                color={testHealthy ? 'green' : project.test_status === 'unhealthy' ? 'red' : project.test_status === 'starting' ? 'blue' : 'grey'}
+                type={testHealthy ? 'solid' : 'light'}
+                style={{ cursor: 'pointer' }}
+                onClick={() => {
+                  if (project.test_env_url) {
+                    window.open(project.test_env_url, '_blank', 'noopener,noreferrer');
+                  }
+                }}
+              >
+                {project.preferred_agent_id ? '共享测试' : '本机测试'}·
+                {testHealthy
+                  ? '运行中 ↗'
+                  : project.test_status === 'starting'
+                    ? '启动中...'
+                    : project.test_status === 'unhealthy'
+                      ? '异常 ↗'
+                      : '打开 ↗'}
+              </Tag>
+            </Tooltip>
           )}
         </Space>
 

@@ -455,6 +455,31 @@ func (h *Handler) Detail(c *gin.Context) {
 	enriched := h.enrichRequirements(p, []model.Requirement{*req})
 	var proj model.Project
 	_ = h.db.First(&proj, req.ProjectID).Error
+	type detailProject struct {
+		model.Project
+		PreferredAgentName       string `json:"preferred_agent_name"`
+		PreferredAgentOnline     bool   `json:"preferred_agent_online"`
+		PreferredAgentShared     bool   `json:"preferred_agent_shared"`
+		PreferredAgentPublicHost string `json:"preferred_agent_public_host"`
+	}
+	dProj := detailProject{Project: proj}
+	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+		var an model.AgentNode
+		if h.db.Select("agent_id, name, hostname, online, is_shared, public_host").
+			Where("tenant_id = ? AND agent_id = ?", p.User.TenantID, strings.TrimSpace(proj.PreferredAgentID)).First(&an).Error == nil {
+			lbl := strings.TrimSpace(an.Name)
+			if lbl == "" {
+				lbl = strings.TrimSpace(an.Hostname)
+			}
+			if lbl == "" {
+				lbl = an.AgentID
+			}
+			dProj.PreferredAgentName = lbl
+			dProj.PreferredAgentOnline = an.Online
+			dProj.PreferredAgentShared = an.IsShared
+			dProj.PreferredAgentPublicHost = strings.TrimSpace(an.PublicHost)
+		}
+	}
 
 	testReports := make([]model.RequirementTestReport, 0)
 	_ = h.db.Where("tenant_id = ? AND requirement_id = ?", p.User.TenantID, req.ID).Order("id DESC").Limit(10).Find(&testReports).Error
@@ -479,7 +504,7 @@ func (h *Handler) Detail(c *gin.Context) {
 
 	httpx.OK(c, gin.H{
 		"requirement":           enriched[0],
-		"project":               proj,
+		"project":               dProj,
 		"modules":               modules,
 		"supplements":           supplements,
 		"history":               logs,

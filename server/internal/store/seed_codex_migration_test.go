@@ -90,15 +90,17 @@ func TestSeedMigratesLegacyCodexSandboxWorkflows(t *testing.T) {
 		Enabled:   true,
 	}
 	db.Create(&silentClaude)
-	// 重置迁移标记以模拟老库首次启动迁移
-	db.Where("key = ?", "migration_claude_stream_output_v1").Delete(&model.SystemSetting{})
+	// 重置迁移标记以模拟老库首次启动迁移（覆盖 v1 与 v2）
+	db.Where("key IN ?", []string{"migration_claude_stream_output_v1", "migration_claude_stream_output_v2"}).Delete(&model.SystemSetting{})
 	if err := Seed(db, cfg); err != nil {
 		t.Fatalf("Seed stream migration failed: %v", err)
 	}
 	var gotSilent model.Workflow
 	db.First(&gotSilent, silentClaude.ID)
-	if !strings.Contains(gotSilent.LaunchCmd, "stream-json") || !strings.Contains(gotSilent.LaunchCmd, "--verbose") {
-		t.Fatalf("expected silent claude template migrated to stream-json, got: %s", gotSilent.LaunchCmd)
+	for _, want := range []string{"chcp 65001", "stream-json", "--verbose", "[THINK]", "[OUT]"} {
+		if !strings.Contains(gotSilent.LaunchCmd, want) {
+			t.Fatalf("expected silent claude template migrated with %q, got: %s", want, gotSilent.LaunchCmd)
+		}
 	}
 
 	// 验证幂等性：再次执行 Seed 不会覆盖用户后续手动调整的配置

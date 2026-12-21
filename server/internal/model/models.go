@@ -138,6 +138,7 @@ type Project struct {
 	TestEnvURL         string     `gorm:"size:512" json:"test_env_url"`
 	TestHealthURL      string     `gorm:"size:512" json:"test_health_url"`
 	TestSessionName    string     `gorm:"size:128" json:"test_session_name"`
+	TestWorkdir        string     `gorm:"size:512" json:"test_workdir"`
 	TestStatus         string     `gorm:"size:24;default:'unknown'" json:"test_status"` // unknown | starting | healthy | unhealthy | stopped
 	TestStatusMsg      string     `gorm:"type:text" json:"test_status_msg"`
 	TestCheckedAt      *time.Time `json:"test_checked_at"`

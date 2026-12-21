@@ -20,6 +20,7 @@ import {
   TextArea,
   Timeline,
   Toast,
+  Tooltip,
   Typography,
   Upload,
 } from '@douyinfe/semi-ui';
@@ -710,6 +711,18 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                               ? '测试环境已停止'
                               : '状态未知'}
                     </Tag>
+                    {detail.project.preferred_agent_id ? (
+                      <Tag size="small" color="teal" type="light">
+                        共享测试机 · {detail.project.preferred_agent_name || detail.project.preferred_agent_id}
+                      </Tag>
+                    ) : (
+                      detail.project.test_env_url &&
+                      /\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(detail.project.test_env_url) && (
+                        <Tooltip content="未配置共享测试机，当前地址仅运行服务的本机可打开；多人验收请在项目设置中配置「远端 Git + 共享测试机」。">
+                          <Tag size="small" color="amber" type="light">仅本机 (127.0.0.1)</Tag>
+                        </Tooltip>
+                      )
+                    )}
                     {detail.project.auto_deploy_test && (
                       <Tag size="small" color="teal" type="light">开发完成自动启测试</Tag>
                     )}
