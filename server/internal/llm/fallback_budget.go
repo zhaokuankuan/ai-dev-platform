@@ -74,7 +74,7 @@ func SnapshotChannelWindowStats() map[uint64]ChannelWindowStats {
 				if e.code == 429 {
 					cnt429++
 					errCnt++
-				} else if e.code == 0 || e.code >= 500 {
+				} else if e.code == 0 || e.code == http.StatusPaymentRequired || e.code == http.StatusForbidden || e.code >= 500 {
 					errCnt++
 				}
 			}
@@ -129,6 +129,58 @@ func isRetryableUpstreamStatus(code int) bool {
 		code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout ||
 		code == 529 // Anthropic overloaded_error
+}
+
+// isBillingOrQuotaStatus detects upstream balance exhaustion / billing rejection (HTTP 402 or 403 billing_error)
+// so the gateway can fail over to backup channels, cool down the exhausted channel, and fast-fail active runs.
+func isBillingOrQuotaStatus(code int, errMsg string) bool {
+	if code == http.StatusPaymentRequired {
+		return true
+	}
+	if code != http.StatusForbidden {
+		return false
+	}
+	low := strings.ToLower(errMsg)
+	for _, kw := range []string{
+		"insufficient balance",
+		"insufficient account balance",
+		"billing_error",
+		"insufficient_quota",
+		"quota exceeded",
+		"balance is not enough",
+		"credit balance is too low",
+		"exceeded your current quota",
+		"余额不足",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeUpstreamErr(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "upstream error"
+	}
+	var obj struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(s), &obj) == nil {
+		if m := strings.TrimSpace(obj.Error.Message); m != "" {
+			s = m
+		} else if m := strings.TrimSpace(obj.Message); m != "" {
+			s = m
+		}
+	}
+	if len(s) > 200 {
+		s = s[:200] + "..."
+	}
+	return s
 }
 
 // ResolveCandidateChannels builds an ordered primary + fallback candidate list.
@@ -244,7 +296,8 @@ func (s *Service) RecordChannelOutcome(channelID uint64, statusCode int, errMsg 
 		}).Error
 		return
 	}
-	if statusCode == 0 || isRetryableUpstreamStatus(statusCode) {
+	billingErr := isBillingOrQuotaStatus(statusCode, errMsg)
+	if statusCode == 0 || isRetryableUpstreamStatus(statusCode) || billingErr {
 		var ch model.ModelChannel
 		if s.db.Select("id, recent_error_count").Where("id = ?", channelID).First(&ch).Error != nil {
 			return
@@ -257,8 +310,8 @@ func (s *Service) RecordChannelOutcome(channelID uint64, statusCode int, errMsg 
 			"recent_error_count": nextCnt,
 			"last_error_msg":     strings.TrimSpace(errMsg),
 		}
-		// Immediately cool down on 429 rate-limit/quota exhaustion, or after 3 consecutive 5xx/network errors
-		if statusCode == http.StatusTooManyRequests || nextCnt >= 3 {
+		// Immediately cool down on 429 rate-limit/quota exhaustion, 402/403 billing exhaustion, or after 3 consecutive 5xx/network errors
+		if statusCode == http.StatusTooManyRequests || billingErr || nextCnt >= 3 {
 			until := time.Now().Add(5 * time.Minute)
 			upd["cooldown_until"] = &until
 		}

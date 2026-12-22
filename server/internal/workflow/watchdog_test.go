@@ -534,3 +534,60 @@ func TestSplitHealthURLsAndReconcileOfflineTestEnv(t *testing.T) {
 		t.Fatalf("expected offline msg to mention node name, got %q", got.TestStatusMsg)
 	}
 }
+
+func TestWatchdogFastReleasesOnOOMAndBillingExit(t *testing.T) {
+	db := setupWatchdogTestDB(t)
+	svc := NewService(db, nil)
+	svc.StaleOutputTimeout = 15 * time.Minute
+	svc.TerminalExitGrace = 10 * time.Second
+
+	proj := model.Project{TenantID: 1, Name: "LIZI", Code: "lizi", ConcurrencyMode: "worktree"}
+	db.Create(&proj)
+	wf := model.Workflow{TenantID: 1, Name: "[Gemini] 通用研发交付工作流", Kind: "general", CLITool: "claude", Enabled: true, IsDefault: true}
+	db.Create(&wf)
+
+	now := time.Now()
+	startedAt := now.Add(-60 * time.Second)
+	lastOutAt := now.Add(-25 * time.Second) // quiet for 25s (> 10s TerminalExitGrace, well below 15m StaleOutputTimeout)
+
+	mkRun := func(title, sessName, logContent string) model.WorkflowRun {
+		req := model.Requirement{TenantID: 1, ProjectID: proj.ID, Title: title, Status: model.ReqStatusInDev, AILocked: true}
+		db.Create(&req)
+		sess := model.TermSession{TenantID: 1, ProjectID: proj.ID, RequirementID: req.ID, AgentID: "ag-win", Name: sessName, Status: "active", CLIState: "working"}
+		db.Create(&sess)
+		run := model.WorkflowRun{
+			TenantID: 1, WorkflowID: wf.ID, ProjectID: proj.ID, RequirementID: req.ID,
+			AgentID: "ag-win", SessionName: sessName, Status: model.WfRunRunning, StartedAt: &startedAt,
+		}
+		db.Create(&run)
+		db.Create(&model.TermLogRecord{
+			TenantID: 1, AgentID: "ag-win", SessionName: sessName, Direction: "out",
+			Content: logContent, RecordedAt: lastOutAt,
+		})
+		return run
+	}
+
+	runOOM := mkRun("OOM Task", "wf-r31-l1", "at ModuleLoader.load (node:internal/modules/esm/loader:762:26) { code: 'ERR_MEMORY_ALLOCATION_FAILED' }\nNode.js v24.15.0\nD:\\漏扫代码>")
+	runBilling := mkRun("Billing Task", "wf-r26-l1", "[AI] Failed to authenticate. API Error: 403 Insufficient account balance\n[DONE] status=error turns=1 duration=2.8s tokens=in:0/out:0\n[AIDEV_WF_EXIT code=1]\nD:\\漏扫代码>")
+	runHealthy := mkRun("Healthy Task", "wf-r32-l1", "[TOOL] Read vas-backend/internal/engine/credential.go\n  [OK] Read (314 行, 12702 字符)\n")
+
+	rel := svc.CheckAndReleaseStaleRuns(now)
+	if rel != 2 {
+		t.Fatalf("expected 2 crashed runs fast-released, got %d", rel)
+	}
+
+	var gotOOM, gotBilling, gotHealthy model.WorkflowRun
+	db.First(&gotOOM, runOOM.ID)
+	db.First(&gotBilling, runBilling.ID)
+	db.First(&gotHealthy, runHealthy.ID)
+
+	if gotOOM.Status != model.WfRunAttention || !strings.Contains(gotOOM.BlockReason, "ERR_MEMORY_ALLOCATION_FAILED") {
+		t.Fatalf("expected runOOM Attention with OOM reason, got status=%d reason=%q", gotOOM.Status, gotOOM.BlockReason)
+	}
+	if gotBilling.Status != model.WfRunAttention || !strings.Contains(gotBilling.BlockReason, "余额不足") {
+		t.Fatalf("expected runBilling Attention with billing reason, got status=%d reason=%q", gotBilling.Status, gotBilling.BlockReason)
+	}
+	if gotHealthy.Status != model.WfRunRunning {
+		t.Fatalf("expected runHealthy to remain running, got status=%d reason=%q", gotHealthy.Status, gotHealthy.BlockReason)
+	}
+}

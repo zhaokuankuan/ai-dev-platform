@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,7 +23,48 @@ const (
 	DefaultClosedSessionGrace = 10 * time.Second
 	// DefaultExitedProcessGrace gives in-flight MCP update_progress(100) calls a brief window after PTY exit.
 	DefaultExitedProcessGrace = 5 * time.Second
+	// DefaultTerminalExitGrace is the quiet period after a definitive CLI exit/OOM/403 marker in terminal logs
+	// before Watchdog releases the run to Attention (much faster than the 15m silent timeout).
+	DefaultTerminalExitGrace = 20 * time.Second
 )
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+func (s *Service) terminalExitGrace() time.Duration {
+	if s.TerminalExitGrace > 0 {
+		return s.TerminalExitGrace
+	}
+	return DefaultTerminalExitGrace
+}
+
+// detectFatalTerminalExit inspects the tail of a run's terminal output (recorded after run start)
+// for definitive CLI crash or process exit markers when output has gone quiet.
+func detectFatalTerminalExit(rawTail string) (reason string, action string, ok bool) {
+	if strings.TrimSpace(rawTail) == "" {
+		return "", "", false
+	}
+	clean := ansiEscapeRe.ReplaceAllString(rawTail, "")
+	if len(clean) > 1200 {
+		clean = clean[len(clean)-1200:]
+	}
+	low := strings.ToLower(clean)
+	if strings.Contains(clean, "ERR_MEMORY_ALLOCATION_FAILED") && (strings.Contains(clean, "Node.js v") || strings.Contains(clean, "node:internal")) {
+		return "执行节点本机内存/虚拟提交内存不足（ERR_MEMORY_ALLOCATION_FAILED），已自动转为待介入并释放并发槽位（请减少同时运行的并行任务数后重试）", "workflow_oom_failed", true
+	}
+	if strings.Contains(low, "[ai] failed to authenticate. api error: 403") ||
+		(strings.Contains(low, "insufficient account balance") && (strings.Contains(clean, "[DONE] status=") || strings.Contains(clean, "[AIDEV_WF_EXIT"))) ||
+		(strings.Contains(low, "insufficient balance") && strings.Contains(low, "billing_error") && (strings.Contains(clean, "[DONE] status=") || strings.Contains(clean, "[AIDEV_WF_EXIT"))) {
+		return "上游模型渠道余额不足或计费受限 (HTTP 403)，已自动转为待介入并释放并发槽位", "workflow_billing_failed", true
+	}
+	hasExitMarker := strings.Contains(clean, "[AIDEV_WF_EXIT") || strings.Contains(clean, "[DONE] status=")
+	if hasExitMarker {
+		if strings.Contains(low, "paging file is too small") || strings.Contains(low, "fatal error: out of memory") || strings.Contains(low, "cannot allocate memory") {
+			return "执行节点本机内存/虚拟提交内存不足（OOM），AI 进程已退出，已自动转为待介入并释放并发槽位", "workflow_oom_failed", true
+		}
+		return "工作流 AI CLI 进程已退出但未汇报完成，已自动转为待介入并释放并发槽位（请查看终端日志或点击重试）", "workflow_process_exited", true
+	}
+	return "", "", false
+}
 
 func (s *Service) staleOutputTimeout() time.Duration {
 	if s.StaleOutputTimeout > 0 {
@@ -296,6 +338,30 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 				lastActivity = lastTok.RecordedAt
 			}
 		}
+		// 3a. Fast-fail when CLI emitted a definitive exit / OOM / 403-billing crash marker and has stayed quiet past TerminalExitGrace
+		exitGrace := s.terminalExitGrace()
+		if agentID != "" && sessName != "" && now.Sub(lastActivity) >= exitGrace {
+			var tailRecs []model.TermLogRecord
+			_ = s.db.Select("content").
+				Where("agent_id = ? AND session_name = ? AND direction = ? AND recorded_at >= ?", agentID, sessName, "out", baseStart.Add(-2*time.Second)).
+				Order("id DESC").Limit(6).Find(&tailRecs).Error
+			if len(tailRecs) > 0 {
+				var sb strings.Builder
+				for j := len(tailRecs) - 1; j >= 0; j-- {
+					sb.WriteString(tailRecs[j].Content)
+				}
+				if exitReason, exitAction, matched := detectFatalTerminalExit(sb.String()); matched {
+					if s.releaseRunToAttention(run, 2, exitReason, exitAction, now, true) {
+						released++
+						k := fmt.Sprintf("%d:%d", run.TenantID, run.ProjectID)
+						freedProjects[k] = [2]uint64{run.TenantID, run.ProjectID}
+					}
+					continue
+				}
+			}
+		}
+
+		// 3b. Stale terminal: zero output for >= StaleOutputTimeout (default 15 minutes)
 		if now.Sub(lastActivity) >= staleTimeout {
 			mins := int(staleTimeout.Minutes())
 			if mins < 1 {
@@ -461,5 +527,14 @@ func (s *Service) HandleBudgetBlocked(tenantID, projectID, reqID, userID uint64,
 	}
 	if freed && projectID > 0 {
 		go s.DispatchNextQueued(tenantID, projectID)
+	}
+	if strings.Contains(reason, "余额不足") || strings.Contains(reason, "计费受限") {
+		go s.EmitOperationalAlertDedup(
+			tenantID,
+			fmt.Sprintf("ch_billing_blocked:%d", tenantID),
+			"critical",
+			"上游模型渠道余额不足/计费受限告警",
+			fmt.Sprintf("- **触发原因**：%s\n- **影响需求**：#%d\n- **平台动作**：已立即将受影响的工作流转为「待介入」并释放并发槽位，请及时补充上游渠道余额或检查备选容灾渠道。", reason, reqID),
+		)
 	}
 }

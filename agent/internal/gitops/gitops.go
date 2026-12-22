@@ -15,7 +15,7 @@ func runGit(repoDir string, args ...string) (string, error) {
 	if repoDir == "" {
 		repoDir = "."
 	}
-	fullArgs := append([]string{"-C", repoDir}, args...)
+	fullArgs := append([]string{"-c", "core.longpaths=true", "-C", repoDir}, args...)
 	cmd := exec.Command("git", fullArgs...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimRight(string(out), "\r\n"), err
@@ -75,9 +75,13 @@ func CreateWorktreeWithAuth(repoDir, worktreePath, branch, baseBranch string, fe
 			fetched = true
 		}
 	}
-	// Reuse existing worktree cleanly on requirement rework instead of failing.
+	// Ensure core.longpaths=true in repo config so deep Windows paths (e.g. >260 chars in worktrees) never fail checkout.
+	_, _ = runGit(repoDir, "config", "core.longpaths", "true")
+	// Reuse existing worktree cleanly on requirement rework instead of failing, only if HEAD is valid and not a half-checked-out dir.
 	if st, err := os.Stat(fullTarget); err == nil && st.IsDir() {
-		if inside, err2 := runGit(fullTarget, "rev-parse", "--is-inside-work-tree"); err2 == nil && strings.TrimSpace(inside) == "true" {
+		inside, err2 := runGit(fullTarget, "rev-parse", "--is-inside-work-tree")
+		_, headErr := runGit(fullTarget, "rev-parse", "--verify", "HEAD")
+		if err2 == nil && strings.TrimSpace(inside) == "true" && headErr == nil {
 			curBr, _ := runGit(fullTarget, "rev-parse", "--abbrev-ref", "HEAD")
 			if branch != "" && curBr != branch {
 				_, _ = runGit(fullTarget, "checkout", "-B", branch)
@@ -90,8 +94,15 @@ func CreateWorktreeWithAuth(repoDir, worktreePath, branch, baseBranch string, fe
 				"output":        "reused existing worktree",
 			}, nil
 		}
+		// Clean up incomplete leftover directory strictly under .worktrees from an interrupted prior checkout.
+		normTarget := filepath.ToSlash(filepath.Clean(fullTarget))
+		if strings.Contains(normTarget, "/.worktrees/") {
+			_ = os.RemoveAll(fullTarget)
+		}
 	}
-	args := []string{"-C", repoDir, "worktree", "add", "-B", branch, fullTarget}
+	// Prune stale/broken worktree metadata before creating so retries never fail on orphaned entries.
+	_, _ = runGit(repoDir, "worktree", "prune")
+	args := []string{"-c", "core.longpaths=true", "-C", repoDir, "worktree", "add", "-B", branch, fullTarget}
 	startPoint := ""
 	baseBranch = strings.TrimSpace(baseBranch)
 	if baseBranch != "" {
@@ -107,6 +118,12 @@ func CreateWorktreeWithAuth(repoDir, worktreePath, branch, baseBranch string, fe
 	cmd := exec.Command("git", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		// Roll back partial broken directory on checkout error so subsequent retries do not hit "already exists".
+		normTarget := filepath.ToSlash(filepath.Clean(fullTarget))
+		if strings.Contains(normTarget, "/.worktrees/") {
+			_ = os.RemoveAll(fullTarget)
+			_, _ = runGit(repoDir, "worktree", "prune")
+		}
 		return nil, fmt.Errorf("git worktree add 失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return map[string]any{
@@ -122,7 +139,7 @@ func RemoveWorktree(repoDir, worktreePath string) error {
 	if repoDir == "" {
 		repoDir = "."
 	}
-	cmd := exec.Command("git", "-C", repoDir, "worktree", "remove", "--force", worktreePath)
+	cmd := exec.Command("git", "-c", "core.longpaths=true", "-C", repoDir, "worktree", "remove", "--force", worktreePath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git worktree remove 失败: %v (%s)", err, strings.TrimSpace(string(out)))

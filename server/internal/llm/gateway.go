@@ -334,16 +334,29 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 			return
 		}
 
-		// 若上游返回 429/502/503/504/529，记录渠道错误并在未吐出任何字节前自动切到下一个备选渠道
-		if !isCountTokensReq && isRetryableUpstreamStatus(curResp.StatusCode) {
+		// 若上游返回 429/502/503/504/529 或 402/403 余额不足（billing_error），记录渠道错误并在未吐出字节前自动切到备选渠道；
+		// 若全部备选渠道均因余额/计费受限失败，立即通知工作流转为待介入，避免任务继续假挂在「运行中」。
+		isRetryable := isRetryableUpstreamStatus(curResp.StatusCode)
+		maybeBilling := curResp.StatusCode == http.StatusPaymentRequired || curResp.StatusCode == http.StatusForbidden
+		if !isCountTokensReq && (isRetryable || maybeBilling) {
 			snippetBytes, _ := io.ReadAll(io.LimitReader(curResp.Body, 1024))
-			if h.svc != nil {
-				h.svc.RecordChannelOutcome(cand.Channel.ID, curResp.StatusCode, strings.TrimSpace(string(snippetBytes)))
-			}
-			if idx < len(candidates)-1 {
-				_, _ = io.Copy(io.Discard, io.LimitReader(curResp.Body, 4096))
-				_ = curResp.Body.Close()
-				continue
+			snippet := strings.TrimSpace(string(snippetBytes))
+			billingErr := isBillingOrQuotaStatus(curResp.StatusCode, snippet)
+			if isRetryable || billingErr {
+				if h.svc != nil {
+					h.svc.RecordChannelOutcome(cand.Channel.ID, curResp.StatusCode, snippet)
+				}
+				if idx < len(candidates)-1 {
+					_, _ = io.Copy(io.Discard, io.LimitReader(curResp.Body, 4096))
+					_ = curResp.Body.Close()
+					continue
+				}
+				if billingErr && h.svc != nil && h.svc.OnBudgetBlocked != nil && key.BoundReqID > 0 {
+					reason := fmt.Sprintf("上游模型渠道「%s」余额不足或计费受限 (HTTP %d：%s)，已自动转为待介入并释放并发槽位", cand.Channel.Name, curResp.StatusCode, summarizeUpstreamErr(snippet))
+					go h.svc.OnBudgetBlocked(key.TenantID, projectID, key.BoundReqID, key.UserID, reason)
+				}
+			} else if h.svc != nil {
+				h.svc.RecordChannelOutcome(cand.Channel.ID, curResp.StatusCode, snippet)
 			}
 			resp = curResp
 			respBodyRead = io.MultiReader(bytes.NewReader(snippetBytes), curResp.Body)

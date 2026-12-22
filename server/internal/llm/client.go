@@ -351,7 +351,7 @@ func (s *Service) StreamChat(
 		var httpErr *upstreamHTTPError
 		if errors.As(err, &httpErr) {
 			s.RecordChannelOutcome(cand.Channel.ID, httpErr.StatusCode, httpErr.Message)
-			if !emitted && isRetryableUpstreamStatus(httpErr.StatusCode) && idx < len(candidates)-1 {
+			if !emitted && (isRetryableUpstreamStatus(httpErr.StatusCode) || isBillingOrQuotaStatus(httpErr.StatusCode, httpErr.Message)) && idx < len(candidates)-1 {
 				continue
 			}
 			return nil, err

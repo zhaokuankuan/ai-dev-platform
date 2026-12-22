@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,23 @@ const (
 	opAlertCheckInterval = 5 * time.Minute
 	opAlertDedupWindow   = 30 * time.Minute
 )
+
+// EmitOperationalAlertDedup dispatches an operational IM alert immediately while respecting the 30m dedup window.
+func (s *Service) EmitOperationalAlertDedup(tenantID uint64, dedupKey, level, title, body string) bool {
+	if s == nil || s.OnOperationalAlert == nil || strings.TrimSpace(dedupKey) == "" {
+		return false
+	}
+	now := time.Now()
+	opAlertMu.Lock()
+	if last, ok := opAlertDedup[dedupKey]; ok && now.Sub(last) < opAlertDedupWindow {
+		opAlertMu.Unlock()
+		return false
+	}
+	opAlertDedup[dedupKey] = now
+	opAlertMu.Unlock()
+	s.OnOperationalAlert(tenantID, level, title, body)
+	return true
+}
 
 // ReconcileOperationalAlerts inspects LLM channel 429 spikes, channel low balances,
 // offline shared test machines, and high node memory/disk usage (>85%), dispatching deduplicated
@@ -61,6 +79,21 @@ func (s *Service) ReconcileOperationalAlerts(now time.Time) int {
 						ch.Name, ch.Provider, st.Total10m, st.Err10m, st.Rate429, st.ErrorRate*100, fallbackStr(ch.LastErrorMsg, "无")),
 				)
 				sent++
+			}
+		}
+		if ch.CooldownUntil != nil && ch.CooldownUntil.After(now) && strings.TrimSpace(ch.LastErrorMsg) != "" {
+			lowErr := strings.ToLower(ch.LastErrorMsg)
+			if strings.Contains(lowErr, "insufficient balance") || strings.Contains(lowErr, "billing_error") || strings.Contains(lowErr, "insufficient account balance") || strings.Contains(lowErr, "余额不足") {
+				key := fmt.Sprintf("ch_billing_cool:%d", ch.ID)
+				if shouldSend(key) {
+					s.OnOperationalAlert(
+						ch.TenantID, "critical",
+						fmt.Sprintf("模型渠道余额耗尽告警：%s", ch.Name),
+						fmt.Sprintf("- **渠道**：%s (`%s`)\n- **状态**：已自动冷却至 %s\n- **上游返回**：%s\n- **建议**：请立即充值或检查备选容灾渠道。",
+							ch.Name, ch.Provider, ch.CooldownUntil.Format("15:04:05"), ch.LastErrorMsg),
+					)
+					sent++
+				}
 			}
 		}
 		if ch.BalanceAlertCNY > 0 && ch.BalanceCNY <= ch.BalanceAlertCNY {

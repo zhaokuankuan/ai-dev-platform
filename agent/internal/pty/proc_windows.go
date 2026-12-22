@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -21,9 +22,10 @@ func (m *Manager) startPlatformProc(s *Session) (io.WriteCloser, []io.Reader, fu
 	} else {
 		cmd = exec.Command(shell)
 	}
-	if s.Workdir != "" {
-		if st, err := os.Stat(s.Workdir); err == nil && st.IsDir() {
-			cmd.Dir = s.Workdir
+	if wd := strings.TrimSpace(s.Workdir); wd != "" {
+		wd = filepath.Clean(wd)
+		if st, err := os.Stat(wd); err == nil && st.IsDir() {
+			cmd.Dir = wd
 		}
 	}
 	cmd.Env = os.Environ()

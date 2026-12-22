@@ -522,7 +522,7 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 	}
 	branch := fmt.Sprintf("feat/req-%d", reqID)
 	wtPath := joinRemotePath(repoDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	wtPayload := map[string]any{
 		"repo_dir":      repoDir,

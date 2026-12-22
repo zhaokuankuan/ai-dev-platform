@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,5 +190,90 @@ func TestBudgetPolicyHardBlockAndSoftWarn(t *testing.T) {
 	res2 := svc.CheckBudget(1, 5, 77, 8)
 	if !res2.Blocked || res2.PolicyID != hardPol.ID {
 		t.Fatalf("expected hard block by policy #%d, got %+v", hardPol.ID, res2)
+	}
+}
+
+func TestGatewayFailoverOn403BillingAndFastFail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupLLMTestDB(t)
+
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"insufficient balance","type":"billing_error"},"type":"error"}`))
+	}))
+	defer primarySrv.Close()
+
+	backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"ok-fb","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":5,"completion_tokens":3}}`))
+	}))
+	defer backupSrv.Close()
+
+	backupCh := model.ModelChannel{
+		TenantID: 1, Name: "Backup", Provider: "openai", BaseURL: backupSrv.URL, APIKey: "sk-fb",
+		ModelsJSON: `["gpt-5.4"]`, Enabled: true,
+	}
+	_ = db.Create(&backupCh).Error
+
+	primaryCh := model.ModelChannel{
+		TenantID: 1, Name: "Sub2API-Gemini", Provider: "openai", BaseURL: primarySrv.URL, APIKey: "sk-p",
+		ModelsJSON: `["gemini-4-neon"]`, FallbackChannelIDsJSON: fmt.Sprintf("[%d]", backupCh.ID), Enabled: true,
+	}
+	_ = db.Create(&primaryCh).Error
+
+	rawKey := "mcp_test_billing_403_key"
+	sum := sha256.Sum256([]byte(rawKey))
+	_ = db.Create(&model.MCPKey{
+		TenantID: 1, UserID: 5, BoundReqID: 26, ProjectIDsJSON: "[3]", Name: "wf",
+		KeyHash: hex.EncodeToString(sum[:]), KeyPrefix: "mcp_test", Enabled: true,
+	}).Error
+
+	svc := NewService(db, nil)
+	blockedCh := make(chan string, 1)
+	svc.OnBudgetBlocked = func(tenantID, projectID, reqID, userID uint64, reason string) {
+		blockedCh <- fmt.Sprintf("req=%d reason=%s", reqID, reason)
+	}
+	h := NewHandler(db, svc, nil)
+	r := gin.New()
+	h.RegisterGatewayRoutes(r.Group("/api/v1"))
+
+	// Case 1: Primary hits 403 insufficient balance -> automatically cools down primary & fails over to backup (200)
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/llm-gateway/%d/v1/chat/completions", primaryCh.ID), bytes.NewBufferString(`{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer "+rawKey)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected failover 200 on 403 billing_error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var refreshed model.ModelChannel
+	_ = db.First(&refreshed, primaryCh.ID).Error
+	if refreshed.CooldownUntil == nil || !refreshed.CooldownUntil.After(time.Now()) {
+		t.Fatalf("expected primary channel to enter cooldown after 403 insufficient balance")
+	}
+
+	// Case 2: Channel with no fallback hits 403 insufficient balance -> immediately fires OnBudgetBlocked fast-fail!
+	soloCh := model.ModelChannel{
+		TenantID: 1, Name: "Sub2API-Solo", Provider: "openai", BaseURL: primarySrv.URL, APIKey: "sk-s",
+		ModelsJSON: `["gemini-4-neon"]`, Enabled: true,
+	}
+	_ = db.Create(&soloCh).Error
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/llm-gateway/%d/v1/messages", soloCh.ID), bytes.NewBufferString(`{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`))
+	req2.Header.Set("x-api-key", rawKey)
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 passthrough when all channels exhausted, got %d", rec2.Code)
+	}
+	select {
+	case msg := <-blockedCh:
+		if !strings.Contains(msg, "req=26") || !strings.Contains(msg, "余额不足") {
+			t.Fatalf("unexpected fast-fail callback message: %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected OnBudgetBlocked callback to fire immediately on 403 insufficient balance")
 	}
 }
