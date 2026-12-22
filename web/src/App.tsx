@@ -97,36 +97,43 @@ const RequirementsRedirect: React.FC = () => {
   return <Navigate to={`/?${params.toString()}`} replace />;
 };
 
+const NODE_ACCESS_PERMS = ['term:list', 'workflow:run', 'node:manage', 'node:governance'];
+
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
-      <Suspense fallback={<PageLoading />}>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/" element={<ProtectedLayout />}>
-            <Route index element={<RequirePerm perm={['dashboard:view', 'requirement:view']}><DashboardPage /></RequirePerm>} />
-            <Route path="planning" element={<RequirePerm perm="planning:view"><PlanningPage /></RequirePerm>} />
-            <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsRedirect /></RequirePerm>} />
-            <Route path="qa" element={<RequirePerm perm="qa:view"><QACenterPage /></RequirePerm>} />
-            <Route path="projects" element={<RequirePerm perm="project:view"><ProjectsPage /></RequirePerm>} />
-            <Route path="projects/:projectId" element={<RequirePerm perm="project:view"><ProjectWorkspacePage /></RequirePerm>} />
-            <Route path="smart-chat" element={<RequirePerm perm="requirement:smart_chat"><SmartChatPage /></RequirePerm>} />
-            <Route path="smart-chat/share/:token" element={<SmartChatSharePage />} />
-            <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />
-            <Route path="exec" element={<RequirePerm perm="term:list"><WebTermPage /></RequirePerm>} />
-            <Route path="workflows" element={<RequirePerm perm="workflow:view"><WorkflowsPage /></RequirePerm>} />
-            <Route path="nodes" element={<NodesAndGovernancePage />} />
-            <Route path="mcp" element={<RequirePerm perm="mcp:use"><MCPPage /></RequirePerm>} />
-            <Route path="im-notify" element={<RequirePerm perm="im:manage"><IMNotifyPage /></RequirePerm>} />
-            <Route path="usage" element={<RequirePerm perm="usage:view"><UsagePage /></RequirePerm>} />
-            <Route path="users" element={<RequirePerm perm="user:view"><UsersPage /></RequirePerm>} />
-            <Route path="roles" element={<RequirePerm perm="role:view"><RolesPage /></RequirePerm>} />
-            <Route path="logs" element={<RequirePerm perm="log:view"><OpLogsPage /></RequirePerm>} />
-            <Route path="settings" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </Suspense>
+      <Routes>
+        <Route
+          path="/login"
+          element={
+            <Suspense fallback={<PageLoading />}>
+              <LoginPage />
+            </Suspense>
+          }
+        />
+        <Route path="/" element={<ProtectedLayout />}>
+          <Route index element={<RequirePerm perm={['dashboard:view', 'requirement:view']}><DashboardPage /></RequirePerm>} />
+          <Route path="planning" element={<RequirePerm perm="planning:view"><PlanningPage /></RequirePerm>} />
+          <Route path="requirements" element={<RequirePerm perm="requirement:view"><RequirementsRedirect /></RequirePerm>} />
+          <Route path="qa" element={<RequirePerm perm="qa:view"><QACenterPage /></RequirePerm>} />
+          <Route path="projects" element={<RequirePerm perm="project:view"><ProjectsPage /></RequirePerm>} />
+          <Route path="projects/:projectId" element={<RequirePerm perm="project:view"><ProjectWorkspacePage /></RequirePerm>} />
+          <Route path="smart-chat" element={<RequirePerm perm="requirement:smart_chat"><SmartChatPage /></RequirePerm>} />
+          <Route path="smart-chat/share/:token" element={<SmartChatSharePage />} />
+          <Route path="model-access" element={<RequirePerm perm="model:manage"><ModelAccessPage /></RequirePerm>} />
+          <Route path="exec" element={<RequirePerm perm="term:list"><WebTermPage /></RequirePerm>} />
+          <Route path="workflows" element={<RequirePerm perm="workflow:view"><WorkflowsPage /></RequirePerm>} />
+          <Route path="nodes" element={<RequirePerm perm={NODE_ACCESS_PERMS}><NodesAndGovernancePage /></RequirePerm>} />
+          <Route path="mcp" element={<RequirePerm perm="mcp:use"><MCPPage /></RequirePerm>} />
+          <Route path="im-notify" element={<RequirePerm perm="im:manage"><IMNotifyPage /></RequirePerm>} />
+          <Route path="usage" element={<RequirePerm perm="usage:view"><UsagePage /></RequirePerm>} />
+          <Route path="users" element={<RequirePerm perm="user:view"><UsersPage /></RequirePerm>} />
+          <Route path="roles" element={<RequirePerm perm="role:view"><RolesPage /></RequirePerm>} />
+          <Route path="logs" element={<RequirePerm perm="log:view"><OpLogsPage /></RequirePerm>} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
     </BrowserRouter>
   );
 };

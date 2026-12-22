@@ -67,7 +67,7 @@ export const WorkflowsPage: React.FC = () => {
   const navigate = useNavigate();
   const { hasPerm } = useAuthStore();
   const canManageWf = hasPerm('workflow:manage');
-  const canDevControl = hasPerm('system:dev_control');
+  const canDevControl = hasPerm('workflow:manage');
   const canModelManage = hasPerm('model:manage');
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [allowedVars, setAllowedVars] = useState<string[]>([]);

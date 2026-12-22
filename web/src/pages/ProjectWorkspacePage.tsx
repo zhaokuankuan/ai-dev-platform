@@ -33,6 +33,7 @@ import { ImportDecomposeWizardModal } from '../components/ImportDecomposeWizardM
 import { TestEnvControlBar } from '../components/TestEnvControlBar';
 import { ProjectWorkspaceModal, ProjectWorkspacePanel } from '../components/ProjectWorkspaceModal';
 import { ProjectReposTab } from '../components/ProjectReposTab';
+import { ProjectSkillsPanel } from '../components/ProjectSkillsPanel';
 import { DashboardPage } from './DashboardPage';
 import { PlanningPage } from './PlanningPage';
 import { QACenterPage } from './QACenterPage';
@@ -43,7 +44,7 @@ const STATUS_META: Record<number, { label: string; color: 'green' | 'grey' }> = 
   2: { label: '已归档', color: 'grey' },
 };
 
-const VALID_VIEWS = ['board', 'planning', 'qa', 'terminal', 'overview'] as const;
+const VALID_VIEWS = ['board', 'planning', 'qa', 'terminal', 'skills', 'overview'] as const;
 type WorkbenchView = (typeof VALID_VIEWS)[number];
 
 export const ProjectWorkspacePage: React.FC = () => {
@@ -327,6 +328,23 @@ export const ProjectWorkspacePage: React.FC = () => {
             <WebTermPage key={`term-${project.id}`} embeddedProjectId={project.id} />
           </TabPane>
         )}
+
+        <TabPane
+          itemKey="skills"
+          tab={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <IconBolt size="small" />
+              AI Skills
+            </span>
+          }
+        >
+          <ProjectSkillsPanel
+            projectId={project.id}
+            projectName={project.name}
+            canEdit={Boolean(project.can_edit)}
+            onChanged={loadProjects}
+          />
+        </TabPane>
 
         <TabPane
           itemKey="overview"

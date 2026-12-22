@@ -20,6 +20,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconDelete, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
 import { BudgetPolicyItem, EfficiencyAnalytics, MaintenanceStatus, PlanQuotaItem, v1Api } from '../api/v1';
+import { useAuthStore } from '../stores/authStore';
 
 const SOURCE_LABELS: Record<string, string> = {
   api_engine: '平台内置 AI 引擎',
@@ -28,6 +29,9 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 export const UsagePage: React.FC = () => {
+  const { hasPerm } = useAuthStore();
+  const canManageBudget = hasPerm('model:manage');
+  const canMaint = hasPerm('system:settings');
   const [days, setDays] = useState(30);
   const [dim, setDim] = useState('model');
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof v1Api.usageOverview>> | null>(null);
@@ -92,13 +96,15 @@ export const UsagePage: React.FC = () => {
       setMax5h(ap.max_5h_pct || 0);
       setPolicies(bp.items || []);
       setEff(ef);
-      v1Api.getMaintenanceStatus().then(setMaint).catch(() => {});
+      if (canMaint) {
+        v1Api.getMaintenanceStatus().then(setMaint).catch(() => {});
+      }
     } catch {
       // ignore
     } finally {
       setLoading(false);
     }
-  }, [days, dim]);
+  }, [days, dim, canMaint]);
 
   useEffect(() => {
     load();
@@ -340,11 +346,13 @@ export const UsagePage: React.FC = () => {
             style={{ marginBottom: 12 }}
             description="防止 AI 陷入死循环烧穿额度：当单需求累计 / 项目单日 / 用户单月 / 全局单日消耗触达硬上限时，网关自动返回 429 熔断并立即暂停失控工作流释放槽位。"
           />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-            <Button theme="solid" icon={<IconPlus />} onClick={() => setPolModal(true)}>
-              新增预算熔断策略
-            </Button>
-          </div>
+          {canManageBudget && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+              <Button theme="solid" icon={<IconPlus />} onClick={() => setPolModal(true)}>
+                新增预算熔断策略
+              </Button>
+            </div>
+          )}
           <Table
             rowKey="id"
             pagination={false}
@@ -376,6 +384,7 @@ export const UsagePage: React.FC = () => {
                 render: (_, r) => (
                   <Switch
                     checked={r.enabled}
+                    disabled={!canManageBudget}
                     onChange={async (checked) => {
                       await v1Api.updateBudgetPolicy(r.id, { enabled: checked });
                       load();
@@ -383,15 +392,19 @@ export const UsagePage: React.FC = () => {
                   />
                 ),
               },
-              {
-                title: '操作',
-                width: 90,
-                render: (_, r) => (
-                  <Popconfirm title="确认删除此预算策略？" onConfirm={() => v1Api.deleteBudgetPolicy(r.id).then(load)}>
-                    <Button size="small" type="danger" icon={<IconDelete />} />
-                  </Popconfirm>
-                ),
-              },
+              ...(canManageBudget
+                ? [
+                    {
+                      title: '操作',
+                      width: 90,
+                      render: (_: unknown, r: BudgetPolicyItem) => (
+                        <Popconfirm title="确认删除此预算策略？" onConfirm={() => v1Api.deleteBudgetPolicy(r.id).then(load)}>
+                          <Button size="small" type="danger" icon={<IconDelete />} />
+                        </Popconfirm>
+                      ),
+                    },
+                  ]
+                : []),
             ]}
           />
           <Modal

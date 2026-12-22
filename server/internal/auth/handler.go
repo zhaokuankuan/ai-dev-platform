@@ -384,25 +384,68 @@ func (h *Handler) buildUserView(p *Principal) gin.H {
 	} else {
 		h.db.Model(&model.ProjectMember{}).Where("tenant_id = ? AND user_id = ?", p.User.TenantID, p.User.ID).Count(&projCount)
 	}
-	perms := p.Role.Permissions
+	globalPerms := p.Role.Permissions
+	var perms []string
 	if p.IsSystemAdmin {
 		perms = AllPermissionKeys()
+		globalPerms = perms
+	} else {
+		// Merge project-scoped permissions granted via project_members (project_role_id / extra_perms)
+		// so users with a low global role (e.g. readonly) who hold proj_owner/proj_dev on a project
+		// can see corresponding navigation entries & project-scoped UI controls without ever escalating
+		// global/system-only permissions (like model:manage, user:manage, system:settings).
+		permSet := make(map[string]bool, len(globalPerms)+16)
+		for _, k := range globalPerms {
+			permSet[k] = true
+		}
+		projScoped := ProjectScopedPermissionSet()
+		var memberships []model.ProjectMember
+		if h.db.Where("tenant_id = ? AND user_id = ?", p.User.TenantID, p.User.ID).Find(&memberships).Error == nil && len(memberships) > 0 {
+			roleIDs := make([]uint64, 0, len(memberships))
+			for _, m := range memberships {
+				if m.ProjectRoleID > 0 {
+					roleIDs = append(roleIDs, m.ProjectRoleID)
+				}
+				for _, k := range DecodeStringSlice(m.ExtraPermsJSON) {
+					if projScoped[k] {
+						permSet[k] = true
+					}
+				}
+			}
+			if len(roleIDs) > 0 {
+				var proles []model.Role
+				if h.db.Where("id IN ?", roleIDs).Find(&proles).Error == nil {
+					for _, pr := range proles {
+						for _, k := range DecodeStringSlice(pr.PermissionsJSON) {
+							if projScoped[k] {
+								permSet[k] = true
+							}
+						}
+					}
+				}
+			}
+		}
+		perms = make([]string, 0, len(permSet))
+		for k := range permSet {
+			perms = append(perms, k)
+		}
 	}
 	brand := h.loadBrandConfig()
 	return gin.H{
-		"id":              p.User.ID,
-		"tenant_id":       p.User.TenantID,
-		"username":        p.User.Username,
-		"nickname":        p.User.Nickname,
-		"avatar":          p.User.Avatar,
-		"source":          p.User.Source,
-		"status":          p.User.Status,
-		"role_id":         p.Role.ID,
-		"role_name":       p.Role.Name,
-		"role_code":       p.Role.Code,
-		"is_system_admin": p.IsSystemAdmin,
-		"permissions":     perms,
-		"project_count":   projCount,
+		"id":                 p.User.ID,
+		"tenant_id":          p.User.TenantID,
+		"username":           p.User.Username,
+		"nickname":           p.User.Nickname,
+		"avatar":             p.User.Avatar,
+		"source":             p.User.Source,
+		"status":             p.User.Status,
+		"role_id":            p.Role.ID,
+		"role_name":          p.Role.Name,
+		"role_code":          p.Role.Code,
+		"is_system_admin":    p.IsSystemAdmin,
+		"permissions":        perms,
+		"global_permissions": globalPerms,
+		"project_count":      projCount,
 		"platform_name":   brand.PlatformName,
 		"brand":           brand,
 		"last_login_at":   p.User.LastLoginAt,

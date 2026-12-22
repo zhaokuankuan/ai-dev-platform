@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Button, Dropdown, Nav, Tag, Tooltip } from '@douyinfe/semi-ui';
+import { Button, Dropdown, Empty, Nav, Spin, Tag, Tooltip } from '@douyinfe/semi-ui';
 import {
   IconApps,
   IconBolt,
@@ -56,6 +56,46 @@ interface NavGroup {
   items: NavEntry[];
 }
 
+class RouteErrorBoundary extends Component<
+  { resetKey: string; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { resetKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || '页面模块加载失败' };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ minHeight: '55vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Empty
+            title="页面模块加载异常"
+            description={`${this.state.message}（若平台刚完成新版本发布，请点击下方按钮刷新加载最新静态资源）`}
+          >
+            <Button theme="solid" type="primary" onClick={() => window.location.reload()}>
+              刷新加载最新版本
+            </Button>
+          </Empty>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const NODE_ACCESS_PERMS = ['term:list', 'workflow:run', 'node:manage', 'node:governance'];
+
 const NAV_GROUPS: NavGroup[] = [
   {
     key: '/projects',
@@ -88,7 +128,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
       { key: '/workflows', text: '工作流引擎', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
-      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer /> },
+      { key: '/nodes', text: '节点与规则中心', path: '/nodes', icon: <IconServer />, perm: NODE_ACCESS_PERMS },
       { key: '/mcp', text: 'MCP 接入', path: '/mcp', icon: <IconCode />, perm: 'mcp:use' },
     ],
   },
@@ -130,11 +170,13 @@ export const AppShell: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // Default to empty: only Level-1 menus are shown until user clicks a Level-1 menu to expand Level-2
   const [openKeys, setOpenKeys] = useState<string[]>([]);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
   const [siderWidth, setSiderWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('aidev_sider_width') || 244);
     return saved >= 196 && saved <= 360 ? saved : 244;
@@ -145,6 +187,19 @@ export const AppShell: React.FC = () => {
   useEffect(() => {
     applyDOM();
   }, [applyDOM]);
+
+  // 监听视口宽度变化：窄屏 <=768px 切抽屉模式，拉宽回 >768px 时自动关闭抽屉遮罩防止界面异常
+  useEffect(() => {
+    const onResize = () => {
+      const mobile = window.innerWidth <= 768;
+      setIsMobileViewport(mobile);
+      if (!mobile) {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // P2.2 Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
@@ -218,7 +273,7 @@ export const AppShell: React.FC = () => {
           accent: 'purple',
           icon: <IconTerminal />,
           items: [
-            { key: '/nodes', text: '我的执行节点', path: '/nodes', icon: <IconServer /> },
+            { key: '/nodes', text: '我的执行节点', path: '/nodes', icon: <IconServer />, perm: NODE_ACCESS_PERMS },
             { key: '/exec', text: 'WebTerm 终端', path: '/exec', icon: <IconTerminal />, perm: 'term:list' },
             { key: '/usage', text: 'Token 与额度', path: '/usage', icon: <IconHistogram />, perm: 'usage:view' },
             { key: '/workflows', text: '工作流引擎 (高级)', path: '/workflows', icon: <IconBranch />, perm: 'workflow:view' },
@@ -235,7 +290,14 @@ export const AppShell: React.FC = () => {
     })).filter((g) => g.items.length > 0);
   }, [hasPerm, isAdmin]);
 
+  const isPersonalSettingsPage =
+    location.pathname.startsWith('/settings') &&
+    !visibleGroups.some((g) => g.items.some((it) => it.key === '/settings'));
+
   const activeEntry = useMemo(() => {
+    if (isPersonalSettingsPage) {
+      return undefined;
+    }
     const all = visibleGroups.flatMap((g) => g.items.map((it) => ({ group: g, item: it })));
     if (location.pathname === '/') {
       return all.find((x) => x.item.key === '/') || all[0];
@@ -245,10 +307,17 @@ export const AppShell: React.FC = () => {
       all.find((x) => x.item.key === '/') ||
       all[0]
     );
-  }, [location.pathname, visibleGroups]);
+  }, [location.pathname, visibleGroups, isPersonalSettingsPage]);
 
-  const activeKey = activeEntry?.item.key || '/';
+  const activeKey = isPersonalSettingsPage ? '' : activeEntry?.item.key || '/';
   const activeGroupKey = activeEntry?.group.key || '';
+
+  // 路由切换或首次加载时自动展开当前所在一级分组，避免二级菜单全部隐藏看不见
+  useEffect(() => {
+    if (!siderCollapsed && activeGroupKey && activeGroupKey.startsWith('group-')) {
+      setOpenKeys((prev) => (prev.includes(activeGroupKey) ? prev : [activeGroupKey]));
+    }
+  }, [activeGroupKey, siderCollapsed]);
 
   const navItems = useMemo(
     () =>
@@ -345,7 +414,7 @@ export const AppShell: React.FC = () => {
             style={{ width: '100%', background: 'transparent', borderRight: 'none' }}
             bodyStyle={{ padding: 0 }}
             isCollapsed={siderCollapsed}
-            selectedKeys={[activeKey]}
+            selectedKeys={activeKey ? [activeKey] : []}
             openKeys={openKeys}
             onOpenChange={handleOpenChange}
             items={navItems}
@@ -391,22 +460,38 @@ export const AppShell: React.FC = () => {
       <div className="app-main">
         <header className="app-header">
           <div className="app-header-left">
-            <Tooltip content={siderCollapsed ? '展开侧栏' : '收起侧栏'}>
+            <Tooltip
+              content={
+                isMobileViewport
+                  ? mobileNavOpen
+                    ? '关闭导航菜单'
+                    : '展开导航菜单'
+                  : siderCollapsed
+                    ? '展开侧栏'
+                    : '收起侧栏'
+              }
+            >
               <Button
                 className="app-header-icon-btn"
-                theme="borderless"
+                theme={isMobileViewport ? 'light' : 'borderless'}
                 icon={<IconSidebar />}
                 onClick={() => {
-                  if (window.innerWidth <= 768) {
+                  if (isMobileViewport) {
                     setMobileNavOpen((v) => !v);
                   } else {
                     toggleSider();
                   }
                 }}
                 aria-label="切换侧栏"
-              />
+              >
+                {isMobileViewport ? '菜单' : undefined}
+              </Button>
             </Tooltip>
-            {activeEntry && (
+            {isPersonalSettingsPage ? (
+              <div className="app-breadcrumb">
+                <span className="app-breadcrumb-page">个人与账号设置</span>
+              </div>
+            ) : activeEntry ? (
               <div className="app-breadcrumb">
                 {activeEntry.group.directPath ? (
                   location.pathname.startsWith('/projects/') ? (
@@ -440,7 +525,7 @@ export const AppShell: React.FC = () => {
                   </>
                 )}
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="app-header-right">
@@ -511,7 +596,17 @@ export const AppShell: React.FC = () => {
         </header>
 
         <main className="app-content" ref={contentRef}>
-          <Outlet />
+          <RouteErrorBoundary resetKey={location.pathname}>
+            <Suspense
+              fallback={
+                <div style={{ minHeight: '55vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Spin size="large" tip="页面模块加载中..." />
+                </div>
+              }
+            >
+              <Outlet />
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
 
