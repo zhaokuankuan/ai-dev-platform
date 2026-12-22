@@ -528,12 +528,20 @@ func (s *Service) SyncUserWorkspace(tenantID, userID uint64, userName string, pr
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				defer cancel()
-				raw, rpcErr := s.termHub.CallAgentRPC(ctx, resolvedAgent, "git_clone_or_sync", "", map[string]any{
+				syncPayload := map[string]any{
 					"repo_dir":       targetDir,
 					"git_url":        r.GitURL,
 					"default_branch": r.DefaultBranch,
 					"auto_pull":      autoPull,
-				})
+				}
+				credID := r.GitCredentialID
+				if credID == 0 {
+					credID = proj.GitCredentialID
+				}
+				if authPayload := s.ResolveGitAuth(tenantID, credID, r.GitURL); authPayload != nil {
+					syncPayload["git_auth"] = authPayload
+				}
+				raw, rpcErr := s.termHub.CallAgentRPC(ctx, resolvedAgent, "git_clone_or_sync", "", syncPayload)
 				if rpcErr != nil {
 					item.Error = rpcErr.Error()
 					results[i] = item
@@ -586,12 +594,16 @@ func (s *Service) SyncUserWorkspace(tenantID, userID uint64, userName string, pr
 	// Single-repo clone/sync
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, resolvedAgent, "git_clone_or_sync", "", map[string]any{
+	singlePayload := map[string]any{
 		"repo_dir":       workdir,
 		"git_url":        proj.GitURL,
 		"default_branch": proj.DefaultBranch,
 		"auto_pull":      autoPull,
-	})
+	}
+	if authPayload := s.ResolveGitAuth(tenantID, proj.GitCredentialID, proj.GitURL); authPayload != nil {
+		singlePayload["git_auth"] = authPayload
+	}
+	raw, err := s.termHub.CallAgentRPC(ctx, resolvedAgent, "git_clone_or_sync", "", singlePayload)
 	if err != nil {
 		return nil, err
 	}

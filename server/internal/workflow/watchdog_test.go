@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"ai-dev-platform/server/internal/model"
+	"ai-dev-platform/server/internal/term"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
@@ -489,5 +491,46 @@ func TestWatchdogDoesNotKillStartingRunOnPriorClosedSession(t *testing.T) {
 	db.Model(&sess).UpdateColumn("updated_at", now.Add(-5*time.Second))
 	if rel := svc.CheckAndReleaseStaleRuns(now); rel != 1 {
 		t.Fatalf("expected running run to be released when session closed after StartedAt, got released=%d", rel)
+	}
+}
+
+func TestSplitHealthURLsAndReconcileOfflineTestEnv(t *testing.T) {
+	urls := splitHealthURLs("http://127.0.0.1:5173/, http://127.0.0.1:8000/health;\nhttp://127.0.0.1:5173/")
+	if len(urls) != 2 || urls[0] != "http://127.0.0.1:5173/" || urls[1] != "http://127.0.0.1:8000/health" {
+		t.Fatalf("unexpected splitHealthURLs: %+v", urls)
+	}
+
+	db := setupWatchdogTestDB(t)
+	hub := term.NewHub(db, nil, nil)
+	svc := NewService(db, hub)
+
+	now := time.Now()
+	db.Create(&model.AgentNode{
+		TenantID: 1, AgentID: "ag-offline-test", Name: "LAPTOP-TEST", OS: "windows", Online: false, Enabled: true,
+	})
+	proj := model.Project{
+		TenantID:      1,
+		Name:          "LIZI",
+		Code:          "lizi",
+		Status:        model.ProjectStatusActive,
+		TestAgentID:   "ag-offline-test",
+		TestEnvURL:    "http://127.0.0.1:5173/",
+		TestHealthURL: "http://127.0.0.1:5173/",
+		TestStatus:    "healthy",
+		TestCheckedAt: &now,
+	}
+	db.Create(&proj)
+
+	// Hosting node is offline in termHub -> ReconcileTestEnvHealth must immediately downgrade healthy -> offline
+	if n := svc.ReconcileTestEnvHealth(now.Add(time.Minute)); n != 1 {
+		t.Fatalf("expected 1 project transitioned to offline, got %d", n)
+	}
+	var got model.Project
+	db.First(&got, proj.ID)
+	if got.TestStatus != "offline" {
+		t.Fatalf("expected test_status=offline, got %q (msg=%q)", got.TestStatus, got.TestStatusMsg)
+	}
+	if !strings.Contains(got.TestStatusMsg, "LAPTOP-TEST") {
+		t.Fatalf("expected offline msg to mention node name, got %q", got.TestStatusMsg)
 	}
 }

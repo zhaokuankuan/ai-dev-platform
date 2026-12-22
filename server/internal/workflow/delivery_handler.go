@@ -15,10 +15,19 @@ import (
 )
 
 func (h *Handler) registerDeliveryRoutes(api *gin.RouterGroup) {
-	// Item 1: Git Diff & Commit/Merge/Push (+ AI Auto-Resolve Conflict)
+	// Item 1: Git Diff & Commit/Merge/Push (+ AI Auto-Resolve Conflict + Code Review Gate)
 	api.GET("/requirements/:id/git-diff", h.getReqGitDiff)
 	api.POST("/requirements/:id/git-commit", h.commitReqGit)
 	api.POST("/requirements/:id/git-auto-merge", h.autoResolveReqMerge)
+	api.GET("/requirements/:id/code-reviews", h.listCodeReviews)
+	api.POST("/requirements/:id/code-reviews", h.createCodeReview)
+	api.POST("/code-reviews/:reviewId/approve", h.approveCodeReview)
+	api.POST("/code-reviews/:reviewId/request-changes", h.requestChangesCodeReview)
+
+	// Batch 3: Plan Approval Gate & Project AI Memory Sync
+	api.POST("/requirements/:id/plan/approve", h.approveReqPlan)
+	api.POST("/requirements/:id/plan/reject", h.rejectReqPlan)
+	api.POST("/projects/:id/memory/sync", h.syncProjectMemory)
 
 	// Item 2: Test Env Failure -> Auto-Fix by AI
 	api.POST("/requirements/:id/fix-test-error", h.fixTestError)

@@ -2,6 +2,14 @@ import { http, getStoredToken } from './client';
 
 // ==================== M2: Model Access & SmartChat ====================
 
+export interface ChannelWindowStats {
+  channel_id: number;
+  total_10m: number;
+  err_10m: number;
+  rate_429_10m: number;
+  error_rate: number;
+}
+
 export interface ModelChannel {
   id: number;
   name: string;
@@ -14,8 +22,127 @@ export interface ModelChannel {
   is_default: boolean;
   balance_cny: number;
   balance_alert_cny: number;
+  fallback_channel_ids?: number[];
+  fallback_model_map?: Record<string, string>;
+  cooldown_until?: string;
+  recent_error_count?: number;
+  last_error_msg?: string;
+  in_cooldown?: boolean;
+  stats?: ChannelWindowStats;
   remark: string;
   created_at: string;
+}
+
+export interface BudgetPolicyItem {
+  id: number;
+  name: string;
+  scope_type: 'requirement' | 'project_daily' | 'user_monthly' | 'global_daily';
+  scope_id: number;
+  max_tokens: number;
+  max_cost_cny: number;
+  warn_percent: number;
+  hard_block: boolean;
+  enabled: boolean;
+  last_triggered_at?: string;
+  created_at: string;
+}
+
+export interface SkillItem {
+  id: number;
+  name: string;
+  description: string;
+  category?: string;
+  tech_stacks?: string[];
+  trigger_hint?: string;
+  load_mode?: 'on_demand' | 'always' | string;
+  usage_count?: number;
+  enabled: boolean;
+  scope_all: boolean;
+  targets: string[];
+  latest_md: string;
+  project_count?: number;
+  current_version?: number;
+}
+
+export interface ProjectSkillView {
+  skill_id: number;
+  skill: SkillItem;
+  bound: boolean;
+  enabled: boolean;
+  load_mode_override: string;
+  effective_mode: string;
+  pinned_version_id: number;
+  custom_note: string;
+  recommended: boolean;
+  latest_md: string;
+}
+
+export interface GitCredentialItem {
+  id: number;
+  name: string;
+  auth_type: 'pat_https' | 'ssh_key' | string;
+  host_pattern: string;
+  username: string;
+  secret_mask: string;
+  remark: string;
+  created_at: string;
+}
+
+export interface CodeReviewItem {
+  id: number;
+  project_id: number;
+  requirement_id: number;
+  source_branch: string;
+  target_branch: string;
+  diff_summary: string;
+  diff_preview: string;
+  changed_files: string[];
+  status: 'pending' | 'approved' | 'changes_requested' | 'merged' | string;
+  reviewer_name: string;
+  review_comment: string;
+  pre_merge_check_output: string;
+  created_by_name: string;
+  reviewed_at?: string;
+  created_at: string;
+}
+
+export interface EfficiencyAnalytics {
+  days: number;
+  total_completed: number;
+  median_lead_time_hours: number;
+  avg_lead_time_hours: number;
+  first_pass_rate_pct: number;
+  rework_rate_pct: number;
+  attention_rate_pct: number;
+  total_runs: number;
+  attention_runs: number;
+  model_roi: {
+    model_name: string;
+    req_count: number;
+    completed_count: number;
+    first_pass_pct: number;
+    avg_cost_cny: number;
+    total_cost_cny: number;
+    total_tokens: number;
+  }[];
+}
+
+export interface MaintenanceStatus {
+  db_driver: string;
+  db_size_bytes: number;
+  term_log_count: number;
+  metric_count: number;
+  term_session_count: number;
+  term_log_retention_days: number;
+  metric_retention_days: number;
+  backup_keep_days: number;
+  last_run?: {
+    at: string;
+    deleted_logs: number;
+    deleted_metrics: number;
+    backup_file: string;
+  };
+  backups: { name: string; size_bytes: number; mod_time: string }[];
 }
 
 export interface ModelPrice {
@@ -244,6 +371,7 @@ export interface WorkflowItem {
   model_name: string;
   effort: string;
   destroy_on_done: boolean;
+  require_plan_approval?: boolean;
   enabled: boolean;
   is_default: boolean;
   version: number;
@@ -649,12 +777,75 @@ export const v1Api = {
   promoteRuleLines: (lines: string[]) => http.post('/global-rules/promote', { lines }),
   scanRules: () => http.post<never, { pushed_nodes: number }>('/global-rules/scan'),
   listSkills: () =>
-    http.get<never, { items: { id: number; name: string; description: string; enabled: boolean; scope_all: boolean; targets: string[]; latest_md: string }[] }>('/skills'),
-  createSkill: (data: { name: string; description: string; skill_md: string; scope_all: boolean; targets: string[] }) =>
-    http.post('/skills', data),
+    http.get<never, { items: SkillItem[] }>('/skills'),
+  listSkillCatalog: (category?: string) =>
+    http.get<never, { items: SkillItem[] }>('/skills/catalog', { params: category ? { category } : undefined }),
+  createSkill: (data: {
+    name: string;
+    description: string;
+    category?: string;
+    tech_stacks?: string[];
+    trigger_hint?: string;
+    load_mode?: string;
+    skill_md: string;
+    scope_all: boolean;
+    targets: string[];
+  }) => http.post('/skills', data),
+  updateSkill: (id: number, data: Record<string, unknown>) => http.put(`/skills/${id}`, data),
+  importSkillMarkdown: (data: { name?: string; raw_markdown: string }) =>
+    http.post<never, { skill: SkillItem; updated: boolean }>('/skills/import', data),
   toggleSkill: (id: number) => http.post(`/skills/${id}/toggle`),
   deploySkill: (id: number) => http.post<never, { pushed_nodes: number }>(`/skills/${id}/deploy`),
   deleteSkill: (id: number) => http.delete(`/skills/${id}`),
+  listProjectSkills: (projectId: number) =>
+    http.get<never, { project_id: number; project_tech_stack: string; items: ProjectSkillView[] }>(`/projects/${projectId}/skills`),
+  saveProjectSkills: (
+    projectId: number,
+    items: { skill_id: number; enabled: boolean; load_mode_override: string; pinned_version_id: number; custom_note: string }[]
+  ) => http.put<never, { project_id: number; enabled_count: number }>(`/projects/${projectId}/skills`, { items }),
+
+  // Batch 2: Private Git Credentials & Code Review Gate
+  listGitCredentials: () => http.get<never, { items: GitCredentialItem[] }>('/git-credentials'),
+  createGitCredential: (data: { name: string; auth_type: string; host_pattern: string; username: string; secret: string; remark?: string }) =>
+    http.post<never, GitCredentialItem>('/git-credentials', data),
+  updateGitCredential: (id: number, data: Record<string, unknown>) => http.put<never, GitCredentialItem>(`/git-credentials/${id}`, data),
+  deleteGitCredential: (id: number) => http.delete(`/git-credentials/${id}`),
+  listCodeReviews: (reqId: number) => http.get<never, { items: CodeReviewItem[] }>(`/requirements/${reqId}/code-reviews`),
+  createCodeReview: (reqId: number) => http.post<never, CodeReviewItem>(`/requirements/${reqId}/code-reviews`, {}, { timeout: 60000 }),
+  approveCodeReview: (reviewId: number, comment?: string, push?: boolean) =>
+    http.post<never, { review: CodeReviewItem; merge_result?: Record<string, unknown> }>(
+      `/code-reviews/${reviewId}/approve`,
+      { comment: comment || '', push: Boolean(push) },
+      { timeout: 120000 }
+    ),
+  requestChangesCodeReview: (reviewId: number, comment: string, triggerAI?: boolean) =>
+    http.post<never, { review: CodeReviewItem; triggered_run_id?: number }>(
+      `/code-reviews/${reviewId}/request-changes`,
+      { comment, trigger_ai: Boolean(triggerAI) },
+      { timeout: 90000 }
+    ),
+
+  // Batch 3: Plan Approval, Repo Memory Sync & Engineering Efficiency (DORA)
+  approveReqPlan: (reqId: number, comment?: string, autoStart?: boolean) =>
+    http.post<never, { requirement_id: number; plan_status: string; triggered_run_id?: number }>(
+      `/requirements/${reqId}/plan/approve`,
+      { comment: comment || '', auto_start: autoStart !== false },
+      { timeout: 120000 }
+    ),
+  rejectReqPlan: (reqId: number, comment: string, autoReplan?: boolean) =>
+    http.post<never, { requirement_id: number; plan_status: string; triggered_run_id?: number }>(
+      `/requirements/${reqId}/plan/reject`,
+      { comment, auto_replan: Boolean(autoReplan) },
+      { timeout: 120000 }
+    ),
+  syncProjectMemory: (projectId: number) =>
+    http.post<never, { doc_id: number; title: string; version: number; length: number }>(
+      `/projects/${projectId}/memory/sync`,
+      {},
+      { timeout: 60000 }
+    ),
+  getEfficiencyAnalytics: (days = 30, projectId?: number) =>
+    http.get<never, EfficiencyAnalytics>('/dashboard/efficiency', { params: { days, ...(projectId ? { project_id: projectId } : {}) } }),
   envOverview: () => http.get<never, { var_count: number; nodes: { agent_id: string; sync_status: string; drifted_vars_json: string; last_scanned_at?: string }[] }>('/node-env/overview'),
   listEnvVars: () =>
     http.get<never, { items: { id: number; project_id: number; name: string; masked_value: string; description: string; node_scope: number; updated_at: string }[] }>('/node-env/vars'),
@@ -741,4 +932,13 @@ export const v1Api = {
       max_5h_pct: number;
     }>('/usage/api-prefer'),
   saveAPIPrefer: (data: Record<string, unknown>) => http.put('/usage/api-prefer', data),
+
+  // Batch 1: Channel Cooldown, Budget Circuit-Breaker & System Maintenance
+  clearChannelCooldown: (id: number) => http.post(`/model-channels/${id}/clear-cooldown`),
+  listBudgetPolicies: () => http.get<never, { items: BudgetPolicyItem[] }>('/budget-policies'),
+  createBudgetPolicy: (data: Partial<BudgetPolicyItem>) => http.post<never, BudgetPolicyItem>('/budget-policies', data),
+  updateBudgetPolicy: (id: number, data: Partial<BudgetPolicyItem>) => http.put<never, BudgetPolicyItem>(`/budget-policies/${id}`, data),
+  deleteBudgetPolicy: (id: number) => http.delete(`/budget-policies/${id}`),
+  getMaintenanceStatus: () => http.get<never, MaintenanceStatus>('/system/maintenance/status'),
+  runMaintenanceNow: () => http.post<never, { ran: boolean; deleted_logs: number; deleted_metrics: number; backup_file: string; pruned_backups: number }>('/system/maintenance/run'),
 };

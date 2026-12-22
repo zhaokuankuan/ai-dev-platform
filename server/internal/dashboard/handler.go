@@ -31,6 +31,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/dashboard/flowboard", h.FlowBoard)
 	rg.GET("/dashboard/gantt", h.Gantt)
 	rg.GET("/dashboard/analytics", h.Analytics)
+	rg.GET("/dashboard/efficiency", h.Efficiency)
 	rg.GET("/dashboard/recent-logs", h.RecentLogs)
 	rg.GET("/me/todos", h.MyTodos)
 	rg.GET("/filter-presets", h.ListFilterPresets)

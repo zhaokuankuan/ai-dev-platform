@@ -21,7 +21,7 @@ import {
 } from '@douyinfe/semi-ui';
 import { IconCopy, IconDelete, IconDownload, IconEyeOpened, IconPlus, IconRefresh, IconSend, IconSync } from '@douyinfe/semi-icons';
 import { api, UserItem } from '../api/client';
-import { AgentDownloadItem, AgentNode, EnrollmentCode, v1Api } from '../api/v1';
+import { AgentDownloadItem, AgentNode, EnrollmentCode, GitCredentialItem, SkillItem, v1Api } from '../api/v1';
 import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
 
@@ -118,9 +118,34 @@ export const NodesAndGovernancePage: React.FC = () => {
   const [ruleVers, setRuleVers] = useState<{ id: number; version_no: number; fingerprint: string; note: string; created_by_name: string; is_current: boolean; created_at: string; content: string }[]>([]);
 
   // Skills
-  const [skills, setSkills] = useState<{ id: number; name: string; description: string; enabled: boolean; scope_all: boolean; targets: string[]; latest_md: string }[]>([]);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
   const [skillModal, setSkillModal] = useState(false);
-  const [skillForm, setSkillForm] = useState({ name: '', description: '', skill_md: '# Skill 指引\n\n- 规则 1\n', scope_all: true, targets: ['claude', 'codex'] });
+  const [editSkillId, setEditSkillId] = useState<number | null>(null);
+  const [skillImportModal, setSkillImportModal] = useState(false);
+  const [skillImportRaw, setSkillImportRaw] = useState('---\nname: go-api-standard\ndescription: Go HTTP API 开发与错误处理规范\ncategory: backend\ntech_stacks: [go]\ntrigger_hint: 新增或修改 Go HTTP/Gin 接口、鉴权或错误处理时加载\nload_mode: on_demand\n---\n\n# Go API 规范\n\n1. 所有错误必须使用 %w 包装。\n2. 接口必须校验租户与项目权限。\n');
+  const [skillForm, setSkillForm] = useState({
+    name: '',
+    description: '',
+    category: 'general',
+    tech_stacks_text: '',
+    trigger_hint: '',
+    load_mode: 'on_demand',
+    skill_md: '# Skill 指引\n\n- 规则 1\n',
+    scope_all: true,
+    targets: ['claude', 'codex'],
+  });
+
+  // Private Git Credentials
+  const [gitCreds, setGitCreds] = useState<GitCredentialItem[]>([]);
+  const [gitCredModal, setGitCredModal] = useState(false);
+  const [gitCredForm, setGitCredForm] = useState({
+    name: '',
+    auth_type: 'pat_https',
+    host_pattern: '',
+    username: 'oauth2',
+    secret: '',
+    remark: '',
+  });
 
   // Node Env
   const [envVars, setEnvVars] = useState<{ id: number; project_id: number; name: string; masked_value: string; description: string }[]>([]);
@@ -158,7 +183,8 @@ export const NodesAndGovernancePage: React.FC = () => {
             v1Api.listSkills(),
             v1Api.listEnvVars(),
             v1Api.envOverview(),
-          ]).then(([ro, rm, sk, ev, eo]) => {
+            v1Api.listGitCredentials().catch(() => ({ items: [] as GitCredentialItem[] })),
+          ]).then(([ro, rm, sk, ev, eo, gc]) => {
             setRuleCur(ro.current || null);
             setRuleText(ro.current?.content || '');
             setRuleNodes(ro.nodes || []);
@@ -166,6 +192,7 @@ export const NodesAndGovernancePage: React.FC = () => {
             setSkills(sk.items || []);
             setEnvVars(ev.items || []);
             setEnvNodes(eo.nodes || []);
+            setGitCreds(gc.items || []);
           })
         : Promise.resolve();
 
@@ -667,9 +694,37 @@ export const NodesAndGovernancePage: React.FC = () => {
 
         {/* Tab 4: Skill Center */}
         {canGov && (
-        <TabPane tab={`Skill 中心 (${skills.length})`} itemKey="skills">
-          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
-            <Button theme="solid" icon={<IconPlus />} onClick={() => setSkillModal(true)}>
+        <TabPane tab={`全局 Skill 中心 (${skills.length})`} itemKey="skills">
+          <Banner
+            type="info"
+            fullMode={false}
+            closeIcon={null}
+            style={{ marginBottom: 12 }}
+            description="在此集中维护组织级 AI Skills 技能包；各项目在「项目管理 → 治理 → AI Skills」中按需勾选装配。默认「按需加载」仅向 AI 暴露触发索引，命中时由 AI 自动调用 MCP get_skill 拉取正文，不浪费上下文 Token。"
+          />
+          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setSkillImportModal(true)}>
+              导入 SKILL.md
+            </Button>
+            <Button
+              theme="solid"
+              icon={<IconPlus />}
+              onClick={() => {
+                setEditSkillId(null);
+                setSkillForm({
+                  name: '',
+                  description: '',
+                  category: 'general',
+                  tech_stacks_text: '',
+                  trigger_hint: '',
+                  load_mode: 'on_demand',
+                  skill_md: '# Skill 指引\n\n- 规则 1\n',
+                  scope_all: true,
+                  targets: ['claude', 'codex'],
+                });
+                setSkillModal(true);
+              }}
+            >
               新建 Skill 技能包
             </Button>
           </div>
@@ -678,12 +733,43 @@ export const NodesAndGovernancePage: React.FC = () => {
             dataSource={skills}
             pagination={false}
             columns={[
-              { title: '名称', dataIndex: 'name', render: (v) => <strong>{v}</strong> },
-              { title: '说明', dataIndex: 'description' },
               {
-                title: '目标 CLI',
+                title: '名称 / 分类',
                 render: (_, r) => (
-                  <Space>{(r.targets || []).map((t) => <Tag key={t} size="small">{t}</Tag>)}</Space>
+                  <Space wrap spacing={4}>
+                    <strong>{r.name}</strong>
+                    <Tag size="small" color="blue">{r.category || 'general'}</Tag>
+                    <Tag size="small" color={r.load_mode === 'always' ? 'orange' : 'cyan'}>
+                      {r.load_mode === 'always' ? '每次必载' : '按需加载'}
+                    </Tag>
+                    {r.current_version ? <Tag size="small" type="light">v{r.current_version}</Tag> : null}
+                  </Space>
+                ),
+              },
+              {
+                title: '说明与触发提示',
+                render: (_, r) => (
+                  <div style={{ fontSize: 12 }}>
+                    <div>{r.description || '-'}</div>
+                    {r.trigger_hint && (
+                      <div style={{ color: 'var(--semi-color-text-2)', marginTop: 2 }}>触发：{r.trigger_hint}</div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                title: '技术栈 / 使用统计',
+                render: (_, r) => (
+                  <Space vertical align="start" spacing={2}>
+                    <Space wrap spacing={4}>
+                      {(r.tech_stacks || []).length > 0
+                        ? (r.tech_stacks || []).map((st) => <Tag key={st} size="small" color="green">{st}</Tag>)
+                        : <span style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>全栈通用</span>}
+                    </Space>
+                    <span style={{ fontSize: 11, color: 'var(--semi-color-text-2)' }}>
+                      绑定 {r.project_count || 0} 项目 · AI 调用 {r.usage_count || 0} 次
+                    </span>
+                  </Space>
                 ),
               },
               {
@@ -692,9 +778,29 @@ export const NodesAndGovernancePage: React.FC = () => {
               },
               {
                 title: '操作',
-                width: 180,
+                width: 230,
                 render: (_, r) => (
                   <Space>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setEditSkillId(r.id);
+                        setSkillForm({
+                          name: r.name,
+                          description: r.description || '',
+                          category: r.category || 'general',
+                          tech_stacks_text: (r.tech_stacks || []).join(', '),
+                          trigger_hint: r.trigger_hint || '',
+                          load_mode: r.load_mode || 'on_demand',
+                          skill_md: r.latest_md || '',
+                          scope_all: r.scope_all,
+                          targets: r.targets || ['claude', 'codex'],
+                        });
+                        setSkillModal(true);
+                      }}
+                    >
+                      编辑
+                    </Button>
                     <Button
                       size="small"
                       theme="solid"
@@ -707,6 +813,50 @@ export const NodesAndGovernancePage: React.FC = () => {
                       <Button size="small" type="danger" icon={<IconDelete />} />
                     </Popconfirm>
                   </Space>
+                ),
+              },
+            ]}
+          />
+        </TabPane>
+        )}
+
+        {/* Tab 4.5: Private Git Credentials */}
+        {canGov && (
+        <TabPane tab={`私有 Git 凭据 (${gitCreds.length})`} itemKey="git-creds">
+          <Banner
+            type="info"
+            fullMode={false}
+            closeIcon={null}
+            style={{ marginBottom: 12 }}
+            description="使用 AES-256-GCM 密文托管私有 Git 仓库 PAT / SSH 部署私钥；在项目配置中选择绑定后，执行节点拉取/推送时通过临时 Header 或 0600 临时私钥注入，绝不落盘明文至 .git/config。"
+          />
+          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
+            <Button theme="solid" icon={<IconPlus />} onClick={() => setGitCredModal(true)}>
+              新增 Git 凭据
+            </Button>
+          </div>
+          <Table
+            rowKey="id"
+            dataSource={gitCreds}
+            pagination={false}
+            columns={[
+              { title: '凭据名称', dataIndex: 'name', render: (v) => <strong>{v}</strong> },
+              {
+                title: '鉴权方式',
+                dataIndex: 'auth_type',
+                render: (v) => <Tag color={v === 'ssh_key' ? 'purple' : 'blue'}>{v === 'ssh_key' ? 'SSH 部署私钥' : 'HTTPS PAT 令牌'}</Tag>,
+              },
+              { title: '匹配域名', dataIndex: 'host_pattern', render: (v) => <code>{v || '全部域名'}</code> },
+              { title: '用户名', dataIndex: 'username', render: (v) => <code>{v || '-'}</code> },
+              { title: '密文掩码', dataIndex: 'secret_mask', render: (v) => <code>{v || '已加密'}</code> },
+              { title: '备注', dataIndex: 'remark' },
+              {
+                title: '操作',
+                width: 90,
+                render: (_, r) => (
+                  <Popconfirm title="确认删除此 Git 凭据？" onConfirm={() => v1Api.deleteGitCredential(r.id).then(loadAll)}>
+                    <Button size="small" type="danger" icon={<IconDelete />} />
+                  </Popconfirm>
                 ),
               },
             ]}
@@ -799,31 +949,132 @@ export const NodesAndGovernancePage: React.FC = () => {
       </Modal>
 
       <Modal
-        title="新建 Skill 技能包"
+        title={editSkillId ? `编辑 Skill：${skillForm.name}` : '新建全局 Skill 技能包'}
         visible={skillModal}
         onCancel={() => setSkillModal(false)}
         onOk={async () => {
           if (!skillForm.name.trim()) return;
-          await v1Api.createSkill(skillForm);
+          const stacks = skillForm.tech_stacks_text
+            .split(/[,，\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const payload = {
+            name: skillForm.name.trim(),
+            description: skillForm.description,
+            category: skillForm.category,
+            tech_stacks: stacks,
+            trigger_hint: skillForm.trigger_hint,
+            load_mode: skillForm.load_mode,
+            skill_md: skillForm.skill_md,
+            scope_all: skillForm.scope_all,
+            targets: skillForm.targets,
+          };
+          if (editSkillId) {
+            await v1Api.updateSkill(editSkillId, payload);
+            Toast.success('Skill 已更新并发布新版本');
+          } else {
+            await v1Api.createSkill(payload);
+            Toast.success('Skill 技能包已创建');
+          }
           setSkillModal(false);
           loadAll();
         }}
-        width={600}
+        width={660}
       >
         <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
-          <Input value={skillForm.name} onChange={(v) => setSkillForm({ ...skillForm, name: v })} placeholder="Skill 标识名（如：go-code-review）" />
-          <Input value={skillForm.description} onChange={(v) => setSkillForm({ ...skillForm, description: v })} placeholder="简短描述" />
-          <Select
-            multiple
-            style={{ width: '100%' }}
-            value={skillForm.targets}
-            onChange={(v) => setSkillForm({ ...skillForm, targets: (v as string[]) || ['claude'] })}
-            optionList={[
-              { value: 'claude', label: 'Claude Code (~/.claude/skills)' },
-              { value: 'codex', label: 'Codex CLI (~/.codex/skills)' },
-            ]}
-          />
-          <TextArea rows={8} value={skillForm.skill_md} onChange={(v) => setSkillForm({ ...skillForm, skill_md: v })} style={{ fontFamily: 'monospace' }} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px 150px', gap: 8, width: '100%' }}>
+            <Input disabled={!!editSkillId} value={skillForm.name} onChange={(v) => setSkillForm({ ...skillForm, name: v })} placeholder="Skill 标识名（如：go-api-standard）" />
+            <Select
+              style={{ width: '100%' }}
+              value={skillForm.category}
+              onChange={(v) => setSkillForm({ ...skillForm, category: String(v) })}
+              optionList={[
+                { value: 'backend', label: '后端 (backend)' },
+                { value: 'frontend', label: '前端 (frontend)' },
+                { value: 'testing', label: '测试 (testing)' },
+                { value: 'devops', label: '运维 (devops)' },
+                { value: 'security', label: '安全 (security)' },
+                { value: 'general', label: '通用 (general)' },
+              ]}
+            />
+            <Select
+              style={{ width: '100%' }}
+              value={skillForm.load_mode}
+              onChange={(v) => setSkillForm({ ...skillForm, load_mode: String(v) })}
+              optionList={[
+                { value: 'on_demand', label: '按需加载 (推荐)' },
+                { value: 'always', label: '每次开工必载' },
+              ]}
+            />
+          </div>
+          <Input value={skillForm.description} onChange={(v) => setSkillForm({ ...skillForm, description: v })} placeholder="简短描述（展示在目录与列表）" />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+            <Input value={skillForm.trigger_hint} onChange={(v) => setSkillForm({ ...skillForm, trigger_hint: v })} placeholder="AI 触发提示（例如：涉及数据库 DDL/索引变更时加载）" />
+            <Input value={skillForm.tech_stacks_text} onChange={(v) => setSkillForm({ ...skillForm, tech_stacks_text: v })} placeholder="匹配技术栈（逗号分隔，如：go, java, react）" />
+          </div>
+          <TextArea rows={10} value={skillForm.skill_md} onChange={(v) => setSkillForm({ ...skillForm, skill_md: v })} style={{ fontFamily: 'monospace' }} placeholder="SKILL.md 完整规范正文..." />
+        </Space>
+      </Modal>
+
+      <Modal
+        title="从 SKILL.md 快速导入技能包"
+        visible={skillImportModal}
+        onCancel={() => setSkillImportModal(false)}
+        onOk={async () => {
+          if (!skillImportRaw.trim()) return;
+          const res = await v1Api.importSkillMarkdown({ raw_markdown: skillImportRaw });
+          Toast.success(res.updated ? `已更新 Skill「${res.skill.name}」新版本` : `已导入新 Skill「${res.skill.name}」`);
+          setSkillImportModal(false);
+          loadAll();
+        }}
+        width={660}
+      >
+        <Typography.Paragraph type="secondary" size="small">
+          粘贴标准带 YAML Frontmatter（name / description / category / tech_stacks / trigger_hint / load_mode）的 SKILL.md 文本即可一键建库或增量发版。
+        </Typography.Paragraph>
+        <TextArea rows={13} value={skillImportRaw} onChange={setSkillImportRaw} style={{ fontFamily: 'monospace' }} />
+      </Modal>
+
+      <Modal
+        title="新增私有 Git 凭据（AES-256-GCM 加密托管）"
+        visible={gitCredModal}
+        onCancel={() => setGitCredModal(false)}
+        onOk={async () => {
+          if (!gitCredForm.name.trim() || !gitCredForm.secret.trim()) {
+            Toast.warning('请填写凭据名称与令牌/私钥内容');
+            return;
+          }
+          await v1Api.createGitCredential(gitCredForm);
+          Toast.success('私有 Git 凭据已加密保存');
+          setGitCredModal(false);
+          setGitCredForm({ name: '', auth_type: 'pat_https', host_pattern: '', username: 'oauth2', secret: '', remark: '' });
+          loadAll();
+        }}
+        width={560}
+      >
+        <Space vertical align="start" style={{ width: '100%' }} spacing="medium">
+          <Input value={gitCredForm.name} onChange={(v) => setGitCredForm({ ...gitCredForm, name: v })} placeholder="凭据名称（如：公司内网 GitLab CI Token）" />
+          <Space style={{ width: '100%' }}>
+            <Select
+              style={{ width: 180 }}
+              value={gitCredForm.auth_type}
+              onChange={(v) => setGitCredForm({ ...gitCredForm, auth_type: String(v) })}
+              optionList={[
+                { value: 'pat_https', label: 'HTTPS PAT / Token' },
+                { value: 'ssh_key', label: 'SSH 部署私钥' },
+              ]}
+            />
+            <Input style={{ flex: 1 }} value={gitCredForm.host_pattern} onChange={(v) => setGitCredForm({ ...gitCredForm, host_pattern: v })} placeholder="匹配域名（如：gitlab.company.com，留空通配）" />
+          </Space>
+          {gitCredForm.auth_type === 'pat_https' ? (
+            <>
+              <Input value={gitCredForm.username} onChange={(v) => setGitCredForm({ ...gitCredForm, username: v })} placeholder="HTTPS 用户名（GitLab 填 oauth2，GitHub 填 x-access-token）" />
+              <Input mode="password" value={gitCredForm.secret} onChange={(v) => setGitCredForm({ ...gitCredForm, secret: v })} placeholder="Personal Access Token / Password" />
+            </>
+          ) : (
+            <TextArea rows={6} value={gitCredForm.secret} onChange={(v) => setGitCredForm({ ...gitCredForm, secret: v })} style={{ fontFamily: 'monospace' }} placeholder="-----BEGIN OPENSSH PRIVATE KEY----- ..." />
+          )}
+          <Input value={gitCredForm.remark} onChange={(v) => setGitCredForm({ ...gitCredForm, remark: v })} placeholder="备注（可选）" />
         </Space>
       </Modal>
 

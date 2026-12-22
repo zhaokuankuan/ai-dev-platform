@@ -43,6 +43,7 @@ type Handler struct {
 	OnPromoteQACases    func(tenantID, projectID, reqID uint64, addToSmoke bool) (int64, error)
 	OnGenQACases        func(tenantID, userID uint64, userName string, projectID, reqID uint64)
 	OnPrereqSatisfied   func(tenantID, userID uint64, userName string, projectID, completedReqID uint64)
+	IsAgentOnline       func(agentID string) bool
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config, authSvc *auth.Service, audit *auth.AuditLogger) *Handler {
@@ -461,12 +462,18 @@ func (h *Handler) Detail(c *gin.Context) {
 		PreferredAgentOnline     bool   `json:"preferred_agent_online"`
 		PreferredAgentShared     bool   `json:"preferred_agent_shared"`
 		PreferredAgentPublicHost string `json:"preferred_agent_public_host"`
+		TestAgentName            string `json:"test_agent_name"`
+		TestAgentOnline          bool   `json:"test_agent_online"`
 	}
 	dProj := detailProject{Project: proj}
-	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+	lookupNode := func(aid string) (name string, online bool, shared bool, pubHost string) {
+		aid = strings.TrimSpace(aid)
+		if aid == "" {
+			return "", false, false, ""
+		}
 		var an model.AgentNode
 		if h.db.Select("agent_id, name, hostname, online, is_shared, public_host").
-			Where("tenant_id = ? AND agent_id = ?", p.User.TenantID, strings.TrimSpace(proj.PreferredAgentID)).First(&an).Error == nil {
+			Where("tenant_id = ? AND agent_id = ?", p.User.TenantID, aid).First(&an).Error == nil {
 			lbl := strings.TrimSpace(an.Name)
 			if lbl == "" {
 				lbl = strings.TrimSpace(an.Hostname)
@@ -474,10 +481,26 @@ func (h *Handler) Detail(c *gin.Context) {
 			if lbl == "" {
 				lbl = an.AgentID
 			}
-			dProj.PreferredAgentName = lbl
-			dProj.PreferredAgentOnline = an.Online
-			dProj.PreferredAgentShared = an.IsShared
-			dProj.PreferredAgentPublicHost = strings.TrimSpace(an.PublicHost)
+			on := an.Online
+			if h.IsAgentOnline != nil {
+				on = h.IsAgentOnline(aid)
+			}
+			return lbl, on, an.IsShared, strings.TrimSpace(an.PublicHost)
+		}
+		return aid, false, false, ""
+	}
+	if strings.TrimSpace(proj.PreferredAgentID) != "" {
+		dProj.PreferredAgentName, dProj.PreferredAgentOnline, dProj.PreferredAgentShared, dProj.PreferredAgentPublicHost = lookupNode(proj.PreferredAgentID)
+	}
+	effectiveTestAgent := strings.TrimSpace(proj.TestAgentID)
+	if effectiveTestAgent == "" {
+		effectiveTestAgent = strings.TrimSpace(proj.PreferredAgentID)
+	}
+	if effectiveTestAgent != "" {
+		dProj.TestAgentName, dProj.TestAgentOnline, _, _ = lookupNode(effectiveTestAgent)
+		if !dProj.TestAgentOnline && (dProj.TestStatus == "healthy" || dProj.TestStatus == "starting") {
+			dProj.TestStatus = "offline"
+			dProj.TestStatusMsg = fmt.Sprintf("测试承载节点「%s」当前离线，服务不可达", dProj.TestAgentName)
 		}
 	}
 

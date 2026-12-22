@@ -302,7 +302,17 @@ func (s *Service) CommitProjectGit(tenantID, userID uint64, userName string, pro
 	if wtBranch != "" {
 		payload["source_branch"] = wtBranch
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	if authPayload := s.ResolveGitAuth(tenantID, proj.GitCredentialID, proj.GitURL); authPayload != nil {
+		payload["git_auth"] = authPayload
+	}
+	if strings.TrimSpace(mergeTo) != "" && strings.TrimSpace(proj.PreMergeCheckCmd) != "" {
+		payload["pre_merge_check_cmd"] = strings.TrimSpace(proj.PreMergeCheckCmd)
+	}
+	timeout := 45 * time.Second
+	if strings.TrimSpace(proj.PreMergeCheckCmd) != "" && strings.TrimSpace(mergeTo) != "" {
+		timeout = 180 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	raw, err := s.termHub.CallAgentRPC(ctx, target.AgentID, "git_commit_push", "", payload)
 	autoInitialized := false
@@ -387,6 +397,15 @@ func (s *Service) EnsureWorktreeMergedForTesting(tenantID, userID uint64, userNa
 	if strings.TrimSpace(proj.ConcurrencyMode) != "worktree" && !proj.GitBranchIsolate {
 		return nil, nil
 	}
+	// 1.2 In-Platform Code Review Gate: block direct unapproved merge into main when project requires Code Review
+	if proj.RequireCodeReview && !s.HasApprovedCodeReview(tenantID, reqID) {
+		cr, _ := s.CreateOrRefreshCodeReview(tenantID, userID, userName, reqID)
+		crHint := ""
+		if cr != nil {
+			crHint = fmt.Sprintf("（已自动生成代码评审单 #%d）", cr.ID)
+		}
+		return nil, fmt.Errorf("项目已开启「主干合入前强制 Code Review 审批」%s，请先在需求详情「代码与自测验收」页审阅 Diff 并点击「审批通过并合入主干」", crHint)
+	}
 	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
 	if defaultBranch == "" {
 		defaultBranch = "main"
@@ -458,12 +477,16 @@ func (s *Service) EnsureReqBranchWithDir(proj *model.Project, repoDir string, re
 	branch := fmt.Sprintf("feat/req-%d", reqID)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, err := s.termHub.CallAgentRPC(ctx, agentID, "git_ensure_branch", "", map[string]any{
+	ensurePayload := map[string]any{
 		"repo_dir":     repoDir,
 		"branch":       branch,
 		"base_branch":  proj.DefaultBranch,
 		"fetch_origin": fetchOrigin,
-	})
+	}
+	if authPayload := s.ResolveGitAuth(proj.TenantID, proj.GitCredentialID, proj.GitURL); authPayload != nil {
+		ensurePayload["git_auth"] = authPayload
+	}
+	_, err := s.termHub.CallAgentRPC(ctx, agentID, "git_ensure_branch", "", ensurePayload)
 	if err != nil && isNotGitRepoErr(err) {
 		if canAutoInitLocalRepo(proj) {
 			if initErr := s.autoInitLocalGitDir(proj, agentID, repoDir); initErr == nil {
@@ -501,13 +524,17 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 	wtPath := joinRemotePath(repoDir, ".worktrees", fmt.Sprintf("req-%d", reqID))
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "worktree_create", "", map[string]any{
+	wtPayload := map[string]any{
 		"repo_dir":      repoDir,
 		"worktree_path": wtPath,
 		"branch":        branch,
 		"base_branch":   proj.DefaultBranch,
 		"fetch_origin":  fetchOrigin,
-	})
+	}
+	if authPayload := s.ResolveGitAuth(proj.TenantID, proj.GitCredentialID, proj.GitURL); authPayload != nil {
+		wtPayload["git_auth"] = authPayload
+	}
+	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "worktree_create", "", wtPayload)
 	if err != nil && isNotGitRepoErr(err) {
 		if canAutoInitLocalRepo(proj) {
 			if initErr := s.autoInitLocalGitDir(proj, agentID, repoDir); initErr == nil {
@@ -539,20 +566,44 @@ func (s *Service) PrepareWorktreeWithDir(proj *model.Project, repoDir string, re
 
 // ==================== Item 2: Test Env Health Check, Stop & Auto-Fix ====================
 
+// splitHealthURLs parses comma/semicolon/newline separated health probe URLs, supporting
+// multi-port fullstack projects (e.g. frontend 5173/ + backend 8000/health).
+func splitHealthURLs(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r'
+	})
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		u := strings.TrimSpace(p)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
+}
+
 func (s *Service) CheckTestEnvHealth(tenantID, projectID, reqID uint64) (map[string]any, error) {
-	return s.CheckTestEnvHealthForUser(tenantID, 0, projectID, reqID)
+	return s.CheckTestEnvHealthOnAgent(tenantID, 0, projectID, reqID, "")
 }
 
 func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID uint64) (map[string]any, error) {
+	return s.CheckTestEnvHealthOnAgent(tenantID, userID, projectID, reqID, "")
+}
+
+func (s *Service) CheckTestEnvHealthOnAgent(tenantID, userID, projectID, reqID uint64, preferAgentID string) (map[string]any, error) {
 	var proj model.Project
 	if err := s.db.Where("tenant_id = ? AND id = ?", tenantID, projectID).First(&proj).Error; err != nil {
 		return nil, errors.New("项目不存在")
 	}
-	healthURL := strings.TrimSpace(proj.TestHealthURL)
-	if healthURL == "" {
-		healthURL = strings.TrimSpace(proj.TestEnvURL)
+	rawHealth := strings.TrimSpace(proj.TestHealthURL)
+	if rawHealth == "" {
+		rawHealth = strings.TrimSpace(proj.TestEnvURL)
 	}
-	if healthURL == "" {
+	healthURLs := splitHealthURLs(rawHealth)
+	if len(healthURLs) == 0 {
 		return nil, errors.New("项目尚未配置测试环境访问地址或健康检查地址")
 	}
 	var reqPtr *model.Requirement
@@ -562,14 +613,42 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 			reqPtr = &r
 		}
 	}
+
 	probeWorkdir := strings.TrimSpace(proj.LocalWorkdir)
+	knownHostAgent := strings.TrimSpace(preferAgentID)
+	if knownHostAgent == "" {
+		knownHostAgent = strings.TrimSpace(proj.PreferredAgentID)
+	}
+	if knownHostAgent == "" {
+		knownHostAgent = strings.TrimSpace(proj.TestAgentID)
+	}
+
 	var agentID string
 	var err error
-	if strings.TrimSpace(proj.PreferredAgentID) != "" {
-		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
-		if err == nil && agentID != "" {
-			probeWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+	if knownHostAgent != "" {
+		// If we know the exact hosting node (shared test node or last-started node) and it is OFFLINE,
+		// immediately mark the project test_status as "offline" instead of hanging or drifting to another PC.
+		if s.termHub == nil || !s.termHub.IsAgentOnline(knownHostAgent) {
+			now := time.Now()
+			lbl := s.agentDisplayLabel(tenantID, knownHostAgent)
+			msg := fmt.Sprintf("测试承载节点「%s」当前离线，服务不可达", lbl)
+			_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+				"test_agent_id":   knownHostAgent,
+				"test_status":     "offline",
+				"test_status_msg": msg,
+				"test_checked_at": &now,
+			}).Error
+			return map[string]any{
+				"healthy":           false,
+				"test_status":       "offline",
+				"test_status_msg":   msg,
+				"test_agent_id":     knownHostAgent,
+				"test_agent_online": false,
+				"checked_at":        now,
+			}, nil
 		}
+		agentID = knownHostAgent
+		probeWorkdir = s.resolveTestWorkdirForAgent(tenantID, &proj, agentID)
 	} else if userID > 0 || reqPtr != nil {
 		var target ExecTarget
 		target, _, err = s.ResolveOnlineTargetForUser(tenantID, userID, &proj, reqPtr, "", proj.TestSessionName)
@@ -580,7 +659,7 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 	} else {
 		agentID, _, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", proj.TestSessionName)
 		if err == nil && agentID != "" {
-			probeWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+			probeWorkdir = s.resolveTestWorkdirForAgent(tenantID, &proj, agentID)
 		}
 	}
 	if err != nil || agentID == "" {
@@ -590,41 +669,67 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 		return nil, errors.New("当前无在线执行节点，无法探测测试环境状态")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	raw, err := s.termHub.CallAgentRPC(ctx, agentID, "http_health_check", "", map[string]any{
-		"url":         healthURL,
-		"timeout_sec": 5,
-		"workdir":     probeWorkdir,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var res map[string]any
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
+	allHealthy := true
+	okParts := make([]string, 0, len(healthURLs))
+	failParts := make([]string, 0)
+	var firstRes map[string]any
+	var lastTail string
+	for _, u := range healthURLs {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		raw, rpcErr := s.termHub.CallAgentRPC(ctx, agentID, "http_health_check", "", map[string]any{
+			"url":         u,
+			"timeout_sec": 5,
+			"workdir":     probeWorkdir,
+		})
+		cancel()
+		if rpcErr != nil {
+			allHealthy = false
+			failParts = append(failParts, fmt.Sprintf("探测调用失败(%s): %s", u, rpcErr.Error()))
+			continue
+		}
+		var one map[string]any
+		if json.Unmarshal(raw, &one) != nil {
+			allHealthy = false
+			failParts = append(failParts, fmt.Sprintf("探测响应解析失败(%s)", u))
+			continue
+		}
+		if firstRes == nil {
+			firstRes = one
+		}
+		if h, _ := one["healthy"].(bool); h {
+			okParts = append(okParts, fmt.Sprintf("HTTP %v · %vms (%s)", one["status_code"], one["latency_ms"], u))
+		} else {
+			allHealthy = false
+			errStr, _ := one["error"].(string)
+			if errStr == "" {
+				errStr = fmt.Sprintf("HTTP %v", one["status_code"])
+			}
+			failParts = append(failParts, fmt.Sprintf("探测失败(%s): %s", u, errStr))
+			if tailStr, _ := one["error_tail"].(string); strings.TrimSpace(tailStr) != "" {
+				lastTail = tailStr
+			}
+		}
 	}
 
 	now := time.Now()
-	healthy, _ := res["healthy"].(bool)
 	status := "unhealthy"
 	msg := ""
-	if healthy {
+	if allHealthy && len(okParts) > 0 {
 		status = "healthy"
-		msg = fmt.Sprintf("HTTP %v · 响应 %vms (%s)", res["status_code"], res["latency_ms"], healthURL)
+		msg = strings.Join(okParts, " | ")
 	} else {
-		errStr, _ := res["error"].(string)
-		tailStr, _ := res["error_tail"].(string)
-		msg = fmt.Sprintf("探测失败(%s): %s", healthURL, errStr)
-		if tailStr != "" {
-			if len(tailStr) > 1500 {
-				tailStr = tailStr[len(tailStr)-1500:]
+		combined := append(failParts, okParts...)
+		msg = strings.Join(combined, " | ")
+		if lastTail != "" {
+			if len(lastTail) > 1500 {
+				lastTail = lastTail[len(lastTail)-1500:]
 			}
-			msg += "\n" + tailStr
+			msg += "\n" + lastTail
 		}
 	}
 
 	_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+		"test_agent_id":   agentID,
 		"test_status":     status,
 		"test_status_msg": msg,
 		"test_checked_at": &now,
@@ -632,7 +737,7 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 
 	if reqID > 0 {
 		act := "test_env_healthy"
-		if !healthy {
+		if !allHealthy {
 			act = "test_env_unhealthy"
 		}
 		_ = s.db.Create(&model.RequirementLog{
@@ -648,8 +753,15 @@ func (s *Service) CheckTestEnvHealthForUser(tenantID, userID, projectID, reqID u
 		}).Error
 	}
 
+	res := map[string]any{}
+	for k, v := range firstRes {
+		res[k] = v
+	}
+	res["healthy"] = allHealthy
 	res["test_status"] = status
 	res["test_status_msg"] = msg
+	res["test_agent_id"] = agentID
+	res["test_agent_online"] = true
 	res["checked_at"] = now
 	return res, nil
 }
@@ -676,7 +788,9 @@ func normalizePTYCommand(raw string) string {
 	return s
 }
 
-func (s *Service) probeTestEnvAsync(tenantID, userID, projectID, reqID uint64) {
+func (s *Service) probeTestEnvAsync(tenantID, userID, projectID, reqID uint64, targetAgentID string) {
+	// Extended 90-second probe window so slower first-time builds (npm install / mvn package / Go cold build)
+	// don't falsely fail as unhealthy at 36s.
 	waits := []time.Duration{
 		3 * time.Second,
 		4 * time.Second,
@@ -684,16 +798,34 @@ func (s *Service) probeTestEnvAsync(tenantID, userID, projectID, reqID uint64) {
 		6 * time.Second,
 		8 * time.Second,
 		10 * time.Second,
+		12 * time.Second,
+		14 * time.Second,
+		14 * time.Second,
+		14 * time.Second,
 	}
 	for idx, d := range waits {
 		time.Sleep(d)
+		// Abort polling if user manually stopped the test environment or another deploy superseded it
+		var cur model.Project
+		if s.db.Select("test_status, test_agent_id").Where("id = ?", projectID).First(&cur).Error != nil {
+			return
+		}
+		if cur.TestStatus == "stopped" {
+			return
+		}
+		if targetAgentID != "" && cur.TestAgentID != "" && cur.TestAgentID != targetAgentID {
+			return
+		}
 		isLast := idx == len(waits)-1
 		logReqID := uint64(0)
 		if isLast {
 			logReqID = reqID
 		}
-		res, err := s.CheckTestEnvHealthForUser(tenantID, userID, projectID, logReqID)
+		res, err := s.CheckTestEnvHealthOnAgent(tenantID, userID, projectID, logReqID, targetAgentID)
 		if err == nil {
+			if st, _ := res["test_status"].(string); st == "offline" {
+				return
+			}
 			if ok, _ := res["healthy"].(bool); ok {
 				if !isLast && reqID > 0 {
 					msg, _ := res["test_status_msg"].(string)
@@ -746,10 +878,14 @@ func (s *Service) StopTestEnv(tenantID, userID uint64, userName string, projectI
 	var existingSess *model.TermSession
 	var err error
 	testWorkdir := strings.TrimSpace(proj.LocalWorkdir)
-	if strings.TrimSpace(proj.PreferredAgentID) != "" {
-		agentID, existingSess, err = s.ResolveOnlineAgentForProject(tenantID, &proj, "", sessName)
+	pinnedStopAgent := strings.TrimSpace(proj.PreferredAgentID)
+	if pinnedStopAgent == "" {
+		pinnedStopAgent = strings.TrimSpace(proj.TestAgentID)
+	}
+	if pinnedStopAgent != "" {
+		agentID, existingSess, err = s.ResolveOnlineAgentForProject(tenantID, &proj, pinnedStopAgent, sessName)
 		if err == nil && agentID != "" {
-			testWorkdir = s.resolveWorkdirForAgent(tenantID, &proj, agentID)
+			testWorkdir = s.resolveTestWorkdirForAgent(tenantID, &proj, agentID)
 		}
 	} else {
 		var target ExecTarget

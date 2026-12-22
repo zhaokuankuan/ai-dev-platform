@@ -59,12 +59,14 @@ import {
   ProjectStackTemplate,
   ProjectsSummary,
 } from '../api/client';
-import { v1Api, WorkflowItem } from '../api/v1';
+import { GitCredentialItem, v1Api, WorkflowItem } from '../api/v1';
 import { formatDateTime, REQ_STATUS } from '../constants/requirement';
 import { ProjectEnvironmentsPanel } from '../components/ProjectEnvironmentsPanel';
 import { ProjectBaselineTab } from '../components/ProjectBaselineTab';
+import { ProjectSkillsPanel } from '../components/ProjectSkillsPanel';
 import { ProjectReposTab } from '../components/ProjectReposTab';
 import { ProjectWorkspaceModal, ProjectWorkspacePanel } from '../components/ProjectWorkspaceModal';
+import { TestEnvControlBar } from '../components/TestEnvControlBar';
 import { useAuthStore } from '../stores/authStore';
 import { useUIStore } from '../stores/uiStore';
 
@@ -77,10 +79,11 @@ const WORKFLOW_SCENARIOS: { key: string; label: string }[] = [
   { key: 'security_scan', label: '安全审查扫描' },
 ];
 
-const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' }> = {
+const TEST_STATUS_META: Record<string, { label: string; color: 'green' | 'blue' | 'red' | 'grey' | 'amber' }> = {
   healthy: { label: '测试运行中', color: 'green' },
   starting: { label: '测试启动中', color: 'blue' },
   unhealthy: { label: '测试异常', color: 'red' },
+  offline: { label: '测试节点离线', color: 'amber' },
   stopped: { label: '测试已停止', color: 'grey' },
 };
 
@@ -139,12 +142,16 @@ export const ProjectsPage: React.FC = () => {
   const { setSelectedProjectId } = useUIStore();
   const canCreateProj = hasPerm('project:create');
   const canEditProj = hasPerm('project:edit') || hasPerm('project:edit_all');
+  const canDeleteProj = hasPerm('project:delete');
   const canEditRow = (r: ProjectItem) =>
     r.can_edit !== undefined ? r.can_edit : canEditProj || (!!user && r.created_by === user.id);
   const canAssignMemberRow = (r: ProjectItem) =>
     r.can_assign_member !== undefined ? r.can_assign_member : canEditProj || (!!user && r.created_by === user.id);
   const canManageRow = (r: ProjectItem) =>
-    r.can_manage !== undefined ? r.can_manage : canEditRow(r) || canAssignMemberRow(r);
+    canDeleteProj || (r.can_manage !== undefined ? r.can_manage : canEditRow(r) || canAssignMemberRow(r));
+  const [deleteTarget, setDeleteTarget] = useState<ProjectItem | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deletingProject, setDeletingProject] = useState(false);
   const [items, setItems] = useState<ProjectItem[]>([]);
   const [allProjects, setAllProjects] = useState<ProjectItem[]>([]);
   const [summary, setSummary] = useState<ProjectsSummary | null>(null);
@@ -170,6 +177,10 @@ export const ProjectsPage: React.FC = () => {
   const [repoMode, setRepoMode] = useState<'single' | 'multi'>('single');
   const [sourceMode, setSourceMode] = useState<'remote_git' | 'local_only'>('remote_git');
   const [gitUrl, setGitUrl] = useState('');
+  const [gitCredentialId, setGitCredentialId] = useState<number>(0);
+  const [gitCredOptions, setGitCredOptions] = useState<GitCredentialItem[]>([]);
+  const [requireCodeReview, setRequireCodeReview] = useState(false);
+  const [preMergeCheckCmd, setPreMergeCheckCmd] = useState('');
   const [branch, setBranch] = useState('main');
   const [workdir, setWorkdir] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState('');
@@ -220,7 +231,6 @@ export const ProjectsPage: React.FC = () => {
   const [codingRules, setCodingRules] = useState('');
   const [defaultWorkflowId, setDefaultWorkflowId] = useState<number>(0);
   const [showAdvancedFlow, setShowAdvancedFlow] = useState(false);
-  const [deployingId, setDeployingId] = useState<number | null>(null);
   const [templates, setTemplates] = useState<ProjectStackTemplate[]>([]);
   const [recommendedPort, setRecommendedPort] = useState<number>(9000);
   const [usedPorts, setUsedPorts] = useState<number[]>([]);
@@ -273,6 +283,7 @@ export const ProjectsPage: React.FC = () => {
       if (filteredRes.summary) setSummary(filteredRes.summary);
       setAllProjects(allRes ? allRes.items : filteredRes.items);
       loadTemplates();
+      v1Api.listGitCredentials().then((r) => setGitCredOptions(r.items || [])).catch(() => {});
     } catch {
       // handled
     } finally {
@@ -461,6 +472,9 @@ export const ProjectsPage: React.FC = () => {
     setRepoMode('single');
     setSourceMode('remote_git');
     setGitUrl('');
+    setGitCredentialId(0);
+    setRequireCodeReview(false);
+    setPreMergeCheckCmd('');
     setBranch('main');
     setWorkdir('');
     setPreferredAgentId(defaultSharedNode ? defaultSharedNode.agent_id : '');
@@ -520,6 +534,9 @@ export const ProjectsPage: React.FC = () => {
     setRepoMode(nextRepoMode);
     setSourceMode(nextSourceMode);
     setGitUrl(p.git_url);
+    setGitCredentialId(p.git_credential_id || 0);
+    setRequireCodeReview(!!p.require_code_review);
+    setPreMergeCheckCmd(p.pre_merge_check_cmd || '');
     setBranch(p.default_branch || 'main');
     setWorkdir(p.local_workdir || '');
     setPreferredAgentId(p.preferred_agent_id || '');
@@ -577,6 +594,9 @@ export const ProjectsPage: React.FC = () => {
       repo_mode: repoMode,
       source_mode: sourceMode,
       git_url: effectiveGitUrl,
+      git_credential_id: gitCredentialId,
+      require_code_review: requireCodeReview,
+      pre_merge_check_cmd: preMergeCheckCmd.trim(),
       default_branch: branch.trim() || 'main',
       local_workdir: workdir.trim(),
       preferred_agent_id: preferredAgentId,
@@ -655,14 +675,9 @@ export const ProjectsPage: React.FC = () => {
   const projectScopedLeaves = permTree.flatMap((g) => (g.children || []).filter((c) => c.scope === 2));
 
   const handleQuickStartTest = async (r: ProjectItem) => {
-    setDeployingId(r.id);
-    try {
-      const res = await api.deployTestEnv(r.id);
-      Toast.success(`已触发测试环境启动（会话 ${res.session_name}），正在自动健康探测`);
-      load();
-    } finally {
-      setDeployingId(null);
-    }
+    const res = await api.deployTestEnv(r.id);
+    Toast.success(`已触发测试环境启动（会话 ${res.session_name}），正在自动健康探测`);
+    load();
   };
 
   const handleQuickStopTest = async (r: ProjectItem) => {
@@ -770,6 +785,21 @@ export const ProjectsPage: React.FC = () => {
             >
               恢复项目
             </Dropdown.Item>
+          )}
+          {canDeleteProj && (
+            <>
+              <Dropdown.Divider />
+              <Dropdown.Item
+                type="danger"
+                icon={<IconDelete />}
+                onClick={() => {
+                  setDeleteTarget(r);
+                  setDeleteConfirmName('');
+                }}
+              >
+                删除项目
+              </Dropdown.Item>
+            </>
           )}
         </Dropdown.Menu>
       }
@@ -1243,37 +1273,12 @@ export const ProjectsPage: React.FC = () => {
                           仓库 ({r.repo_count || 0})
                         </Button>
                       )}
-                      {r.test_env_url && (
-                        <Tooltip
-                          content={
-                            r.preferred_agent_id
-                              ? `打开团队共享测试环境（${r.preferred_agent_name || r.preferred_agent_id} · 无需本地代码）：${r.test_env_url}`
-                              : `打开本机测试环境（仅服务所在电脑 127.0.0.1 可访问）：${r.test_env_url}`
-                          }
-                        >
-                          <Button
-                            size="small"
-                            theme="light"
-                            type={r.preferred_agent_id ? 'secondary' : 'tertiary'}
-                            icon={<IconExternalOpen />}
-                            onClick={() => window.open(r.test_env_url, '_blank', 'noopener,noreferrer')}
-                          >
-                            {r.preferred_agent_id ? '打开共享测试环境' : '打开测试环境(本机)'}
-                          </Button>
-                        </Tooltip>
-                      )}
-                      {r.test_start_cmd && (
-                        <Button
-                          size="small"
-                          type="tertiary"
-                          theme="light"
-                          icon={<IconPlay />}
-                          loading={deployingId === r.id}
-                          onClick={() => handleQuickStartTest(r)}
-                        >
-                          启测试
-                        </Button>
-                      )}
+                      <TestEnvControlBar
+                        project={r}
+                        variant="compact"
+                        reasonPrefix="项目管理一键启动/重启测试环境"
+                        onRefresh={load}
+                      />
                     </div>
                     {canManageRow(r) && (
                       <div className="proj-card-footer-group">
@@ -2016,9 +2021,38 @@ export const ProjectsPage: React.FC = () => {
                     <span style={{ fontSize: 12.5 }}>开工自动切需求分支 (feat/req-ID)</span>
                   </Space>
                   <Space>
+                    <Switch size="small" checked={requireCodeReview} onChange={setRequireCodeReview} />
+                    <span style={{ fontSize: 12.5 }}>主干合入前强制 Code Review 审批</span>
+                  </Space>
+                  <Space>
                     <Switch size="small" checked={warnPendingTest} onChange={setWarnPendingTest} />
                     <span style={{ fontSize: 12.5 }}>录入新需求前防呆提醒待测需求</span>
                   </Space>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>私有 Git 仓库凭据（AES-256-GCM 托管）</div>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={gitCredentialId}
+                      onChange={(v) => setGitCredentialId(Number(v) || 0)}
+                      optionList={[
+                        { value: 0, label: '不使用托管凭据（公开仓 / 使用节点本机 SSH）' },
+                        ...gitCredOptions.map((gc) => ({
+                          value: gc.id,
+                          label: `${gc.name} (${gc.auth_type === 'ssh_key' ? 'SSH私钥' : 'HTTPS PAT'}${gc.host_pattern ? ` · ${gc.host_pattern}` : ''})`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>合入主干前预检门禁命令（可选，失败则自动回滚合入）</div>
+                    <Input
+                      value={preMergeCheckCmd}
+                      onChange={setPreMergeCheckCmd}
+                      placeholder="如：go test ./... 或 npm run build"
+                    />
+                  </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
@@ -2261,8 +2295,8 @@ export const ProjectsPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址）</div>
-                    <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder={`http://127.0.0.1:${testPort}/`} />
+                    <div style={{ fontSize: 12, marginBottom: 4 }}>健康探测 URL（留空同访问地址，支持逗号分隔多端点）</div>
+                    <Input value={testHealthUrl} onChange={setTestHealthUrl} placeholder={`如：http://127.0.0.1:${testPort}/ 或 http://127.0.0.1:5173/,http://127.0.0.1:8000/health`} />
                   </div>
                 </div>
                 <div>
@@ -2311,6 +2345,9 @@ export const ProjectsPage: React.FC = () => {
               <div style={{ paddingTop: 12 }}>
                 <ProjectWorkspacePanel projectId={manageProj.id} projectName={manageProj.name} onChanged={load} />
               </div>
+            </TabPane>
+            <TabPane tab="AI Skills 按需装配" itemKey="skills">
+              <ProjectSkillsPanel projectId={manageProj.id} projectName={manageProj.name} canEdit={canEditRow(manageProj)} onChanged={load} />
             </TabPane>
             <TabPane tab={`成员与双层权限 (${members.length})`} itemKey="members">
               <div style={{ paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -2586,6 +2623,76 @@ export const ProjectsPage: React.FC = () => {
             </Checkbox>
           ))}
         </div>
+      </Modal>
+
+      <Modal
+        title={deleteTarget ? `永久删除项目「${deleteTarget.name}」` : '删除项目'}
+        visible={!!deleteTarget}
+        onCancel={() => {
+          if (deletingProject) return;
+          setDeleteTarget(null);
+          setDeleteConfirmName('');
+        }}
+        okText="确认永久删除"
+        okType="danger"
+        okButtonProps={{
+          loading: deletingProject,
+          disabled: !deleteTarget || deleteConfirmName.trim() !== deleteTarget.name.trim(),
+        }}
+        onOk={async () => {
+          if (!deleteTarget) return;
+          setDeletingProject(true);
+          try {
+            const res = await api.deleteProject(deleteTarget.id, true);
+            const reqTip = res?.deleted_requirements ? `（已同步清理 ${res.deleted_requirements} 条需求及关联数据）` : '';
+            Toast.success(`项目「${deleteTarget.name}」已删除${reqTip}`);
+            if (selectedFilterProjectId === deleteTarget.id) {
+              setSelectedFilterProjectId(undefined);
+            }
+            if (manageProj?.id === deleteTarget.id) {
+              setManageProj(null);
+            }
+            setDeleteTarget(null);
+            setDeleteConfirmName('');
+            load();
+          } finally {
+            setDeletingProject(false);
+          }
+        }}
+        width={520}
+      >
+        {deleteTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Banner
+              type="danger"
+              fullMode={false}
+              description={
+                <div>
+                  <div>
+                    将永久删除平台中该项目的所有配置、成员、工作区、多仓库记录，以及其下{' '}
+                    <strong>{deleteTarget.req_count || 0}</strong> 条需求、
+                    <strong>{deleteTarget.doc_count || 0}</strong> 篇规划文档与{' '}
+                    <strong>{deleteTarget.epic_count || 0}</strong> 个史诗规划（操作不可恢复）。
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    说明：仅清理平台数据库记录，<strong>不会删除</strong>本地磁盘或远端 Git 仓库中的源码文件。
+                  </div>
+                </div>
+              }
+            />
+            <div>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>
+                请输入项目名称 <code>{deleteTarget.name}</code> 以确认删除：
+              </div>
+              <Input
+                value={deleteConfirmName}
+                onChange={setDeleteConfirmName}
+                placeholder={`请输入 ${deleteTarget.name}`}
+                autoFocus
+              />
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ProjectWorkspaceModal

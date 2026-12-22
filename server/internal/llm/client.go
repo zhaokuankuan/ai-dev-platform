@@ -40,9 +40,19 @@ type StreamResult struct {
 	Duration  time.Duration
 }
 
+type upstreamHTTPError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *upstreamHTTPError) Error() string {
+	return e.Message
+}
+
 type Service struct {
-	db        *gorm.DB
-	telemetry store.TelemetryStore
+	db              *gorm.DB
+	telemetry       store.TelemetryStore
+	OnBudgetBlocked func(tenantID, projectID, reqID, userID uint64, reason string)
 }
 
 func NewService(db *gorm.DB, telemetry store.TelemetryStore) *Service {
@@ -273,21 +283,23 @@ func (s *Service) RecalculateUsageCosts(tenantID uint64) (int64, error) {
 
 func (s *Service) RecordUsage(ctx context.Context, tenantID, projectID, reqID, userID uint64, source, modelName string, u Usage) float64 {
 	cost := s.CalculateCostCNY(tenantID, modelName, u)
-	_ = s.telemetry.RecordTokenUsage(ctx, &model.TokenUsageRecord{
-		TenantID:      tenantID,
-		ProjectID:     projectID,
-		RequirementID: reqID,
-		Source:        source,
-		ModelName:     modelName,
-		InputTokens:   u.InputTokens,
-		OutputTokens:  u.OutputTokens,
-		CacheRead:     u.CacheRead,
-		CacheWrite5m:  u.CacheWrite5m,
-		CacheWrite1h:  u.CacheWrite1h,
-		CostCNY:       cost,
-		UserID:        userID,
-		RecordedAt:    time.Now(),
-	})
+	if s.telemetry != nil {
+		_ = s.telemetry.RecordTokenUsage(ctx, &model.TokenUsageRecord{
+			TenantID:      tenantID,
+			ProjectID:     projectID,
+			RequirementID: reqID,
+			Source:        source,
+			ModelName:     modelName,
+			InputTokens:   u.InputTokens,
+			OutputTokens:  u.OutputTokens,
+			CacheRead:     u.CacheRead,
+			CacheWrite5m:  u.CacheWrite5m,
+			CacheWrite1h:  u.CacheWrite1h,
+			CostCNY:       cost,
+			UserID:        userID,
+			RecordedAt:    time.Now(),
+		})
+	}
 	return cost
 }
 
@@ -298,18 +310,62 @@ func (s *Service) StreamChat(
 	messages []ChatMessage,
 	onDelta func(chunk string),
 ) (*StreamResult, error) {
-	if modelName == "" && len(ch.Models) > 0 {
-		modelName = ch.Models[0]
+	if ch == nil {
+		return nil, errors.New("未指定模型渠道")
 	}
-	start := time.Now()
-	switch ch.Provider {
-	case "openai":
-		return s.callOpenAIStream(ctx, ch, modelName, messages, start, onDelta)
-	case "anthropic":
-		return s.callAnthropic(ctx, ch, modelName, messages, start, onDelta)
-	default:
-		return s.callBuiltinDemo(ctx, modelName, messages, start, onDelta)
+	candidates := s.ResolveCandidateChannels(ch, modelName, false)
+	if len(candidates) == 0 {
+		candidates = []channelCandidate{{Channel: *ch, ModelName: modelName}}
 	}
+	var lastErr error
+	for idx, cand := range candidates {
+		start := time.Now()
+		useModel := cand.ModelName
+		if useModel == "" && len(cand.Channel.Models) > 0 {
+			useModel = cand.Channel.Models[0]
+		}
+		emitted := false
+		wrappedDelta := func(chunk string) {
+			if chunk != "" {
+				emitted = true
+			}
+			if onDelta != nil {
+				onDelta(chunk)
+			}
+		}
+		var res *StreamResult
+		var err error
+		switch cand.Channel.Provider {
+		case "openai":
+			res, err = s.callOpenAIStream(ctx, &cand.Channel, useModel, messages, start, wrappedDelta)
+		case "anthropic":
+			res, err = s.callAnthropic(ctx, &cand.Channel, useModel, messages, start, wrappedDelta)
+		default:
+			res, err = s.callBuiltinDemo(ctx, useModel, messages, start, wrappedDelta)
+		}
+		if err == nil {
+			s.RecordChannelOutcome(cand.Channel.ID, http.StatusOK, "")
+			return res, nil
+		}
+		lastErr = err
+		var httpErr *upstreamHTTPError
+		if errors.As(err, &httpErr) {
+			s.RecordChannelOutcome(cand.Channel.ID, httpErr.StatusCode, httpErr.Message)
+			if !emitted && isRetryableUpstreamStatus(httpErr.StatusCode) && idx < len(candidates)-1 {
+				continue
+			}
+			return nil, err
+		}
+		// 非主动取消的网络异常，记录错误并在未输出流内容前降级到备选渠道
+		if ctx.Err() == nil {
+			s.RecordChannelOutcome(cand.Channel.ID, 0, err.Error())
+			if !emitted && idx < len(candidates)-1 {
+				continue
+			}
+		}
+		return nil, err
+	}
+	return nil, lastErr
 }
 
 func buildHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
@@ -360,7 +416,10 @@ func (s *Service) callOpenAIStream(
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("上游模型接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, &upstreamHTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("上游模型接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))),
+		}
 	}
 
 	var sb strings.Builder
@@ -481,7 +540,10 @@ func (s *Service) callAnthropic(
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("Anthropic 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, &upstreamHTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("Anthropic 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))),
+		}
 	}
 	var res struct {
 		Content []struct {

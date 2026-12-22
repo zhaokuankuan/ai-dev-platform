@@ -169,6 +169,35 @@ func (s *Service) RouteInboundBotMessage(ch *model.IMChannel, senderName, text s
 	return &chat, msg, nil
 }
 
+// BroadcastOperationalAlert dispatches a platform-level operational alert (channel 429 spike,
+// low balance, offline shared test node, high node resource usage) to enabled global IM webhook channels.
+func (s *Service) BroadcastOperationalAlert(tenantID uint64, level, title, bodyMD string) int {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	var channels []model.IMChannel
+	if err := s.db.Where("tenant_id = ? AND owner_user_id = 0 AND enabled = ? AND webhook_url != ''", tenantID, true).
+		Find(&channels).Error; err != nil || len(channels) == 0 {
+		return 0
+	}
+	prefix := "⚠️ [运维告警] "
+	if strings.EqualFold(level, "critical") {
+		prefix = "🚨 [严重告警] "
+	}
+	fullTitle := prefix + strings.TrimSpace(title)
+	sent := 0
+	for i := range channels {
+		ch := channels[i]
+		go func(target model.IMChannel) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = s.SendWebhook(ctx, &target, fullTitle, bodyMD)
+		}(ch)
+		sent++
+	}
+	return sent
+}
+
 func feishuSign(timestamp, secret string) string {
 	strToSign := timestamp + "\n" + secret
 	h := hmac.New(sha256.New, []byte(strToSign))

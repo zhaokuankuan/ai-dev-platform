@@ -36,6 +36,9 @@ export const ModelAccessPage: React.FC = () => {
     enabled: true,
     is_default: false,
     balance_cny: 0,
+    balance_alert_cny: 0,
+    fallback_channel_ids: [] as number[],
+    fallback_model_map_text: '',
     remark: '',
   });
   const [testingId, setTestingId] = useState<number | null>(null);
@@ -122,6 +125,9 @@ export const ModelAccessPage: React.FC = () => {
       enabled: true,
       is_default: false,
       balance_cny: 0,
+      balance_alert_cny: 0,
+      fallback_channel_ids: [],
+      fallback_model_map_text: '',
       remark: '',
     });
     setChModal(true);
@@ -129,6 +135,7 @@ export const ModelAccessPage: React.FC = () => {
 
   const openEditChannel = (ch: ModelChannel) => {
     setEditCh(ch);
+    const mapLines = Object.entries(ch.fallback_model_map || {}).map(([k, v]) => `${k}=${v}`).join('\n');
     setChForm({
       name: ch.name,
       provider: ch.provider,
@@ -138,6 +145,9 @@ export const ModelAccessPage: React.FC = () => {
       enabled: ch.enabled,
       is_default: ch.is_default,
       balance_cny: ch.balance_cny,
+      balance_alert_cny: ch.balance_alert_cny || 0,
+      fallback_channel_ids: ch.fallback_channel_ids || [],
+      fallback_model_map_text: mapLines,
       remark: ch.remark,
     });
     setChModal(true);
@@ -152,6 +162,19 @@ export const ModelAccessPage: React.FC = () => {
       .split(/[,，\n]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const fbMap: Record<string, string> = {};
+    chForm.fallback_model_map_text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .forEach((line) => {
+        const idx = line.indexOf('=');
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k && v) fbMap[k] = v;
+        }
+      });
     const payload: Record<string, unknown> = {
       name: chForm.name.trim(),
       provider: chForm.provider,
@@ -160,6 +183,9 @@ export const ModelAccessPage: React.FC = () => {
       enabled: chForm.enabled,
       is_default: chForm.is_default,
       balance_cny: chForm.balance_cny,
+      balance_alert_cny: chForm.balance_alert_cny,
+      fallback_channel_ids: chForm.fallback_channel_ids,
+      fallback_model_map: fbMap,
       remark: chForm.remark,
     };
     if (chForm.api_key.trim()) payload.api_key = chForm.api_key.trim();
@@ -257,18 +283,66 @@ export const ModelAccessPage: React.FC = () => {
                 ),
               },
               {
-                title: '状态',
-                dataIndex: 'enabled',
-                render: (v) => <Tag color={v ? 'green' : 'grey'}>{v ? '已启用' : '已停用'}</Tag>,
+                title: '容灾降级链',
+                render: (_, r) => {
+                  const fbs = r.fallback_channel_ids || [];
+                  if (!fbs.length) return <span style={{ color: 'var(--semi-color-text-2)', fontSize: 12 }}>未配置</span>;
+                  return (
+                    <Space wrap spacing={4}>
+                      {fbs.map((fid) => {
+                        const target = channels.find((c) => c.id === fid);
+                        return (
+                          <Tag key={fid} size="small" color="cyan">
+                            → {target ? target.name : `#${fid}`}
+                          </Tag>
+                        );
+                      })}
+                    </Space>
+                  );
+                },
+              },
+              {
+                title: '健康与状态',
+                render: (_, r) => (
+                  <Space vertical align="start" spacing={2}>
+                    <Space spacing={4}>
+                      <Tag color={r.enabled ? 'green' : 'grey'}>{r.enabled ? '已启用' : '已停用'}</Tag>
+                      {r.in_cooldown && <Tag color="red">冷却中 (5m)</Tag>}
+                    </Space>
+                    {r.stats && r.stats.total_10m > 0 && (
+                      <span style={{ fontSize: 11, color: r.stats.err_10m > 0 ? 'var(--semi-color-danger)' : 'var(--semi-color-text-2)' }}>
+                        10m: {r.stats.total_10m}次 / 异常{r.stats.err_10m} (429:{r.stats.rate_429_10m})
+                      </span>
+                    )}
+                    {r.last_error_msg && (
+                      <span style={{ fontSize: 11, color: 'var(--semi-color-danger)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.last_error_msg}>
+                        {r.last_error_msg}
+                      </span>
+                    )}
+                  </Space>
+                ),
               },
               {
                 title: '操作',
-                width: 220,
+                width: 260,
                 render: (_, r) => (
                   <Space>
                     <Button size="small" icon={<IconBolt />} loading={testingId === r.id} onClick={() => testChannel(r)}>
                       实测
                     </Button>
+                    {r.in_cooldown && (
+                      <Button
+                        size="small"
+                        type="warning"
+                        onClick={async () => {
+                          await v1Api.clearChannelCooldown(r.id);
+                          Toast.success('已手动解除该渠道冷却状态');
+                          load();
+                        }}
+                      >
+                        解冷
+                      </Button>
+                    )}
                     <Button size="small" icon={<IconEdit />} onClick={() => openEditChannel(r)} />
                     <Popconfirm title="确认删除此渠道？" onConfirm={() => v1Api.deleteModelChannel(r.id).then(load)}>
                       <Button size="small" type="danger" icon={<IconDelete />} />
@@ -395,6 +469,37 @@ ANTHROPIC_API_KEY=<你的平台登录 JWT 或通道 Key>
             <div style={{ marginBottom: 4 }}>模型列表（逗号分隔）</div>
             <Input value={chForm.models_text} onChange={(v) => setChForm({ ...chForm, models_text: v })} placeholder="claude-sonnet-4-6, gpt-4o, deepseek-chat" />
           </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ marginBottom: 4 }}>429/5xx 自动降级备选渠道（按顺序故障转移）</div>
+            <Select
+              multiple
+              style={{ width: '100%' }}
+              value={chForm.fallback_channel_ids}
+              onChange={(v) => setChForm({ ...chForm, fallback_channel_ids: (Array.isArray(v) ? v : []).map(Number) })}
+              placeholder="选择主渠道限流/故障时自动切换的备选渠道"
+              optionList={channels
+                .filter((c) => !editCh || c.id !== editCh.id)
+                .map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
+            />
+          </div>
+          <div style={{ width: '100%' }}>
+            <div style={{ marginBottom: 4 }}>降级模型名映射（每行 原模型=备选模型，支持 *=默认备选模型）</div>
+            <Input
+              value={chForm.fallback_model_map_text}
+              onChange={(v) => setChForm({ ...chForm, fallback_model_map_text: v })}
+              placeholder="gemini-4-neon=claude-sonnet-4-6"
+            />
+          </div>
+          <Space style={{ width: '100%' }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ marginBottom: 4 }}>账户余额 (CNY)</div>
+              <InputNumber style={{ width: '100%' }} value={chForm.balance_cny} onChange={(v) => setChForm({ ...chForm, balance_cny: Number(v || 0) })} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ marginBottom: 4 }}>低余额告警阈值 (CNY，0=不告警)</div>
+              <InputNumber style={{ width: '100%' }} value={chForm.balance_alert_cny} onChange={(v) => setChForm({ ...chForm, balance_alert_cny: Number(v || 0) })} />
+            </div>
+          </Space>
           <div style={{ width: '100%' }}>
             <div style={{ marginBottom: 4 }}>备注</div>
             <Input value={chForm.remark} onChange={(v) => setChForm({ ...chForm, remark: v })} />

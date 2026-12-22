@@ -5,23 +5,48 @@ import "time"
 // ==================== M2: Model Access & SmartChat ====================
 
 type ModelChannel struct {
-	ID              uint64    `gorm:"primaryKey" json:"id"`
-	TenantID        uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
-	Name            string    `gorm:"size:128;not null" json:"name"`
-	Provider        string    `gorm:"size:32;not null" json:"provider"` // openai | anthropic | builtin_mock
-	BaseURL         string    `gorm:"size:512" json:"base_url"`
-	APIKey          string    `gorm:"size:512" json:"-"`
-	ModelsJSON      string    `gorm:"type:text" json:"-"`
-	Models          []string  `gorm:"-" json:"models"`
-	ProxyURL        string    `gorm:"size:256" json:"proxy_url"`
-	Enabled         bool      `gorm:"not null;default:true" json:"enabled"`
-	IsDefault       bool      `gorm:"not null;default:false" json:"is_default"`
-	BalanceCNY      float64   `gorm:"not null;default:0" json:"balance_cny"`
-	BalanceAlertCNY float64   `gorm:"not null;default:0" json:"balance_alert_cny"`
-	Remark          string    `gorm:"size:255" json:"remark"`
-	CreatedBy       uint64    `gorm:"not null;default:0" json:"created_by"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                     uint64            `gorm:"primaryKey" json:"id"`
+	TenantID               uint64            `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name                   string            `gorm:"size:128;not null" json:"name"`
+	Provider               string            `gorm:"size:32;not null" json:"provider"` // openai | anthropic | builtin_mock
+	BaseURL                string            `gorm:"size:512" json:"base_url"`
+	APIKey                 string            `gorm:"size:512" json:"-"`
+	ModelsJSON             string            `gorm:"type:text" json:"-"`
+	Models                 []string          `gorm:"-" json:"models"`
+	ProxyURL               string            `gorm:"size:256" json:"proxy_url"`
+	Enabled                bool              `gorm:"not null;default:true" json:"enabled"`
+	IsDefault              bool              `gorm:"not null;default:false" json:"is_default"`
+	BalanceCNY             float64           `gorm:"not null;default:0" json:"balance_cny"`
+	BalanceAlertCNY        float64           `gorm:"not null;default:0" json:"balance_alert_cny"`
+	FallbackChannelIDsJSON string            `gorm:"type:text" json:"-"`
+	FallbackChannelIDs     []uint64          `gorm:"-" json:"fallback_channel_ids"`
+	FallbackModelMapJSON   string            `gorm:"type:text" json:"-"`
+	FallbackModelMap       map[string]string `gorm:"-" json:"fallback_model_map"`
+	CooldownUntil          *time.Time        `json:"cooldown_until"`
+	RecentErrorCount       int               `gorm:"not null;default:0" json:"recent_error_count"`
+	LastErrorMsg           string            `gorm:"size:500" json:"last_error_msg"`
+	Remark                 string            `gorm:"size:255" json:"remark"`
+	CreatedBy              uint64            `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
+}
+
+// BudgetPolicy defines soft warning & hard circuit-breaker limits for LLM token/cost consumption.
+type BudgetPolicy struct {
+	ID              uint64     `gorm:"primaryKey" json:"id"`
+	TenantID        uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name            string     `gorm:"size:128;not null" json:"name"`
+	ScopeType       string     `gorm:"size:32;index;not null" json:"scope_type"` // requirement | project_daily | user_monthly | global_daily
+	ScopeID         uint64     `gorm:"index;not null;default:0" json:"scope_id"` // 0 = apply to all entities in this scope
+	MaxTokens       int64      `gorm:"not null;default:0" json:"max_tokens"`     // 0 = unlimited
+	MaxCostCNY      float64    `gorm:"not null;default:0" json:"max_cost_cny"`   // 0 = unlimited
+	WarnPercent     int        `gorm:"not null;default:80" json:"warn_percent"`
+	HardBlock       bool       `gorm:"not null;default:true" json:"hard_block"`
+	Enabled         bool       `gorm:"not null;default:true" json:"enabled"`
+	LastTriggeredAt *time.Time `json:"last_triggered_at"`
+	CreatedBy       uint64     `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type ModelPrice struct {
@@ -310,8 +335,9 @@ type Workflow struct {
 	ChannelID      uint64    `gorm:"not null;default:0" json:"channel_id"`        // 0 = local CLI config; >0 = inject ModelChannel base_url/api_key
 	ModelName      string    `gorm:"size:64;default:'opus'" json:"model_name"`
 	Effort         string    `gorm:"size:16;default:'high'" json:"effort"`
-	DestroyOnDone  bool      `gorm:"not null;default:true" json:"destroy_on_done"`
-	Enabled        bool      `gorm:"not null;default:true" json:"enabled"`
+	DestroyOnDone       bool      `gorm:"not null;default:true" json:"destroy_on_done"`
+	RequirePlanApproval bool      `gorm:"not null;default:false" json:"require_plan_approval"`
+	Enabled             bool      `gorm:"not null;default:true" json:"enabled"`
 	IsDefault      bool      `gorm:"not null;default:false" json:"is_default"`
 	Version        int       `gorm:"not null;default:1" json:"version"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -484,6 +510,12 @@ type Skill struct {
 	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
 	Name             string    `gorm:"uniqueIndex:idx_tenant_skill;size:64;not null" json:"name"`
 	Description      string    `gorm:"size:500" json:"description"`
+	Category         string    `gorm:"size:32;default:'general'" json:"category"` // backend | frontend | testing | devops | security | general
+	TechStacksJSON   string    `gorm:"type:text" json:"-"`
+	TechStacks       []string  `gorm:"-" json:"tech_stacks"`
+	TriggerHint      string    `gorm:"size:255" json:"trigger_hint"`
+	LoadMode         string    `gorm:"size:16;default:'on_demand'" json:"load_mode"` // on_demand | always
+	UsageCount       int64     `gorm:"not null;default:0" json:"usage_count"`
 	Enabled          bool      `gorm:"not null;default:true" json:"enabled"`
 	Deleted          bool      `gorm:"not null;default:false" json:"deleted"`
 	CurrentVersionID uint64    `gorm:"not null;default:0" json:"current_version_id"`
@@ -494,6 +526,60 @@ type Skill struct {
 	TargetsJSON      string    `gorm:"type:text" json:"-"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// ProjectSkill binds a global Skill to a specific project with optional load-mode override, version pin, and project note.
+type ProjectSkill struct {
+	ID               uint64    `gorm:"primaryKey" json:"id"`
+	TenantID         uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID        uint64    `gorm:"uniqueIndex:idx_proj_skill;not null" json:"project_id"`
+	SkillID          uint64    `gorm:"uniqueIndex:idx_proj_skill;not null" json:"skill_id"`
+	Enabled          bool      `gorm:"not null;default:true" json:"enabled"`
+	LoadModeOverride string    `gorm:"size:16;default:''" json:"load_mode_override"` // "" (inherit) | on_demand | always
+	PinnedVersionID  uint64    `gorm:"not null;default:0" json:"pinned_version_id"`  // 0 = always follow latest
+	CustomNote       string    `gorm:"type:text" json:"custom_note"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// GitCredential stores AES-256-GCM encrypted PAT / SSH deploy keys for private Git repositories.
+type GitCredential struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	TenantID    uint64    `gorm:"index;not null;default:1" json:"tenant_id"`
+	Name        string    `gorm:"size:128;not null" json:"name"`
+	AuthType    string    `gorm:"size:24;not null;default:'pat_https'" json:"auth_type"` // pat_https | ssh_key
+	HostPattern string    `gorm:"size:128" json:"host_pattern"`
+	Username    string    `gorm:"size:128" json:"username"`
+	SecretEnc   string    `gorm:"type:text;not null" json:"-"`
+	SecretMask  string    `gorm:"-" json:"secret_mask"`
+	Remark      string    `gorm:"size:255" json:"remark"`
+	CreatedBy   uint64    `gorm:"not null;default:0" json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// CodeReviewRequest represents an in-platform lightweight PR/Merge approval gate for a requirement branch.
+type CodeReviewRequest struct {
+	ID                  uint64     `gorm:"primaryKey" json:"id"`
+	TenantID            uint64     `gorm:"index;not null;default:1" json:"tenant_id"`
+	ProjectID           uint64     `gorm:"index;not null" json:"project_id"`
+	RequirementID       uint64     `gorm:"index;not null" json:"requirement_id"`
+	SourceBranch        string     `gorm:"size:128;not null" json:"source_branch"`
+	TargetBranch        string     `gorm:"size:128;not null" json:"target_branch"`
+	DiffSummary         string     `gorm:"type:text" json:"diff_summary"`
+	DiffPreview         string     `gorm:"type:text" json:"diff_preview"`
+	ChangedFilesJSON    string     `gorm:"type:text" json:"-"`
+	ChangedFiles        []string   `gorm:"-" json:"changed_files"`
+	Status              string     `gorm:"size:24;not null;default:'pending'" json:"status"` // pending | approved | changes_requested | merged
+	ReviewerID          uint64     `gorm:"not null;default:0" json:"reviewer_id"`
+	ReviewerName        string     `gorm:"size:64" json:"reviewer_name"`
+	ReviewComment       string     `gorm:"type:text" json:"review_comment"`
+	PreMergeCheckOutput string     `gorm:"type:text" json:"pre_merge_check_output"`
+	CreatedBy           uint64     `gorm:"not null;default:0" json:"created_by"`
+	CreatedByName       string     `gorm:"size:64" json:"created_by_name"`
+	ReviewedAt          *time.Time `json:"reviewed_at"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 type SkillVersion struct {

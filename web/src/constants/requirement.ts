@@ -106,6 +106,14 @@ export const ACTION_LABELS: Record<string, string> = {
   env_stop: '停止环境服务',
   qa_auto_run: 'QA 自动化回归测试',
   prd_sync: '验收反哺全景文档',
+  skill_loaded: 'AI 按需加载 Skill',
+  workflow_budget_blocked: '触发预算熔断暂停',
+  code_review_created: '发起站内代码评审',
+  code_review_approved: '代码评审通过并合入',
+  code_review_changes_requested: '代码评审打回修改',
+  plan_submitted: 'AI 提交实施方案',
+  plan_approved: '批准实施方案进入编码',
+  plan_rejected: '退回实施方案修改',
 };
 
 export function formatDwell(seconds: number): string {

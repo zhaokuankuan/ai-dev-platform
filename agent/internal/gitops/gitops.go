@@ -57,6 +57,10 @@ func remoteBranchExists(repoDir, branch string) bool {
 }
 
 func CreateWorktree(repoDir, worktreePath, branch, baseBranch string, fetchOrigin bool) (map[string]any, error) {
+	return CreateWorktreeWithAuth(repoDir, worktreePath, branch, baseBranch, fetchOrigin, nil)
+}
+
+func CreateWorktreeWithAuth(repoDir, worktreePath, branch, baseBranch string, fetchOrigin bool, auth *GitAuth) (map[string]any, error) {
 	if repoDir == "" {
 		repoDir = "."
 	}
@@ -67,7 +71,7 @@ func CreateWorktree(repoDir, worktreePath, branch, baseBranch string, fetchOrigi
 	}
 	fetched := false
 	if fetchOrigin && hasOriginRemote(repoDir) {
-		if _, err := runGit(repoDir, "fetch", "--prune", "origin"); err == nil {
+		if _, err := runGitWithAuth(repoDir, auth, "fetch", "--prune", "origin"); err == nil {
 			fetched = true
 		}
 	}
@@ -127,13 +131,17 @@ func RemoveWorktree(repoDir, worktreePath string) error {
 }
 
 func EnsureBranch(repoDir, branch, baseBranch string, fetchOrigin bool) (map[string]any, error) {
+	return EnsureBranchWithAuth(repoDir, branch, baseBranch, fetchOrigin, nil)
+}
+
+func EnsureBranchWithAuth(repoDir, branch, baseBranch string, fetchOrigin bool, auth *GitAuth) (map[string]any, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return nil, fmt.Errorf("分支名不能为空")
 	}
 	fetched := false
 	if fetchOrigin && hasOriginRemote(repoDir) {
-		if _, err := runGit(repoDir, "fetch", "--prune", "origin"); err == nil {
+		if _, err := runGitWithAuth(repoDir, auth, "fetch", "--prune", "origin"); err == nil {
 			fetched = true
 		}
 	}
@@ -158,6 +166,10 @@ func EnsureBranch(repoDir, branch, baseBranch string, fetchOrigin bool) (map[str
 // CloneOrSyncRepo clones gitURL into repoDir if repoDir is missing/empty, or fetches (and safely fast-forward pulls)
 // an existing local repository so multiple developers & shared test nodes stay in sync via remote Git.
 func CloneOrSyncRepo(repoDir, gitURL, defaultBranch string, autoPull bool) (map[string]any, error) {
+	return CloneOrSyncRepoWithAuth(repoDir, gitURL, defaultBranch, autoPull, nil)
+}
+
+func CloneOrSyncRepoWithAuth(repoDir, gitURL, defaultBranch string, autoPull bool, auth *GitAuth) (map[string]any, error) {
 	repoDir = strings.TrimSpace(repoDir)
 	gitURL = strings.TrimSpace(gitURL)
 	defaultBranch = strings.TrimSpace(defaultBranch)
@@ -177,7 +189,7 @@ func CloneOrSyncRepo(repoDir, gitURL, defaultBranch string, autoPull bool) (map[
 		var notes []string
 
 		if remoteURL != "" {
-			if outFetch, errFetch := runGit(repoDir, "fetch", "--prune", "origin"); errFetch != nil {
+			if outFetch, errFetch := runGitWithAuth(repoDir, auth, "fetch", "--prune", "origin"); errFetch != nil {
 				return nil, fmt.Errorf("拉取远端更新失败 (git fetch origin): %v (%s)", errFetch, outFetch)
 			}
 			fetched = true
@@ -190,7 +202,7 @@ func CloneOrSyncRepo(repoDir, gitURL, defaultBranch string, autoPull bool) (map[
 				if curBranch == targetBr && remoteBranchExists(repoDir, targetBr) {
 					dirtyTracked, _ := runGit(repoDir, "status", "--porcelain=v1", "--untracked-files=no")
 					if strings.TrimSpace(dirtyTracked) == "" {
-						if outPull, errPull := runGit(repoDir, "pull", "--ff-only", "origin", targetBr); errPull == nil {
+						if outPull, errPull := runGitWithAuth(repoDir, auth, "pull", "--ff-only", "origin", targetBr); errPull == nil {
 							pulled = true
 							if strings.TrimSpace(outPull) != "" {
 								notes = append(notes, strings.TrimSpace(outPull))
@@ -247,18 +259,16 @@ func CloneOrSyncRepo(repoDir, gitURL, defaultBranch string, autoPull bool) (map[
 		}
 	}
 
-	var cloneOut []byte
+	var cloneOut string
 	var cloneErr error
 	if defaultBranch != "" {
-		cmd := exec.Command("git", "clone", "--branch", defaultBranch, gitURL, repoDir)
-		cloneOut, cloneErr = cmd.CombinedOutput()
+		cloneOut, cloneErr = runGitCloneWithAuth(auth, "clone", "--branch", defaultBranch, gitURL, repoDir)
 	}
 	if defaultBranch == "" || cloneErr != nil {
-		cmd := exec.Command("git", "clone", gitURL, repoDir)
-		cloneOut, cloneErr = cmd.CombinedOutput()
+		cloneOut, cloneErr = runGitCloneWithAuth(auth, "clone", gitURL, repoDir)
 	}
 	if cloneErr != nil {
-		return nil, fmt.Errorf("git clone 失败: %v (%s)", cloneErr, strings.TrimSpace(string(cloneOut)))
+		return nil, fmt.Errorf("git clone 失败: %v (%s)", cloneErr, strings.TrimSpace(cloneOut))
 	}
 	ensureWorktreeGitExcluded(repoDir)
 	curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
@@ -575,6 +585,10 @@ func StatusAndDiff(repoDir, worktreeDir, defaultBranch string, maxDiffBytes int)
 }
 
 func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool, mergeTo string, cleanupWorktree bool) (map[string]any, error) {
+	return CommitAndPushWithOpts(repoDir, worktreeDir, sourceBranch, message, push, mergeTo, cleanupWorktree, nil, "")
+}
+
+func CommitAndPushWithOpts(repoDir, worktreeDir, sourceBranch, message string, push bool, mergeTo string, cleanupWorktree bool, auth *GitAuth, preMergeCheckCmd string) (map[string]any, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, fmt.Errorf("项目未配置本地代码目录")
 	}
@@ -584,15 +598,17 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 	}
 	mergeTo = strings.TrimSpace(mergeTo)
 	sourceBranch = strings.TrimSpace(sourceBranch)
+	preMergeCheckCmd = strings.TrimSpace(preMergeCheckCmd)
 
 	var outputs []string
+	preMergeCheckOut := ""
 	committed := false
 	merged := false
 	alreadyMerged := false
 	worktreeCleaned := false
 	pushed := false
 
-	// Case 1: Active requirement worktree directory exists -> commit inside worktree, merge back to main repo, optionally cleanup worktree.
+	// Case 1: Active requirement worktree directory exists -> commit inside worktree, merge back to main repo, run optional pre-merge check, optionally cleanup worktree.
 	if isValidGitWorktree(worktreeDir) {
 		wtBranch, _ := runGit(worktreeDir, "rev-parse", "--abbrev-ref", "HEAD")
 		porcelain, err := runGit(worktreeDir, "status", "--porcelain=v1")
@@ -619,9 +635,21 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 		if mergeTo != "" && wtBranch != "" && wtBranch != "HEAD" && mergeTo != wtBranch {
 			ahead := commitsAheadCount(repoDir, mergeTo, wtBranch)
 			if ahead > 0 {
+				prevHead, _ := runGit(repoDir, "rev-parse", mergeTo)
 				out, err := mergeBranchNoFF(repoDir, wtBranch, mergeTo, message)
 				if err != nil {
 					return nil, err
+				}
+				if preMergeCheckCmd != "" {
+					chkOut, chkErr := runPreMergeCheck(repoDir, preMergeCheckCmd)
+					preMergeCheckOut = chkOut
+					if chkErr != nil {
+						if strings.TrimSpace(prevHead) != "" {
+							_, _ = runGit(repoDir, "reset", "--hard", strings.TrimSpace(prevHead))
+						}
+						return nil, fmt.Errorf("%v（已自动回滚主干 %s，未影响主分支）", chkErr, mergeTo)
+					}
+					outputs = append(outputs, "[合入前预检通过] "+preMergeCheckCmd)
 				}
 				outputs = append(outputs, out)
 				merged = true
@@ -651,9 +679,9 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 				pushDir = repoDir
 			}
 			curBranch, _ := runGit(pushDir, "rev-parse", "--abbrev-ref", "HEAD")
-			out, err := runGit(pushDir, "push")
+			out, err := runGitWithAuth(pushDir, auth, "push")
 			if err != nil && curBranch != "" && curBranch != "HEAD" {
-				out, err = runGit(pushDir, "push", "-u", "origin", curBranch)
+				out, err = runGitWithAuth(pushDir, auth, "push", "-u", "origin", curBranch)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("git push 失败: %v (%s)", err, out)
@@ -663,16 +691,17 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 		}
 
 		return map[string]any{
-			"committed":        committed,
-			"merged":           merged,
-			"already_merged":   alreadyMerged,
-			"worktree_cleaned": worktreeCleaned,
-			"pushed":           pushed,
-			"branch":           finalBranch,
-			"source_branch":    wtBranch,
-			"worktree_dir":     worktreeDir,
-			"commit_hash":      commitHash,
-			"output":           strings.Join(outputs, "\n"),
+			"committed":              committed,
+			"merged":                 merged,
+			"already_merged":         alreadyMerged,
+			"worktree_cleaned":       worktreeCleaned,
+			"pushed":                 pushed,
+			"branch":                 finalBranch,
+			"source_branch":          wtBranch,
+			"worktree_dir":           worktreeDir,
+			"commit_hash":            commitHash,
+			"pre_merge_check_output": preMergeCheckOut,
+			"output":                 strings.Join(outputs, "\n"),
 		}, nil
 	}
 
@@ -680,17 +709,29 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 	if sourceBranch != "" && mergeTo != "" && sourceBranch != mergeTo && branchExists(repoDir, sourceBranch) && branchExists(repoDir, mergeTo) {
 		ahead := commitsAheadCount(repoDir, mergeTo, sourceBranch)
 		if ahead > 0 {
+			prevHead, _ := runGit(repoDir, "rev-parse", mergeTo)
 			out, err := mergeBranchNoFF(repoDir, sourceBranch, mergeTo, message)
 			if err != nil {
 				return nil, err
+			}
+			if preMergeCheckCmd != "" {
+				chkOut, chkErr := runPreMergeCheck(repoDir, preMergeCheckCmd)
+				preMergeCheckOut = chkOut
+				if chkErr != nil {
+					if strings.TrimSpace(prevHead) != "" {
+						_, _ = runGit(repoDir, "reset", "--hard", strings.TrimSpace(prevHead))
+					}
+					return nil, fmt.Errorf("%v（已自动回滚主干 %s，未影响主分支）", chkErr, mergeTo)
+				}
+				outputs = append(outputs, "[合入前预检通过] "+preMergeCheckCmd)
 			}
 			outputs = append(outputs, out)
 			merged = true
 			commitHash, _ := runGit(repoDir, "rev-parse", "--short", "HEAD")
 			if push {
-				outPush, errPush := runGit(repoDir, "push")
+				outPush, errPush := runGitWithAuth(repoDir, auth, "push")
 				if errPush != nil {
-					outPush, errPush = runGit(repoDir, "push", "-u", "origin", mergeTo)
+					outPush, errPush = runGitWithAuth(repoDir, auth, "push", "-u", "origin", mergeTo)
 				}
 				if errPush != nil {
 					return nil, fmt.Errorf("git push 失败: %v (%s)", errPush, outPush)
@@ -699,15 +740,16 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 				pushed = true
 			}
 			return map[string]any{
-				"committed":        false,
-				"merged":           true,
-				"already_merged":   false,
-				"worktree_cleaned": false,
-				"pushed":           pushed,
-				"branch":           mergeTo,
-				"source_branch":    sourceBranch,
-				"commit_hash":      commitHash,
-				"output":           strings.Join(outputs, "\n"),
+				"committed":              false,
+				"merged":                 true,
+				"already_merged":         false,
+				"worktree_cleaned":       false,
+				"pushed":                 pushed,
+				"branch":                 mergeTo,
+				"source_branch":          sourceBranch,
+				"commit_hash":            commitHash,
+				"pre_merge_check_output": preMergeCheckOut,
+				"output":                 strings.Join(outputs, "\n"),
 			}, nil
 		}
 	}
@@ -736,9 +778,21 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 	if mergeTo != "" && origBranch != "" && mergeTo != origBranch && origBranch != "HEAD" {
 		ahead := commitsAheadCount(repoDir, mergeTo, origBranch)
 		if ahead > 0 {
+			prevHead, _ := runGit(repoDir, "rev-parse", mergeTo)
 			out, err := mergeBranchNoFF(repoDir, origBranch, mergeTo, message)
 			if err != nil {
 				return nil, err
+			}
+			if preMergeCheckCmd != "" {
+				chkOut, chkErr := runPreMergeCheck(repoDir, preMergeCheckCmd)
+				preMergeCheckOut = chkOut
+				if chkErr != nil {
+					if strings.TrimSpace(prevHead) != "" {
+						_, _ = runGit(repoDir, "reset", "--hard", strings.TrimSpace(prevHead))
+					}
+					return nil, fmt.Errorf("%v（已自动回滚主干 %s，未影响主分支）", chkErr, mergeTo)
+				}
+				outputs = append(outputs, "[合入前预检通过] "+preMergeCheckCmd)
 			}
 			outputs = append(outputs, out)
 			merged = true
@@ -750,9 +804,9 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 
 	if push {
 		curBranch, _ := runGit(repoDir, "rev-parse", "--abbrev-ref", "HEAD")
-		out, err := runGit(repoDir, "push")
+		out, err := runGitWithAuth(repoDir, auth, "push")
 		if err != nil && curBranch != "" && curBranch != "HEAD" {
-			out, err = runGit(repoDir, "push", "-u", "origin", curBranch)
+			out, err = runGitWithAuth(repoDir, auth, "push", "-u", "origin", curBranch)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("git push 失败: %v (%s)", err, out)
@@ -770,8 +824,9 @@ func CommitAndPush(repoDir, worktreeDir, sourceBranch, message string, push bool
 		"pushed":           pushed,
 		"branch":           finalBranch,
 		"source_branch":    origBranch,
-		"commit_hash":      commitHash,
-		"output":           strings.Join(outputs, "\n"),
+		"commit_hash":            commitHash,
+		"pre_merge_check_output": preMergeCheckOut,
+		"output":                 strings.Join(outputs, "\n"),
 	}, nil
 }
 

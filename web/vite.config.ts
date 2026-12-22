@@ -20,5 +20,21 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('@xterm') || id.includes('xterm')) return 'vendor-xterm';
+          if (id.includes('react-markdown') || id.includes('remark-') || id.includes('rehype-') || id.includes('micromark') || id.includes('mdast') || id.includes('unist')) {
+            return 'vendor-markdown';
+          }
+          if (id.includes('@douyinfe/semi')) return 'vendor-semi';
+          if (id.includes('react-router') || id.includes('react-dom') || id.includes('node_modules/react/') || id.includes('zustand') || id.includes('axios')) {
+            return 'vendor-react';
+          }
+        },
+      },
+    },
   },
 });

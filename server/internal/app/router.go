@@ -77,6 +77,10 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	termHandler.SetAgentBinDir(cfg.Server.AgentBinDir, cfg.Server.WebDistDir)
 	wfSvc := workflow.NewService(db, termHub)
 	wfSvc.SetLLMService(llmSvc)
+	wfSvc.DBDriver = cfg.Database.Driver
+	wfSvc.DBDSN = cfg.Database.DSN
+	wfSvc.SecretKey = cfg.Auth.JWTSecret
+	llmSvc.OnBudgetBlocked = wfSvc.HandleBudgetBlocked
 	termHub.OnSessionClosed = wfSvc.OnTermSessionClosed
 	termHub.OnSessionCLIState = wfSvc.OnTermCLIState
 	wfSvc.StartWatchdog(context.Background())
@@ -155,6 +159,7 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	reqHandler.OnWorkflowRunsCompleted = wfSvc.OnRunsCompleted
 	reqHandler.OnRequirementAborted = wfSvc.AbortActiveRunsForRequirement
 	reqHandler.OnPrereqSatisfied = wfSvc.WakeDownstreamRequirements
+	reqHandler.IsAgentOnline = termHub.IsAgentOnline
 	reqHandler.OnAutoCommit = func(tenantID, userID uint64, userName string, projectID, reqID uint64, message string, push bool, mergeTo string) (map[string]any, error) {
 		if reqID > 0 {
 			var cnt int64
@@ -240,7 +245,11 @@ func NewServer(cfg *config.Config, db *gorm.DB) *Server {
 	// M4 Services & Handlers (Complex Parallel, Governance, IM, Metering)
 	complexHandler := complex.NewHandler(db, termHub, audit)
 	govHandler := governance.NewHandler(db, termHub, audit)
+	govHandler.SetSecretKey(cfg.Auth.JWTSecret)
 	imSvc := im.NewService(db, scSvc)
+	wfSvc.OnOperationalAlert = func(tenantID uint64, level, title, body string) {
+		imSvc.BroadcastOperationalAlert(tenantID, level, title, body)
+	}
 	imHandler := im.NewHandler(db, imSvc, audit)
 	meterHandler := metering.NewHandler(db, telemetry, audit)
 

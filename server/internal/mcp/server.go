@@ -1271,6 +1271,7 @@ func (s *Server) registerAllTools() {
 			}, nil
 		},
 	})
+	s.registerSkillAndPlanTools()
 }
 
 // ==================== Helpers ====================

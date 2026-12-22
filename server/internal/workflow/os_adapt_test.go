@@ -2,11 +2,9 @@ package workflow
 
 import (
 	"encoding/base64"
-	"encoding/binary"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf16"
 
 	"ai-dev-platform/server/internal/model"
 	"ai-dev-platform/server/internal/project"
@@ -66,49 +64,51 @@ func TestResolveLaunchCmdForAgent(t *testing.T) {
 	}
 }
 
-func decodeUTF16LEBase64(t *testing.T, b64 string) string {
+func decodeUTF8Base64FromPS(t *testing.T, cmd string) string {
 	t.Helper()
-	raw, err := base64.StdEncoding.DecodeString(b64)
+	const marker = "FromBase64String('"
+	idx := strings.Index(cmd, marker)
+	if idx < 0 {
+		t.Fatalf("missing FromBase64String marker in: %s", cmd)
+	}
+	rest := cmd[idx+len(marker):]
+	end := strings.Index(rest, "')")
+	if end < 0 {
+		t.Fatalf("missing closing base64 quote in: %s", cmd)
+	}
+	raw, err := base64.StdEncoding.DecodeString(rest[:end])
 	if err != nil {
 		t.Fatalf("decode base64 failed: %v", err)
 	}
-	if len(raw)%2 != 0 {
-		t.Fatalf("expected even UTF-16LE byte length, got %d", len(raw))
-	}
-	u16 := make([]uint16, len(raw)/2)
-	for i := range u16 {
-		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
-	}
-	return string(utf16.Decode(u16))
+	return string(raw)
 }
 
 func TestResolveTestCmdForAgent(t *testing.T) {
 	winStart := `chcp 65001 >nul && powershell -NoProfile -Command "$wd='{{workdir}}'; $port=9001; Get-NetTCPConnection -LocalPort $port; Start-Process java"`
 	winStop := `powershell -NoProfile -Command "$port=9001; Get-NetTCPConnection -LocalPort $port"`
 
-	// Windows node encodes PowerShell command as pure-ASCII UTF-16LE -EncodedCommand so Chinese paths
-	// (e.g. D:\漏扫代码) survive cmd.exe GBK(936) codepages and auto-refreshes PATH for Go/Node.
+	// Windows node encodes PowerShell command as pure-ASCII UTF-8 Base64 Invoke-Expression so Chinese paths
+	// (e.g. D:\漏扫代码) survive cmd.exe GBK(936) codepages, avoids CLIXML spam, and auto-refreshes PATH for Go/Node.
 	gotWin := ResolveTestCmdForAgent("start", winStart, "windows", `D:\漏扫代码`, "http://127.0.0.1:9001", "")
-	if !strings.HasPrefix(gotWin, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ") {
-		t.Fatalf("expected windows test start cmd to use -EncodedCommand, got: %s", gotWin)
+	if !strings.HasPrefix(gotWin, `chcp 65001 >nul && powershell -NoProfile -Command "Invoke-Expression (`) {
+		t.Fatalf("expected windows test start cmd to use UTF-8 Base64 Invoke-Expression, got: %s", gotWin)
 	}
 	for i := 0; i < len(gotWin); i++ {
 		if gotWin[i] >= 128 {
 			t.Fatalf("expected pure-ASCII cmd line to avoid cmd.exe GBK mangling, found non-ASCII byte at %d in: %s", i, gotWin)
 		}
 	}
-	b64Part := strings.TrimPrefix(gotWin, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ")
-	decoded := decodeUTF16LEBase64(t, b64Part)
+	decoded := decodeUTF8Base64FromPS(t, gotWin)
 	for _, want := range []string{`D:\漏扫代码`, `C:\Program Files\Go\bin`, `GetEnvironmentVariable('Path','Machine')`, `Start-Process java`} {
 		if !strings.Contains(decoded, want) {
 			t.Fatalf("decoded windows test start script missing %q: %s", want, decoded)
 		}
 	}
 
-	// Windows stop command also uses -EncodedCommand cleanly without PATH bloat
+	// Windows stop command also uses pure-ASCII UTF-8 Base64 cleanly without PATH bloat
 	gotStop := ResolveTestCmdForAgent("stop", winStop, "windows", `D:\漏扫代码`, "http://127.0.0.1:9001", "")
-	if !strings.HasPrefix(gotStop, "chcp 65001 >nul && powershell -NoProfile -EncodedCommand ") {
-		t.Fatalf("expected windows test stop cmd to use -EncodedCommand, got: %s", gotStop)
+	if !strings.HasPrefix(gotStop, `chcp 65001 >nul && powershell -NoProfile -Command "Invoke-Expression (`) {
+		t.Fatalf("expected windows test stop cmd to use UTF-8 Base64 Invoke-Expression, got: %s", gotStop)
 	}
 
 	// Every built-in stack template must wrap cleanly into a pure-ASCII command under Windows cmd.exe 8191-char limit

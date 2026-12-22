@@ -246,6 +246,8 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		PreferredAgentOnline     bool   `json:"preferred_agent_online"`
 		PreferredAgentShared     bool   `json:"preferred_agent_shared"`
 		PreferredAgentPublicHost string `json:"preferred_agent_public_host"`
+		TestAgentName            string `json:"test_agent_name"`
+		TestAgentOnline          bool   `json:"test_agent_online"`
 		MyWorkspaceAgentID     string `json:"my_workspace_agent_id"`
 		MyWorkspaceAgentName   string `json:"my_workspace_agent_name"`
 		MyWorkspaceAgentOnline bool   `json:"my_workspace_agent_online"`
@@ -327,6 +329,23 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		if proj.PreferredAgentID != "" && h.IsAgentOnline != nil {
 			agentOnline = h.IsAgentOnline(proj.PreferredAgentID)
 		}
+		effectiveTestAgent := strings.TrimSpace(proj.TestAgentID)
+		if effectiveTestAgent == "" {
+			effectiveTestAgent = strings.TrimSpace(proj.PreferredAgentID)
+		}
+		testAgentOnline := false
+		if effectiveTestAgent != "" && h.IsAgentOnline != nil {
+			testAgentOnline = h.IsAgentOnline(effectiveTestAgent)
+		}
+		// Real-time offline degradation on read: never display a stale green light when the hosting node is offline.
+		if effectiveTestAgent != "" && !testAgentOnline && (proj.TestStatus == "healthy" || proj.TestStatus == "starting") {
+			proj.TestStatus = "offline"
+			lbl := agentNameMap[effectiveTestAgent]
+			if lbl == "" {
+				lbl = effectiveTestAgent
+			}
+			proj.TestStatusMsg = fmt.Sprintf("测试承载节点「%s」当前离线，服务不可达", lbl)
+		}
 		hydrateProjectFields(&proj)
 		proj.RepoMode = normalizeRepoMode(proj.RepoMode, int(repoCnt))
 		proj.SourceMode = normalizeSourceMode(proj.SourceMode, proj.RepoMode, proj.GitURL, repoCnt)
@@ -359,6 +378,8 @@ func (h *Handler) ListProjects(c *gin.Context) {
 			PreferredAgentOnline:     agentOnline,
 			PreferredAgentShared:     agentSharedMap[proj.PreferredAgentID],
 			PreferredAgentPublicHost: agentPublicHostMap[proj.PreferredAgentID],
+			TestAgentName:            agentNameMap[effectiveTestAgent],
+			TestAgentOnline:          testAgentOnline,
 			MyWorkspaceAgentID:     myWS.AgentID,
 			MyWorkspaceAgentName:   agentNameMap[myWS.AgentID],
 			MyWorkspaceAgentOnline: myWSAgentOnline,
@@ -426,6 +447,9 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		TestSessionName         string            `json:"test_session_name"`
 		TestWorkdir             string            `json:"test_workdir"`
 		GitBranchIsolate        *bool             `json:"git_branch_isolate"`
+		GitCredentialID         uint64            `json:"git_credential_id"`
+		RequireCodeReview       bool              `json:"require_code_review"`
+		PreMergeCheckCmd        string            `json:"pre_merge_check_cmd"`
 		ConcurrencyMode         string            `json:"concurrency_mode"`
 		MaxConcurrentRuns       int               `json:"max_concurrent_runs"`
 		TechStack               string            `json:"tech_stack"`
@@ -558,6 +582,9 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		TestWorkdir:             strings.TrimSpace(req.TestWorkdir),
 		TestStatus:              "unknown",
 		GitBranchIsolate:        gitBranchIsolate,
+		GitCredentialID:         req.GitCredentialID,
+		RequireCodeReview:       req.RequireCodeReview,
+		PreMergeCheckCmd:        strings.TrimSpace(req.PreMergeCheckCmd),
 		ConcurrencyMode:         concMode,
 		MaxConcurrentRuns:       maxConc,
 		TechStack:               techStack,
@@ -791,6 +818,9 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		TestSessionName    *string `json:"test_session_name"`
 		TestWorkdir        *string `json:"test_workdir"`
 		GitBranchIsolate   *bool   `json:"git_branch_isolate"`
+		GitCredentialID    *uint64 `json:"git_credential_id"`
+		RequireCodeReview  *bool   `json:"require_code_review"`
+		PreMergeCheckCmd   *string `json:"pre_merge_check_cmd"`
 		ConcurrencyMode    *string `json:"concurrency_mode"`
 		MaxConcurrentRuns  *int    `json:"max_concurrent_runs"`
 		TechStack          *string `json:"tech_stack"`
@@ -896,6 +926,15 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 	if req.TestEnvURL != nil {
 		proj.TestEnvURL = strings.TrimSpace(*req.TestEnvURL)
+	}
+	if req.GitCredentialID != nil {
+		proj.GitCredentialID = *req.GitCredentialID
+	}
+	if req.RequireCodeReview != nil {
+		proj.RequireCodeReview = *req.RequireCodeReview
+	}
+	if req.PreMergeCheckCmd != nil {
+		proj.PreMergeCheckCmd = strings.TrimSpace(*req.PreMergeCheckCmd)
 	}
 	if req.TestHealthURL != nil {
 		proj.TestHealthURL = strings.TrimSpace(*req.TestHealthURL)
@@ -1118,18 +1157,91 @@ func (h *Handler) UnarchiveProject(c *gin.Context) {
 func (h *Handler) DeleteProject(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	pid, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	var reqCnt int64
-	h.db.Model(&model.Requirement{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Count(&reqCnt)
-	if reqCnt > 0 {
-		httpx.BadRequest(c, fmt.Sprintf("该项目下仍有 %d 条需求记录，不允许删除；如需停用请改为归档", reqCnt))
+	var proj model.Project
+	if err := h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).First(&proj).Error; err != nil {
+		httpx.NotFound(c, "项目不存在")
 		return
 	}
-	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectMember{}).Error
-	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFeatureCategory{}).Error
-	_ = h.db.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFuncArea{}).Error
-	_ = h.db.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).Delete(&model.Project{}).Error
-	h.audit.Record(c, "项目管理", "删除项目", fmt.Sprintf("删除项目 #%d", pid), auth.SensitiveDelete)
-	httpx.OK(c, gin.H{"ok": true})
+	force := c.Query("force") == "1" || strings.EqualFold(c.Query("force"), "true")
+	var activeReqCnt int64
+	h.db.Model(&model.Requirement{}).
+		Where("tenant_id = ? AND project_id = ? AND status != ?", p.User.TenantID, pid, model.ReqStatusDeleted).
+		Count(&activeReqCnt)
+	if !force && activeReqCnt > 0 {
+		httpx.BadRequest(c, fmt.Sprintf("该项目下仍有 %d 条有效需求记录；如需彻底删除请确认强制删除，或改为归档停用", activeReqCnt))
+		return
+	}
+
+	var reqIDs []uint64
+	_ = h.db.Model(&model.Requirement{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Pluck("id", &reqIDs).Error
+	var docIDs []uint64
+	_ = h.db.Model(&model.ProjectDoc{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Pluck("id", &docIDs).Error
+	var runIDs []uint64
+	_ = h.db.Model(&model.TestRun{}).Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Pluck("id", &runIDs).Error
+	var tempKeyIDs []uint64
+	_ = h.db.Model(&model.WorkflowRun{}).
+		Where("tenant_id = ? AND project_id = ? AND temp_mcp_key_id > 0", p.User.TenantID, pid).
+		Pluck("temp_mcp_key_id", &tempKeyIDs).Error
+
+	// Execute cascade cleanup across project-scoped platform tables (keeps TokenUsageRecord billing history and never touches disk/Git)
+	_ = h.db.Transaction(func(tx *gorm.DB) error {
+		if len(tempKeyIDs) > 0 {
+			_ = tx.Model(&model.MCPKey{}).Where("id IN ?", tempKeyIDs).Update("enabled", false).Error
+		}
+		if len(reqIDs) > 0 {
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.RequirementModule{}).Error
+			_ = tx.Where("requirement_id IN ? OR prereq_id IN ?", reqIDs, reqIDs).Delete(&model.RequirementPrereq{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.RequirementSupplement{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.RequirementAttachment{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.RequirementTagLink{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.RequirementTakeover{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.ComplexConfig{}).Error
+			_ = tx.Where("requirement_id IN ?", reqIDs).Delete(&model.ComplexHandoff{}).Error
+		}
+		if len(docIDs) > 0 {
+			_ = tx.Where("doc_id IN ?", docIDs).Delete(&model.ProjectDocRevision{}).Error
+		}
+		if len(runIDs) > 0 {
+			_ = tx.Where("run_id IN ?", runIDs).Delete(&model.TestRunItem{}).Error
+		}
+
+		// Close any sessions tied to this project without wiping raw audit log records
+		_ = tx.Model(&model.TermSession{}).
+			Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).
+			Updates(map[string]any{"status": "closed", "project_id": 0, "requirement_id": 0}).Error
+
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.WorkflowRun{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.BypassAuthRequest{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.RequirementLog{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.RequirementTestReport{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.Requirement{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.TestRun{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.TestCase{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.TestSuite{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.TestFixture{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectDoc{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectEpic{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.DeploymentRecord{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectEnvironment{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectWorkspace{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectRepo{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectMember{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFeatureCategory{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.ProjectFuncArea{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.SmartChatProject{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.SessionGroup{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.PresetItem{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.NodeEnvVar{}).Error
+		_ = tx.Where("tenant_id = ? AND project_id = ?", p.User.TenantID, pid).Delete(&model.AsyncJob{}).Error
+		return tx.Where("tenant_id = ? AND id = ?", p.User.TenantID, pid).Delete(&model.Project{}).Error
+	})
+
+	detail := fmt.Sprintf("删除项目「%s」(#%d)", proj.Name, pid)
+	if len(reqIDs) > 0 {
+		detail = fmt.Sprintf("强制删除项目「%s」(#%d)，级联清理 %d 条需求及关联数据", proj.Name, pid, len(reqIDs))
+	}
+	h.audit.Record(c, "项目管理", "删除项目", detail, auth.SensitiveDelete)
+	httpx.OK(c, gin.H{"ok": true, "deleted_id": pid, "deleted_requirements": len(reqIDs)})
 }
 
 // ==================== Members & Project RBAC ====================

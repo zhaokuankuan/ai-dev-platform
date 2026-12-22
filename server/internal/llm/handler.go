@@ -34,6 +34,12 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/model-channels/:id", auth.RequireGlobalPerm(auth.PermModelAccess), h.UpdateChannel)
 	rg.DELETE("/model-channels/:id", auth.RequireGlobalPerm(auth.PermModelAccess), h.DeleteChannel)
 	rg.POST("/model-channels/test", auth.RequireGlobalPerm(auth.PermModelAccess), h.TestChannel)
+	rg.POST("/model-channels/:id/clear-cooldown", auth.RequireGlobalPerm(auth.PermModelAccess), h.ClearChannelCooldown)
+
+	rg.GET("/budget-policies", h.ListBudgetPolicies)
+	rg.POST("/budget-policies", auth.RequireGlobalPerm(auth.PermModelAccess), h.CreateBudgetPolicy)
+	rg.PUT("/budget-policies/:id", auth.RequireGlobalPerm(auth.PermModelAccess), h.UpdateBudgetPolicy)
+	rg.DELETE("/budget-policies/:id", auth.RequireGlobalPerm(auth.PermModelAccess), h.DeleteBudgetPolicy)
 
 	rg.GET("/model-prices", h.ListPrices)
 	rg.POST("/model-prices", auth.RequireGlobalPerm(auth.PermModelAccess), h.UpsertPrice)
@@ -63,21 +69,26 @@ func (h *Handler) ListChannels(c *gin.Context) {
 	p := auth.MustPrincipal(c)
 	var list []model.ModelChannel
 	_ = h.db.Where("tenant_id = ?", p.User.TenantID).Order("is_default DESC, id DESC").Find(&list).Error
+	statsMap := SnapshotChannelWindowStats()
+	now := time.Now()
 	type view struct {
 		model.ModelChannel
-		APIKeySet  bool   `json:"api_key_set"`
-		APIKeyMask string `json:"api_key_mask"`
+		APIKeySet  bool               `json:"api_key_set"`
+		APIKeyMask string             `json:"api_key_mask"`
+		InCooldown bool               `json:"in_cooldown"`
+		Stats      ChannelWindowStats `json:"stats"`
 	}
 	out := make([]view, 0, len(list))
 	for _, ch := range list {
-		_ = json.Unmarshal([]byte(ch.ModelsJSON), &ch.Models)
-		if ch.Models == nil {
-			ch.Models = []string{}
-		}
+		hydrateChannelFields(&ch)
+		st := statsMap[ch.ID]
+		st.ChannelID = ch.ID
 		out = append(out, view{
 			ModelChannel: ch,
 			APIKeySet:    ch.APIKey != "",
 			APIKeyMask:   maskKey(ch.APIKey),
+			InCooldown:   ch.CooldownUntil != nil && ch.CooldownUntil.After(now),
+			Stats:        st,
 		})
 	}
 	httpx.OK(c, out)
@@ -94,9 +105,11 @@ func (h *Handler) CreateChannel(c *gin.Context) {
 		ProxyURL        string   `json:"proxy_url"`
 		Enabled         *bool    `json:"enabled"`
 		IsDefault       bool     `json:"is_default"`
-		BalanceCNY      float64  `json:"balance_cny"`
-		BalanceAlertCNY float64  `json:"balance_alert_cny"`
-		Remark          string   `json:"remark"`
+		BalanceCNY         float64           `json:"balance_cny"`
+		BalanceAlertCNY    float64           `json:"balance_alert_cny"`
+		FallbackChannelIDs []uint64          `json:"fallback_channel_ids"`
+		FallbackModelMap   map[string]string `json:"fallback_model_map"`
+		Remark             string            `json:"remark"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		httpx.BadRequest(c, "渠道名称不能为空")
@@ -118,21 +131,33 @@ func (h *Handler) CreateChannel(c *gin.Context) {
 		_ = h.db.Model(&model.ModelChannel{}).Where("tenant_id = ?", p.User.TenantID).Update("is_default", false).Error
 	}
 	mb, _ := json.Marshal(req.Models)
+	fbIDsBytes, _ := json.Marshal(req.FallbackChannelIDs)
+	if len(req.FallbackChannelIDs) == 0 {
+		fbIDsBytes = []byte("[]")
+	}
+	fbMapBytes, _ := json.Marshal(req.FallbackModelMap)
+	if len(req.FallbackModelMap) == 0 {
+		fbMapBytes = []byte("{}")
+	}
 	ch := model.ModelChannel{
-		TenantID:        p.User.TenantID,
-		Name:            strings.TrimSpace(req.Name),
-		Provider:        req.Provider,
-		BaseURL:         strings.TrimSpace(req.BaseURL),
-		APIKey:          strings.TrimSpace(req.APIKey),
-		ModelsJSON:      string(mb),
-		Models:          req.Models,
-		ProxyURL:        strings.TrimSpace(req.ProxyURL),
-		Enabled:         enabled,
-		IsDefault:       req.IsDefault,
-		BalanceCNY:      req.BalanceCNY,
-		BalanceAlertCNY: req.BalanceAlertCNY,
-		Remark:          strings.TrimSpace(req.Remark),
-		CreatedBy:       p.User.ID,
+		TenantID:               p.User.TenantID,
+		Name:                   strings.TrimSpace(req.Name),
+		Provider:               req.Provider,
+		BaseURL:                strings.TrimSpace(req.BaseURL),
+		APIKey:                 strings.TrimSpace(req.APIKey),
+		ModelsJSON:             string(mb),
+		Models:                 req.Models,
+		ProxyURL:               strings.TrimSpace(req.ProxyURL),
+		Enabled:                enabled,
+		IsDefault:              req.IsDefault,
+		BalanceCNY:             req.BalanceCNY,
+		BalanceAlertCNY:        req.BalanceAlertCNY,
+		FallbackChannelIDsJSON: string(fbIDsBytes),
+		FallbackChannelIDs:     req.FallbackChannelIDs,
+		FallbackModelMapJSON:   string(fbMapBytes),
+		FallbackModelMap:       req.FallbackModelMap,
+		Remark:                 strings.TrimSpace(req.Remark),
+		CreatedBy:              p.User.ID,
 	}
 	if err := h.db.Create(&ch).Error; err != nil {
 		httpx.InternalError(c, "创建渠道失败")
@@ -158,9 +183,11 @@ func (h *Handler) UpdateChannel(c *gin.Context) {
 		ProxyURL        *string  `json:"proxy_url"`
 		Enabled         *bool    `json:"enabled"`
 		IsDefault       *bool    `json:"is_default"`
-		BalanceCNY      *float64 `json:"balance_cny"`
-		BalanceAlertCNY *float64 `json:"balance_alert_cny"`
-		Remark          *string  `json:"remark"`
+		BalanceCNY         *float64          `json:"balance_cny"`
+		BalanceAlertCNY    *float64          `json:"balance_alert_cny"`
+		FallbackChannelIDs *[]uint64         `json:"fallback_channel_ids"`
+		FallbackModelMap   map[string]string `json:"fallback_model_map"`
+		Remark             *string           `json:"remark"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(c, "参数错误")
@@ -198,10 +225,27 @@ func (h *Handler) UpdateChannel(c *gin.Context) {
 	if req.BalanceAlertCNY != nil {
 		ch.BalanceAlertCNY = *req.BalanceAlertCNY
 	}
+	if req.FallbackChannelIDs != nil {
+		cleaned := make([]uint64, 0, len(*req.FallbackChannelIDs))
+		for _, fid := range *req.FallbackChannelIDs {
+			if fid > 0 && fid != ch.ID {
+				cleaned = append(cleaned, fid)
+			}
+		}
+		b, _ := json.Marshal(cleaned)
+		ch.FallbackChannelIDsJSON = string(b)
+		ch.FallbackChannelIDs = cleaned
+	}
+	if req.FallbackModelMap != nil {
+		b, _ := json.Marshal(req.FallbackModelMap)
+		ch.FallbackModelMapJSON = string(b)
+		ch.FallbackModelMap = req.FallbackModelMap
+	}
 	if req.Remark != nil {
 		ch.Remark = strings.TrimSpace(*req.Remark)
 	}
 	_ = h.db.Save(&ch).Error
+	hydrateChannelFields(&ch)
 	h.audit.Record(c, "模型接入", "更新模型渠道", fmt.Sprintf("更新渠道「%s」(#%d)", ch.Name, ch.ID), auth.SensitiveConfig)
 	httpx.OK(c, ch)
 }

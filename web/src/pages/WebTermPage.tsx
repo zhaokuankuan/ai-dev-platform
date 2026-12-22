@@ -300,6 +300,21 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
   const hasTestStop = !!activeProject?.test_stop_cmd;
   const portSuffix = extractPortTag(activeProject?.test_env_url);
 
+  // Auto-refresh test status every 3s while starting so WebTerm toolbar flips from 启动中 -> 运行中/异常 automatically
+  useEffect(() => {
+    if (activeProject?.test_status !== 'starting') return;
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      ticks += 1;
+      if (ticks > 35) {
+        window.clearInterval(timer);
+        return;
+      }
+      api.listProjects().then((r) => setProjects(r.items || [])).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [activeProject?.id, activeProject?.test_status]);
+
   const ptyLockReason = isSessionClosed
     ? '当前终端会话已关闭'
     : isSessionCtrlLocked
@@ -514,14 +529,23 @@ export const WebTermPage: React.FC<WebTermPageProps> = ({ embeddedProjectId }) =
   };
 
   const handleViewLogs = () => {
-    const dir = activeProject?.local_workdir || effectiveWorkdir;
+    const dir = effectiveWorkdir || activeProject?.test_workdir || activeProject?.local_workdir;
     if (!dir) {
       Toast.warning('当前会话未绑定工作目录，无法定位测试服务日志');
       return;
     }
-    const logOut = `${dir}\\test_server.log`;
-    const logErr = `${dir}\\test_server.err.log`;
-    const cmd = `chcp 65001 >nul && powershell -NoProfile -Command "if(Test-Path ${psSingleQuote(logOut)}){ Write-Host '--- test_server.log ---'; Get-Content ${psSingleQuote(logOut)} -Tail 25 -Encoding UTF8 } else { Write-Host '[INFO] 未找到 test_server.log' }; if(Test-Path ${psSingleQuote(logErr)}){ Write-Host '--- test_server.err.log ---'; Get-Content ${psSingleQuote(logErr)} -Tail 25 -Encoding UTF8 }"`;
+    const activeNode = agents.find((a) => a.agent_id === activeSess?.agent_id);
+    const isUnix =
+      activeNode?.os === 'linux' ||
+      activeNode?.os === 'darwin' ||
+      dir.startsWith('/');
+    if (isUnix) {
+      const esc = dir.replace(/'/g, `'\\''`);
+      const cmd = `bash -lc 'cd '\''${esc}'\'' 2>/dev/null || exit 0; for f in test_server.log test_server.err.log test_frontend.log test_frontend.err.log; do if [ -f "$f" ]; then echo "--- $f ---"; tail -n 30 "$f"; fi; done'`;
+      runBuiltinPtyScript('view_logs', '查看测试服务日志', cmd);
+      return;
+    }
+    const cmd = `chcp 65001 >nul && powershell -NoProfile -Command "$d=${psSingleQuote(dir)}; foreach($f in @('test_server.log','test_server.err.log','test_frontend.log','test_frontend.err.log')){ $p=Join-Path $d $f; if(Test-Path $p){ Write-Host ('--- ' + $f + ' ---'); Get-Content $p -Tail 25 -Encoding UTF8 } }"`;
     runBuiltinPtyScript('view_logs', '查看测试服务日志', cmd);
   };
 

@@ -10,7 +10,6 @@ import {
   TabPane,
   Tabs,
   Tag,
-  Toast,
   Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
@@ -20,10 +19,8 @@ import {
   IconBolt,
   IconBranch,
   IconDesktop,
-  IconExternalOpen,
   IconFile,
   IconFolder,
-  IconPlay,
   IconRefresh,
   IconTerminal,
   IconTickCircle,
@@ -33,6 +30,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 import { ProjectReadinessBar } from '../components/ProjectReadinessBar';
 import { ImportDecomposeWizardModal } from '../components/ImportDecomposeWizardModal';
+import { TestEnvControlBar } from '../components/TestEnvControlBar';
 import { ProjectWorkspaceModal, ProjectWorkspacePanel } from '../components/ProjectWorkspaceModal';
 import { ProjectReposTab } from '../components/ProjectReposTab';
 import { DashboardPage } from './DashboardPage';
@@ -61,7 +59,6 @@ export const ProjectWorkspacePage: React.FC = () => {
   const [refreshTick, setRefreshTick] = useState(0);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wsModalOpen, setWsModalOpen] = useState(false);
-  const [testActionLoading, setTestActionLoading] = useState(false);
 
   const canBoard = hasPerm('dashboard:view') || hasPerm('requirement:view');
   const canPlanning = hasPerm('planning:view');
@@ -113,18 +110,6 @@ export const ProjectWorkspacePage: React.FC = () => {
       setSelectedProjectId(project.id);
     }
   }, [project?.id, setSelectedProjectId]);
-
-  const handleStartTestEnv = async () => {
-    if (!project) return;
-    setTestActionLoading(true);
-    try {
-      await api.deployTestEnv(project.id, 0, '工作台一键启动测试环境');
-      Toast.success('已向执行节点下发测试环境启动指令');
-      await loadProjects();
-    } finally {
-      setTestActionLoading(false);
-    }
-  };
 
   if (loading && !project) {
     return (
@@ -250,29 +235,13 @@ export const ProjectWorkspacePage: React.FC = () => {
           >
             我的工作区
           </Button>
-          {project.test_env_url && (
-            <Button
-              size="small"
-              theme="solid"
-              type="secondary"
-              icon={<IconExternalOpen />}
-              onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
-            >
-              打开测试环境
-            </Button>
-          )}
-          {project.test_start_cmd && (
-            <Button
-              size="small"
-              theme="light"
-              type={testHealthy ? 'tertiary' : 'warning'}
-              icon={<IconPlay />}
-              loading={testActionLoading}
-              onClick={handleStartTestEnv}
-            >
-              {testHealthy ? '重启测试环境' : '启动测试环境'}
-            </Button>
-          )}
+          <TestEnvControlBar
+            project={project}
+            variant="inline"
+            reasonPrefix="工作台一键启动测试环境"
+            onRefresh={loadProjects}
+            showProbe
+          />
           <Button
             size="small"
             icon={<IconRefresh />}

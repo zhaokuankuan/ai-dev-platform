@@ -2,11 +2,9 @@ package workflow
 
 import (
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf16"
 
 	"ai-dev-platform/server/internal/project"
 )
@@ -171,7 +169,7 @@ var reWinPSCmd = regexp.MustCompile(`(?is)^(?:chcp\s+65001\s*>nul\s*&&\s*)?(powe
 
 const (
 	winPSUTF8Prelude = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8;`
-	winPSPathPrelude = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8;$_e=@('C:\Program Files\Go\bin','D:\Go\bin','C:\Go\bin','C:\Program Files\nodejs')|Where-Object{Test-Path $_};$env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'))+$_e|Where-Object{$_}|ForEach-Object{$_-split';'}|Where-Object{$_}|Select-Object -Unique)-join';';`
+	winPSPathPrelude = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$OutputEncoding=[System.Text.Encoding]::UTF8;$_e=@('C:\Program Files\Go\bin','D:\Go\bin','C:\Go\bin','C:\Program Files\nodejs','D:\nodejs',(Join-Path $env:APPDATA 'npm'))|Where-Object{$_ -and (Test-Path $_)};$env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'))+$_e|Where-Object{$_}|ForEach-Object{$_-split';'}|Where-Object{$_}|Select-Object -Unique)-join';';`
 )
 
 // extractWindowsPowerShellCommand parses a single-line Windows cmd/PowerShell command of the form
@@ -201,15 +199,6 @@ func extractWindowsPowerShellCommand(cmd string) (exe string, script string, ok 
 	return m[1], sb.String(), true
 }
 
-func encodePowerShellUTF16LEBase64(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	buf := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		binary.LittleEndian.PutUint16(buf[i*2:], v)
-	}
-	return base64.StdEncoding.EncodeToString(buf)
-}
-
 // ResolveTestCmdForAgent translates Windows PowerShell test commands into POSIX bash commands
 // automatically when executing on a macOS or Linux agent node, and wraps Windows PowerShell test
 // commands in UTF-16LE -EncodedCommand with automatic PATH refresh so Chinese workdirs never get
@@ -236,12 +225,10 @@ func ResolveTestCmdForAgent(kind, rawCmd, agentOS, workdir, envURL, healthURL st
 				prelude = winPSPathPrelude
 			}
 			fullScript := prelude + script
-			wrapped := fmt.Sprintf("chcp 65001 >nul && %s -NoProfile -EncodedCommand %s", exe, encodePowerShellUTF16LEBase64(fullScript))
-			if len(wrapped) <= 7600 {
-				return wrapped
-			}
-			// Fallback for larger multi-stack scripts (e.g., auto template): UTF-8 Base64 is half the size
-			// of UTF-16LE and remains 100% pure ASCII so cmd.exe GBK(936) never corrupts Chinese paths.
+			// Prefer pure-ASCII UTF-8 Base64 Invoke-Expression over -EncodedCommand:
+			// 1) Avoids cmd.exe GBK(936) mangling of Chinese workdirs (e.g. D:\漏扫代码);
+			// 2) Eliminates PowerShell 5.1's verbose #< CLIXML <Objs> stderr spam in WebTerm;
+			// 3) Half the byte length of UTF-16LE -EncodedCommand, comfortably under 8,191 chars.
 			utf8B64 := base64.StdEncoding.EncodeToString([]byte(fullScript))
 			compact := fmt.Sprintf(`chcp 65001 >nul && %s -NoProfile -Command "Invoke-Expression ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')))"`, exe, utf8B64)
 			if len(compact) <= 7800 {

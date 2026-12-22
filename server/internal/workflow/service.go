@@ -35,7 +35,7 @@ var allowedTemplateVars = map[string]bool{
 	"workdir": true, "git_branch": true, "mcp_key": true, "mcp_url": true, "supplements": true,
 	"modules": true, "handoff_summary": true, "mode": true,
 	"rework_history": true, "recent_diff": true, "project_rules": true, "test_fixtures": true,
-	"project_prd": true, "epic_context": true,
+	"project_prd": true, "epic_context": true, "project_skills": true,
 }
 
 var varPattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}`)
@@ -58,7 +58,11 @@ type Service struct {
 	db                  *gorm.DB
 	termHub             *term.Hub
 	llmSvc              *llm.Service
+	DBDriver            string
+	DBDSN               string
+	SecretKey           string
 	OnTestEnvHealthy    func(tenantID, projectID, reqID uint64)
+	OnOperationalAlert  func(tenantID uint64, level, title, body string)
 	StaleOutputTimeout  time.Duration
 	OfflineGracePeriod  time.Duration
 	WatchdogInterval    time.Duration
@@ -443,6 +447,8 @@ func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *m
 		}
 	}
 
+	projectSkillsStr := s.BuildProjectSkillsPrompt(req.TenantID, proj.ID)
+
 	repl := map[string]string{
 		"project_name":    proj.Name,
 		"project_id":      fmt.Sprintf("%d", proj.ID),
@@ -466,6 +472,7 @@ func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *m
 		"test_fixtures":   testFixturesStr,
 		"project_prd":     projectPRDStr,
 		"epic_context":    epicCtxStr,
+		"project_skills":  projectSkillsStr,
 	}
 	rendered := varPattern.ReplaceAllStringFunc(tpl, func(match string) string {
 		sub := varPattern.FindStringSubmatch(match)
@@ -485,6 +492,9 @@ func (s *Service) RenderPromptWithTarget(tpl string, proj *model.Project, req *m
 	}
 	if projRules != "" && !strings.Contains(tpl, "project_rules") {
 		rendered += "\n\n【项目级开发规范（必须遵守）】\n" + projRules
+	}
+	if projectSkillsStr != "" && !strings.Contains(tpl, "project_skills") {
+		rendered += "\n\n" + projectSkillsStr
 	}
 	if testFixturesStr != "" && !strings.Contains(tpl, "test_fixtures") {
 		rendered += "\n\n【项目测试资料与账号夹具（可供自测参考）】\n" + testFixturesStr
@@ -953,6 +963,7 @@ func (s *Service) StartRunWithOptions(tenantID, userID uint64, userName string, 
 		promptTarget.Workdir = execWorkdir
 	}
 	renderedPrompt := s.RenderPromptWithTarget(wf.PromptTemplate, &proj, &req, promptTarget, laneNo, 1, plainKey)
+	renderedPrompt = AppendPlanModeInstructions(renderedPrompt, &wf, &req)
 
 	if agentID != "" && s.termHub != nil {
 		env := map[string]string{
@@ -1337,13 +1348,14 @@ func (s *Service) DeployTestEnv(tenantID, userID uint64, userName string, projec
 
 	nowStart := time.Now()
 	_ = s.db.Model(&model.Project{}).Where("id = ?", proj.ID).Updates(map[string]any{
+		"test_agent_id":   agentID,
 		"test_status":     "starting",
-		"test_status_msg": "正在启动/重启测试环境并等待健康探针...",
+		"test_status_msg": "正在同步代码、编译启动测试服务并等待健康探针...",
 		"test_checked_at": &nowStart,
 	}).Error
 
 	if strings.TrimSpace(proj.TestHealthURL) != "" || strings.TrimSpace(proj.TestEnvURL) != "" {
-		go s.probeTestEnvAsync(tenantID, userID, proj.ID, reqID)
+		go s.probeTestEnvAsync(tenantID, userID, proj.ID, reqID, agentID)
 	}
 
 	if reqID > 0 {

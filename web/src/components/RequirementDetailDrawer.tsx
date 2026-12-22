@@ -20,15 +20,16 @@ import {
   TextArea,
   Timeline,
   Toast,
-  Tooltip,
   Typography,
   Upload,
 } from '@douyinfe/semi-ui';
-import { IconAlertTriangle, IconChevronDown, IconChevronUp, IconComment, IconEyeOpened, IconDelete, IconDownload, IconExternalOpen, IconPlay, IconPlus, IconRefresh, IconStop, IconTerminal, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
+import { IconAlertTriangle, IconChevronDown, IconChevronUp, IconComment, IconEyeOpened, IconDelete, IconDownload, IconPlay, IconPlus, IconRefresh, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
 import { RequirementComplexPanel, RequirementWorkflowPanel } from './RequirementAutomationTabs';
 import { RequirementGitDiffTab, RequirementTestReportsTab } from './RequirementDeliveryTabs';
+import { ReqCodeReviewPanel, ReqPlanApprovalCard } from './ReqPlanAndReviewCards';
 import { MarkdownView } from './MarkdownView';
 import { SmartChatPreviewModal } from './SmartChatPreviewModal';
+import { TestEnvControlBar } from './TestEnvControlBar';
 import { api, getStoredToken, notifyJobStarted, ProjectRepo, RequirementDetailResp, RequirementItem } from '../api/client';
 import { BypassAuthReq, v1Api } from '../api/v1';
 import {
@@ -51,8 +52,6 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
   const navigate = useNavigate();
   const [detail, setDetail] = useState<RequirementDetailResp | null>(null);
   const [loading, setLoading] = useState(false);
-  const [deployingTest, setDeployingTest] = useState(false);
-  const [checkingHealth, setCheckingHealth] = useState(false);
   const [fixingTestErr, setFixingTestErr] = useState(false);
   const loadAcceptPrefs = () => {
     try {
@@ -665,176 +664,20 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
             )}
 
             {(detail.project.test_env_url || detail.project.test_start_cmd) && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  background:
-                    detail.project.test_status === 'unhealthy'
-                      ? 'rgba(245, 63, 63, 0.08)'
-                      : req.status === REQ_STATUS.TESTING
-                        ? 'rgba(0, 180, 42, 0.08)'
-                        : 'var(--semi-color-fill-0)',
-                  border:
-                    detail.project.test_status === 'unhealthy'
-                      ? '1px solid rgba(245, 63, 63, 0.35)'
-                      : req.status === REQ_STATUS.TESTING
-                        ? '1px solid rgba(0, 180, 42, 0.25)'
-                        : '1px solid var(--semi-color-border)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                  <Space spacing={6} wrap>
-                    <Tag
-                      size="small"
-                      type="solid"
-                      color={
-                        detail.project.test_status === 'healthy'
-                          ? 'green'
-                          : detail.project.test_status === 'unhealthy'
-                            ? 'red'
-                            : detail.project.test_status === 'starting'
-                              ? 'blue'
-                              : 'grey'
-                      }
-                    >
-                      {detail.project.test_status === 'healthy'
-                        ? '测试环境运行中'
-                        : detail.project.test_status === 'unhealthy'
-                          ? '测试环境启动异常'
-                          : detail.project.test_status === 'starting'
-                            ? '测试环境启动中...'
-                            : detail.project.test_status === 'stopped'
-                              ? '测试环境已停止'
-                              : '状态未知'}
-                    </Tag>
-                    {detail.project.preferred_agent_id ? (
-                      <Tag size="small" color="teal" type="light">
-                        共享测试机 · {detail.project.preferred_agent_name || detail.project.preferred_agent_id}
-                      </Tag>
-                    ) : (
-                      detail.project.test_env_url &&
-                      /\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(detail.project.test_env_url) && (
-                        <Tooltip content="未配置共享测试机，当前地址仅运行服务的本机可打开；多人验收请在项目设置中配置「远端 Git + 共享测试机」。">
-                          <Tag size="small" color="amber" type="light">仅本机 (127.0.0.1)</Tag>
-                        </Tooltip>
-                      )
-                    )}
-                    {detail.project.auto_deploy_test && (
-                      <Tag size="small" color="teal" type="light">开发完成自动启测试</Tag>
-                    )}
-                    {detail.project.test_env_url && (
-                      <Typography.Text size="small" type="secondary">
-                        {detail.project.test_env_url}
-                      </Typography.Text>
-                    )}
-                  </Space>
-                  <Space spacing={6} wrap>
-                    {detail.project.test_env_url && (
-                      <Button
-                        size="small"
-                        theme="solid"
-                        type="secondary"
-                        icon={<IconExternalOpen />}
-                        onClick={() => window.open(detail.project.test_env_url, '_blank', 'noopener,noreferrer')}
-                      >
-                        打开测试环境
-                      </Button>
-                    )}
-                    {detail.project.test_start_cmd && (
-                      <Button
-                        size="small"
-                        theme="light"
-                        icon={<IconPlay />}
-                        loading={deployingTest}
-                        onClick={async () => {
-                          setDeployingTest(true);
-                          try {
-                            const res = await api.deployTestEnv(detail.project.id, req.id, `需求 #${req.id} 详情页手动重启测试环境`);
-                            Toast.success(`已触发测试环境启动/重启（会话 ${res.session_name}），正在自动探测状态`);
-                            load();
-                          } finally {
-                            setDeployingTest(false);
-                          }
-                        }}
-                      >
-                        重启测试
-                      </Button>
-                    )}
-                    {detail.project.test_stop_cmd && (
-                      <Button
-                        size="small"
-                        type="warning"
-                        theme="borderless"
-                        icon={<IconStop />}
-                        onClick={async () => {
-                          await api.stopTestEnv(detail.project.id, req.id);
-                          Toast.success('已停止测试环境');
-                          load();
-                        }}
-                      >
-                        停止
-                      </Button>
-                    )}
-                    {(detail.project.test_health_url || detail.project.test_env_url) && (
-                      <Button
-                        size="small"
-                        theme="borderless"
-                        icon={<IconRefresh />}
-                        loading={checkingHealth}
-                        onClick={async () => {
-                          setCheckingHealth(true);
-                          try {
-                            const res = await api.checkTestHealth(detail.project.id, req.id);
-                            if (res.healthy) Toast.success(`测试环境健康 (${res.test_status_msg})`);
-                            else Toast.error(`测试环境异常：${res.test_status_msg}`);
-                            load();
-                          } finally {
-                            setCheckingHealth(false);
-                          }
-                        }}
-                      >
-                        探测
-                      </Button>
-                    )}
-                    {(detail.project.test_session_name || detail.project.test_start_cmd) && (
-                      <Button
-                        size="small"
-                        theme="borderless"
-                        icon={<IconTerminal />}
-                        onClick={() => {
-                          const sess = detail.project.test_session_name || `${detail.project.code || `p${detail.project.id}`}-test`;
-                          onClose();
-                          navigate(`/exec?session=${encodeURIComponent(sess)}`);
-                        }}
-                      >
-                        测试终端
-                      </Button>
-                    )}
-                  </Space>
-                </div>
-
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <TestEnvControlBar
+                  project={detail.project}
+                  requirementId={req.id}
+                  reasonPrefix={`需求 #${req.id} 详情页手动重启测试环境`}
+                  variant="card"
+                  onRefresh={load}
+                  showStop
+                  showProbe
+                  showLogButton
+                  highlightCard={req.status === REQ_STATUS.TESTING}
+                />
                 {detail.project.test_status === 'unhealthy' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {detail.project.test_status_msg && (
-                      <pre
-                        style={{
-                          margin: 0,
-                          padding: 8,
-                          borderRadius: 6,
-                          background: 'rgba(0,0,0,0.06)',
-                          fontSize: 11,
-                          maxHeight: 120,
-                          overflow: 'auto',
-                          whiteSpace: 'pre-wrap',
-                        }}
-                      >
-                        {detail.project.test_status_msg}
-                      </pre>
-                    )}
                     <div>
                       <Button
                         size="small"
@@ -1232,6 +1075,13 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
               {/* Stage 2: AI Development + Embedded Terminal Log + Complex Parallel */}
               <TabPane tab="② AI 开发与终端" itemKey="dev">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <ReqPlanApprovalCard
+                    reqId={req.id}
+                    planStatus={req.plan_status}
+                    planMD={req.plan_md}
+                    planComment={req.plan_comment}
+                    onUpdated={() => { load(); onChanged(); }}
+                  />
                   <RequirementWorkflowPanel reqId={req.id} onChanged={() => { load(); onChanged(); }} />
                   <div style={{ border: '1px solid var(--app-border)', borderRadius: 8, padding: '8px 12px', background: 'var(--app-subtle-bg)' }}>
                     <div
@@ -1311,6 +1161,7 @@ export const RequirementDetailDrawer: React.FC<Props> = ({ reqId, onClose, onCha
                     </Space>
                   </div>
 
+                  <ReqCodeReviewPanel reqId={req.id} onUpdated={() => { load(); onChanged(); }} />
                   <RequirementGitDiffTab reqId={req.id} reqTitle={req.title} onCommitted={() => { load(); onChanged(); }} />
                   <Divider margin="4px" />
                   <RequirementTestReportsTab reqId={req.id} initialReports={detail.test_reports} onUpdated={load} />

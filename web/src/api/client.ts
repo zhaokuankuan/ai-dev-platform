@@ -180,10 +180,16 @@ export interface ProjectItem {
   test_health_url?: string;
   test_session_name?: string;
   test_workdir?: string;
+  test_agent_id?: string;
+  test_agent_name?: string;
+  test_agent_online?: boolean;
   test_status?: string;
   test_status_msg?: string;
   test_checked_at?: string;
   git_branch_isolate?: boolean;
+  git_credential_id?: number;
+  require_code_review?: boolean;
+  pre_merge_check_cmd?: string;
   concurrency_mode?: string;
   max_concurrent_runs?: number;
   tech_stack?: string;
@@ -363,6 +369,9 @@ export interface RequirementItem {
   progress: number;
   back_count: number;
   ai_locked: boolean;
+  plan_status?: string;
+  plan_md?: string;
+  plan_comment?: string;
   remark: string;
   created_by: number;
   creator_name: string;
@@ -1446,7 +1455,10 @@ export const api = {
         requirements: RequirementItem[];
       }
     >(`/projects/${pid}/epics/batch-commit`, data),
-  deleteProject: (id: number) => http.delete(`/projects/${id}`),
+  deleteProject: (id: number, force = false) =>
+    http.delete<never, { ok: boolean; deleted_id?: number; deleted_requirements?: number }>(`/projects/${id}`, {
+      params: force ? { force: 1 } : undefined,
+    }),
   listMembers: (pid: number) => http.get<never, ProjectMemberView[]>(`/projects/${pid}/members`),
   assignableUsers: (pid: number) =>
     http.get<never, { id: number; username: string; nickname: string }[]>(`/projects/${pid}/assignable-users`),

@@ -65,6 +65,9 @@ func (s *Service) StartWatchdog(ctx context.Context) {
 				return
 			case now := <-ticker.C:
 				s.CheckAndReleaseStaleRuns(now)
+				s.ReconcileTestEnvHealth(now)
+				s.RunRetentionAndBackup(now, s.DBDriver, s.DBDSN, false)
+				s.ReconcileOperationalAlerts(now)
 			}
 		}
 	}()
@@ -313,6 +316,70 @@ func (s *Service) CheckAndReleaseStaleRuns(now time.Time) int {
 	return released
 }
 
+// ReconcileTestEnvHealth continuously monitors active projects whose test environment is
+// marked healthy/starting/offline so stale green lights immediately flip to offline/unhealthy
+// when a hosting agent disconnects or the test service process crashes.
+func (s *Service) ReconcileTestEnvHealth(now time.Time) int {
+	if s == nil || s.db == nil || s.termHub == nil {
+		return 0
+	}
+	var projects []model.Project
+	if err := s.db.Where(
+		"status = ? AND test_status IN ? AND (test_health_url != '' OR test_env_url != '')",
+		model.ProjectStatusActive,
+		[]string{"healthy", "starting", "offline"},
+	).Find(&projects).Error; err != nil || len(projects) == 0 {
+		return 0
+	}
+	updated := 0
+	for i := range projects {
+		p := projects[i]
+		hostAgent := strings.TrimSpace(p.TestAgentID)
+		if hostAgent == "" {
+			hostAgent = strings.TrimSpace(p.PreferredAgentID)
+		}
+		if hostAgent == "" {
+			continue
+		}
+		online := s.termHub.IsAgentOnline(hostAgent)
+		if !online {
+			if p.TestStatus != "offline" {
+				lbl := s.agentDisplayLabel(p.TenantID, hostAgent)
+				msg := fmt.Sprintf("测试承载节点「%s」已离线，服务不可达", lbl)
+				_ = s.db.Model(&model.Project{}).Where("id = ?", p.ID).Updates(map[string]any{
+					"test_agent_id":   hostAgent,
+					"test_status":     "offline",
+					"test_status_msg": msg,
+					"test_checked_at": &now,
+				}).Error
+				updated++
+			}
+			continue
+		}
+
+		// Node is online:
+		// 1) If previously offline -> probe immediately to recover accurate live state
+		// 2) If healthy -> re-probe every 45s to catch crashed/exited processes
+		// 3) If stuck in starting > 110s -> settle via a probe
+		shouldProbe := false
+		switch p.TestStatus {
+		case "offline":
+			shouldProbe = true
+		case "healthy":
+			shouldProbe = p.TestCheckedAt == nil || now.Sub(*p.TestCheckedAt) >= 45*time.Second
+		case "starting":
+			shouldProbe = p.TestCheckedAt != nil && now.Sub(*p.TestCheckedAt) >= 110*time.Second
+		}
+		if shouldProbe {
+			updated++
+			go func(tenantID, projID uint64, aid string) {
+				_, _ = s.CheckTestEnvHealthOnAgent(tenantID, 0, projID, 0, aid)
+			}(p.TenantID, p.ID, hostAgent)
+		}
+	}
+	return updated
+}
+
 func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, reason, logAction string, now time.Time, closeSession bool) bool {
 	if run == nil {
 		return false
@@ -372,4 +439,27 @@ func (s *Service) releaseRunToAttention(run *model.WorkflowRun, blockKind int, r
 		}).Error
 	}
 	return true
+}
+
+// HandleBudgetBlocked stops runaway active workflow runs immediately when a hard budget policy
+// circuit-breaker fires at the LLM gateway, preventing infinite 429 retry loops and freeing slots.
+func (s *Service) HandleBudgetBlocked(tenantID, projectID, reqID, userID uint64, reason string) {
+	if s == nil || s.db == nil || reqID == 0 {
+		return
+	}
+	var activeRuns []model.WorkflowRun
+	if err := s.db.Where("tenant_id = ? AND requirement_id = ? AND status IN ?", tenantID, reqID, []int{model.WfRunStarting, model.WfRunRunning}).
+		Find(&activeRuns).Error; err != nil || len(activeRuns) == 0 {
+		return
+	}
+	now := time.Now()
+	freed := false
+	for i := range activeRuns {
+		if s.releaseRunToAttention(&activeRuns[i], 2, reason, "workflow_budget_blocked", now, true) {
+			freed = true
+		}
+	}
+	if freed && projectID > 0 {
+		go s.DispatchNextQueued(tenantID, projectID)
+	}
 }

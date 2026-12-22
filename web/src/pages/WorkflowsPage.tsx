@@ -94,6 +94,7 @@ export const WorkflowsPage: React.FC = () => {
     model_name: 'gemini-4-neon',
     effort: 'high',
     prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
+    require_plan_approval: false,
     enabled: true,
     is_default: false,
     note: '',
@@ -156,6 +157,7 @@ export const WorkflowsPage: React.FC = () => {
         model_name: wf.model_name || '',
         effort: wf.effort || 'high',
         prompt_template: wf.prompt_template,
+        require_plan_approval: !!wf.require_plan_approval,
         enabled: wf.enabled,
         is_default: !!wf.is_default,
         note: '',
@@ -172,6 +174,7 @@ export const WorkflowsPage: React.FC = () => {
         model_name: 'gemini-4-neon',
         effort: 'high',
         prompt_template: '请处理项目 {{project_name}} 需求 #{{req_id}}：{{req_title}}\n\n{{req_body}}',
+        require_plan_approval: false,
         enabled: true,
         is_default: false,
         note: '',
@@ -278,6 +281,7 @@ export const WorkflowsPage: React.FC = () => {
                   <Space>
                     <strong>{r.name}</strong>
                     {r.is_default && <Tag size="small" color="blue">默认</Tag>}
+                    {r.require_plan_approval && <Tag size="small" color="orange">先审后写</Tag>}
                   </Space>
                 ),
               },
@@ -617,6 +621,16 @@ export const WorkflowsPage: React.FC = () => {
                 </div>
               </div>
 
+              <Space style={{ width: '100%' }}>
+                <Switch
+                  checked={form.require_plan_approval}
+                  onChange={(v) => setForm({ ...form, require_plan_approval: v })}
+                />
+                <span style={{ fontSize: 12.5 }}>
+                  开启「先审后写 (Plan Approval)」模式：AI 先只读产出实施方案并通过 MCP 提交，等待人工批准后再进入第二阶段编码
+                </span>
+              </Space>
+
               <div style={{ width: '100%' }}>
                 <div
                   style={{
@@ -648,6 +662,16 @@ export const WorkflowsPage: React.FC = () => {
                   style={{ fontFamily: 'monospace', fontSize: 12 }}
                 />
               </div>
+
+              <Space style={{ width: '100%' }}>
+                <Switch
+                  checked={form.require_plan_approval}
+                  onChange={(v) => setForm({ ...form, require_plan_approval: v })}
+                />
+                <span style={{ fontSize: 12.5 }}>
+                  开启「先审后写 (Plan Approval)」模式：AI 先只读产出实施方案并通过 MCP 提交，等待人工批准后再进入第二阶段编码
+                </span>
+              </Space>
 
               <div style={{ width: '100%' }}>
                 <div style={{ marginBottom: 4, fontSize: 12, color: 'var(--semi-color-text-2)' }}>

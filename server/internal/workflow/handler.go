@@ -35,9 +35,11 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/workflows/:id/revisions", h.listRevisions)
 	api.POST("/workflows/:id/revisions/:revId/restore", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.restoreRevision)
 
-	// Global Dev Kill-Switch
+	// Global Dev Kill-Switch & System Maintenance (Retention / Backup)
 	api.GET("/workflow/dev-control", h.getDevControl)
 	api.PUT("/workflow/dev-control", auth.RequireGlobalPerm(auth.PermWorkflowManage), h.setDevControl)
+	api.GET("/system/maintenance/status", auth.RequireGlobalPerm(auth.PermSystemSettings), h.getMaintenanceStatus)
+	api.POST("/system/maintenance/run", auth.RequireGlobalPerm(auth.PermSystemSettings), h.runMaintenanceNow)
 
 	// Workflow Runs
 	api.GET("/workflow-runs", h.listRuns)
@@ -163,8 +165,9 @@ func (h *Handler) updateWorkflow(c *gin.Context) {
 		ChannelID      *uint64 `json:"channel_id"`
 		ModelName      *string `json:"model_name"`
 		Effort         *string `json:"effort"`
-		DestroyOnDone  *bool   `json:"destroy_on_done"`
-		Enabled        *bool   `json:"enabled"`
+		DestroyOnDone       *bool   `json:"destroy_on_done"`
+		RequirePlanApproval *bool   `json:"require_plan_approval"`
+		Enabled             *bool   `json:"enabled"`
 		IsDefault      *bool   `json:"is_default"`
 		Note           string  `json:"note"`
 	}
@@ -219,6 +222,9 @@ func (h *Handler) updateWorkflow(c *gin.Context) {
 	}
 	if req.DestroyOnDone != nil {
 		wf.DestroyOnDone = *req.DestroyOnDone
+	}
+	if req.RequirePlanApproval != nil {
+		wf.RequirePlanApproval = *req.RequirePlanApproval
 	}
 	if req.Enabled != nil {
 		wf.Enabled = *req.Enabled
@@ -802,4 +808,15 @@ func (h *Handler) decideBypassRequest(c *gin.Context) {
 
 	h.audit.Record(c, "workflow", "bypass_auth_decide", fmt.Sprintf("审批旁路授权 #%d -> %s", item.ID, item.Status), auth.SensitiveConfig)
 	httpx.OK(c, gin.H{"request": item, "resumed_run_id": resumedRunID})
+}
+
+func (h *Handler) getMaintenanceStatus(c *gin.Context) {
+	status := h.svc.GetMaintenanceStatus(h.svc.DBDriver, h.svc.DBDSN)
+	httpx.OK(c, status)
+}
+
+func (h *Handler) runMaintenanceNow(c *gin.Context) {
+	res := h.svc.RunRetentionAndBackup(time.Now(), h.svc.DBDriver, h.svc.DBDSN, true)
+	h.audit.Record(c, "系统运维", "执行数据维护与备份", fmt.Sprintf("清理日志=%v 清理指标=%v 备份=%v", res["deleted_logs"], res["deleted_metrics"], res["backup_file"]), auth.SensitiveConfig)
+	httpx.OK(c, res)
 }

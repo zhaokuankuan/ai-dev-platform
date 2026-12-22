@@ -202,17 +202,6 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 	isAnthropicReq := strings.EqualFold(ch.Provider, "anthropic") || strings.Contains(strings.ToLower(subpath), "/messages")
 	isCountTokensReq := c.Request.Method == http.MethodPost && strings.HasSuffix(strings.ToLower(strings.TrimRight(subpath, "/")), "/count_tokens")
 
-	upstreamURL, err := JoinGatewayUpstreamURL(ch.BaseURL, subpath, c.Request.URL.RawQuery)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{
-			"error": gin.H{
-				"message": err.Error(),
-				"type":    "server_error",
-			},
-		})
-		return
-	}
-
 	var rawBody []byte
 	if c.Request.Body != nil {
 		rawBody, _ = io.ReadAll(io.LimitReader(c.Request.Body, 16*1024*1024))
@@ -225,57 +214,155 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 		_ = json.Unmarshal(rawBody, &reqMeta)
 	}
 
-	// When Claude Code CLI calls a Gemini model via Anthropic /v1/messages on an upstream aggregator
-	// (e.g. Sub2API Antigravity), Google rejects Claude Code's default system boilerplate ("C2 frameworks..."
-	// / "Claude Agent SDK") and Anthropic-only beta fields with 429 RESOURCE_EXHAUSTED.
-	isGeminiViaAnthropic := isAnthropicReq && strings.Contains(strings.ToLower(reqMeta.Model), "gemini")
-	if isGeminiViaAnthropic && len(rawBody) > 0 && !isCountTokensReq {
-		rawBody = sanitizeClaudeRequestForGemini(rawBody)
+	// 预算熔断检查：在转发至上游大模型前阻断超额消费并通知工作流及时释放槽位
+	var budRes BudgetCheckResult
+	if !isCountTokensReq && h.svc != nil {
+		budRes = h.svc.CheckBudget(key.TenantID, projectID, key.BoundReqID, key.UserID)
+		if budRes.Blocked {
+			if h.svc.OnBudgetBlocked != nil {
+				go h.svc.OnBudgetBlocked(key.TenantID, projectID, key.BoundReqID, key.UserID, budRes.Reason)
+			}
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"error": gin.H{
+					"message": budRes.Reason,
+					"type":    "budget_exceeded",
+					"code":    "budget_exceeded",
+				},
+			})
+			return
+		}
 	}
 
-	var bodyReader io.Reader
-	if len(rawBody) > 0 {
-		bodyReader = bytes.NewReader(rawBody)
+	var candidates []channelCandidate
+	if h.svc != nil {
+		candidates = h.svc.ResolveCandidateChannels(&ch, reqMeta.Model, true)
 	}
-	upReq, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, upstreamURL, bodyReader)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{
-			"error": gin.H{"message": "构造上游请求失败", "type": "server_error"},
-		})
-		return
+	if len(candidates) == 0 {
+		candidates = []channelCandidate{{Channel: ch, ModelName: strings.TrimSpace(reqMeta.Model)}}
 	}
 
-	for k, vals := range c.Request.Header {
-		lk := strings.ToLower(k)
-		if gatewayHopHeaders[lk] {
-			continue
+	var (
+		resp          *http.Response
+		respBodyRead  io.Reader
+		usedCand      channelCandidate
+		lastDialErr   error
+	)
+	for idx, cand := range candidates {
+		upstreamURL, uErr := JoinGatewayUpstreamURL(cand.Channel.BaseURL, subpath, c.Request.URL.RawQuery)
+		if uErr != nil {
+			lastDialErr = uErr
+			if idx < len(candidates)-1 {
+				continue
+			}
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error": gin.H{"message": uErr.Error(), "type": "server_error"},
+			})
+			return
 		}
-		if isGeminiViaAnthropic && (lk == "anthropic-beta" || lk == "x-app" || strings.HasPrefix(lk, "x-claude-")) {
-			continue
-		}
-		for _, v := range vals {
-			upReq.Header.Add(k, v)
-		}
-	}
-	if upReq.Header.Get("Content-Type") == "" && len(rawBody) > 0 {
-		upReq.Header.Set("Content-Type", "application/json")
-	}
-	if isAnthropicReq {
-		upReq.Header.Set("x-api-key", strings.TrimSpace(ch.APIKey))
-		upReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ch.APIKey))
-		if upReq.Header.Get("anthropic-version") == "" {
-			upReq.Header.Set("anthropic-version", "2023-06-01")
-		}
-	} else {
-		upReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ch.APIKey))
-	}
 
-	client := buildStreamingGatewayClient(ch.ProxyURL)
-	resp, err := client.Do(upReq)
-	if err != nil {
+		candModel := strings.TrimSpace(cand.ModelName)
+		candBody := rawBody
+		if len(candBody) > 0 && candModel != "" && candModel != strings.TrimSpace(reqMeta.Model) {
+			candBody = rewriteJSONModel(candBody, candModel)
+		}
+
+		// When Claude Code CLI calls a Gemini model via Anthropic /v1/messages on an upstream aggregator
+		// (e.g. Sub2API Antigravity), Google rejects Claude Code's default system boilerplate and
+		// Anthropic-only beta fields with 429 RESOURCE_EXHAUSTED.
+		isGeminiViaAnthropic := isAnthropicReq && strings.Contains(strings.ToLower(candModel), "gemini")
+		if isGeminiViaAnthropic && len(candBody) > 0 && !isCountTokensReq {
+			candBody = sanitizeClaudeRequestForGemini(candBody)
+		}
+
+		var bodyReader io.Reader
+		if len(candBody) > 0 {
+			bodyReader = bytes.NewReader(candBody)
+		}
+		upReq, rErr := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, upstreamURL, bodyReader)
+		if rErr != nil {
+			lastDialErr = rErr
+			if idx < len(candidates)-1 {
+				continue
+			}
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error": gin.H{"message": "构造上游请求失败", "type": "server_error"},
+			})
+			return
+		}
+
+		for k, vals := range c.Request.Header {
+			lk := strings.ToLower(k)
+			if gatewayHopHeaders[lk] {
+				continue
+			}
+			if isGeminiViaAnthropic && (lk == "anthropic-beta" || lk == "x-app" || strings.HasPrefix(lk, "x-claude-")) {
+				continue
+			}
+			for _, v := range vals {
+				upReq.Header.Add(k, v)
+			}
+		}
+		if upReq.Header.Get("Content-Type") == "" && len(candBody) > 0 {
+			upReq.Header.Set("Content-Type", "application/json")
+		}
+		if isAnthropicReq {
+			upReq.Header.Set("x-api-key", strings.TrimSpace(cand.Channel.APIKey))
+			upReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cand.Channel.APIKey))
+			if upReq.Header.Get("anthropic-version") == "" {
+				upReq.Header.Set("anthropic-version", "2023-06-01")
+			}
+		} else {
+			upReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cand.Channel.APIKey))
+		}
+
+		client := buildStreamingGatewayClient(cand.Channel.ProxyURL)
+		curResp, dErr := client.Do(upReq)
+		if dErr != nil {
+			lastDialErr = dErr
+			if h.svc != nil {
+				h.svc.RecordChannelOutcome(cand.Channel.ID, 0, dErr.Error())
+			}
+			if idx < len(candidates)-1 && c.Request.Context().Err() == nil {
+				continue
+			}
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error": gin.H{
+					"message": fmt.Sprintf("平台网关连接上游渠道失败：%v", dErr),
+					"type":    "server_error",
+				},
+			})
+			return
+		}
+
+		// 若上游返回 429/502/503/504/529，记录渠道错误并在未吐出任何字节前自动切到下一个备选渠道
+		if !isCountTokensReq && isRetryableUpstreamStatus(curResp.StatusCode) {
+			snippetBytes, _ := io.ReadAll(io.LimitReader(curResp.Body, 1024))
+			if h.svc != nil {
+				h.svc.RecordChannelOutcome(cand.Channel.ID, curResp.StatusCode, strings.TrimSpace(string(snippetBytes)))
+			}
+			if idx < len(candidates)-1 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(curResp.Body, 4096))
+				_ = curResp.Body.Close()
+				continue
+			}
+			resp = curResp
+			respBodyRead = io.MultiReader(bytes.NewReader(snippetBytes), curResp.Body)
+			usedCand = cand
+			break
+		}
+
+		if h.svc != nil && !isCountTokensReq {
+			h.svc.RecordChannelOutcome(cand.Channel.ID, curResp.StatusCode, "")
+		}
+		resp = curResp
+		respBodyRead = curResp.Body
+		usedCand = cand
+		break
+	}
+	if resp == nil {
 		c.JSON(http.StatusBadGateway, gin.H{
 			"error": gin.H{
-				"message": fmt.Sprintf("平台网关连接上游渠道失败：%v", err),
+				"message": fmt.Sprintf("所有可用模型渠道均不可达：%v", lastDialErr),
 				"type":    "server_error",
 			},
 		})
@@ -285,7 +372,7 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 
 	// Graceful fallback for Claude CLI /v1/messages/count_tokens when upstream aggregator does not implement count_tokens
 	if isCountTokensReq && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(respBodyRead, 4096))
 		est := len(rawBody) / 4
 		if est < 1 {
 			est = 1
@@ -302,6 +389,13 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 			c.Writer.Header().Add(k, v)
 		}
 	}
+	c.Writer.Header().Set("X-AIDev-Channel-Used", strconv.FormatUint(usedCand.Channel.ID, 10))
+	if usedCand.Channel.ID != ch.ID {
+		c.Writer.Header().Set("X-AIDev-Fallback-From", strconv.FormatUint(ch.ID, 10))
+	}
+	if budRes.WarnMsg != "" {
+		c.Writer.Header().Set("X-AIDev-Budget-Warn", "1")
+	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	isSSE := strings.Contains(ct, "text/event-stream")
 	if isSSE {
@@ -310,13 +404,17 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 	}
 	c.Status(resp.StatusCode)
 
-	trackerProvider := strings.ToLower(strings.TrimSpace(ch.Provider))
+	trackerProvider := strings.ToLower(strings.TrimSpace(usedCand.Channel.Provider))
 	if isAnthropicReq {
 		trackerProvider = "anthropic"
 	}
 	flusher, canFlush := c.Writer.(http.Flusher)
+	trackModel := strings.TrimSpace(usedCand.ModelName)
+	if trackModel == "" {
+		trackModel = strings.TrimSpace(reqMeta.Model)
+	}
 	tracker := &gatewayUsageTracker{
-		modelName: strings.TrimSpace(reqMeta.Model),
+		modelName: trackModel,
 		reqBytes:  len(rawBody),
 		provider:  trackerProvider,
 		isSSE:     isSSE,
@@ -324,7 +422,7 @@ func (h *Handler) HandleGatewayProxy(c *gin.Context) {
 
 	buf := make([]byte, 32*1024)
 	for {
-		n, rErr := resp.Body.Read(buf)
+		n, rErr := respBodyRead.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			_, _ = c.Writer.Write(chunk)

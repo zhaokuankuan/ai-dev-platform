@@ -139,10 +139,14 @@ type Project struct {
 	TestHealthURL      string     `gorm:"size:512" json:"test_health_url"`
 	TestSessionName    string     `gorm:"size:128" json:"test_session_name"`
 	TestWorkdir        string     `gorm:"size:512" json:"test_workdir"`
-	TestStatus         string     `gorm:"size:24;default:'unknown'" json:"test_status"` // unknown | starting | healthy | unhealthy | stopped
+	TestAgentID        string     `gorm:"size:64" json:"test_agent_id"`
+	TestStatus         string     `gorm:"size:24;default:'unknown'" json:"test_status"` // unknown | starting | healthy | unhealthy | stopped | offline
 	TestStatusMsg      string     `gorm:"type:text" json:"test_status_msg"`
 	TestCheckedAt      *time.Time `json:"test_checked_at"`
 	GitBranchIsolate   bool       `gorm:"not null;default:false" json:"git_branch_isolate"`
+	GitCredentialID    uint64     `gorm:"not null;default:0" json:"git_credential_id"`
+	RequireCodeReview  bool       `gorm:"not null;default:false" json:"require_code_review"`
+	PreMergeCheckCmd   string     `gorm:"type:text" json:"pre_merge_check_cmd"`
 	ConcurrencyMode    string     `gorm:"size:24;default:'serial'" json:"concurrency_mode"` // serial | worktree | parallel
 	MaxConcurrentRuns  int        `gorm:"not null;default:1" json:"max_concurrent_runs"`
 	TechStack          string     `gorm:"size:32;default:'custom'" json:"tech_stack"`
@@ -163,8 +167,9 @@ type ProjectRepo struct {
 	Code          string    `gorm:"size:64;index" json:"code"`
 	GroupName     string    `gorm:"size:64;index" json:"group_name"`
 	RoleTag       string    `gorm:"size:32;default:'service'" json:"role_tag"` // gateway | service | frontend | sdk | infra
-	GitURL        string    `gorm:"size:512" json:"git_url"`
-	DefaultBranch string    `gorm:"size:64;default:'main'" json:"default_branch"`
+	GitURL          string    `gorm:"size:512" json:"git_url"`
+	GitCredentialID uint64    `gorm:"not null;default:0" json:"git_credential_id"`
+	DefaultBranch   string    `gorm:"size:64;default:'main'" json:"default_branch"`
 	RelativePath  string    `gorm:"size:256" json:"relative_path"`
 	LocalWorkdir  string    `gorm:"size:512;not null" json:"local_workdir"`
 	TechStack     string    `gorm:"size:64" json:"tech_stack"`
@@ -253,6 +258,9 @@ type Requirement struct {
 	Progress          int        `gorm:"not null;default:0" json:"progress"`
 	BackCount         int        `gorm:"not null;default:0" json:"back_count"`
 	AILocked          bool       `gorm:"not null;default:false" json:"ai_locked"`
+	PlanStatus        string     `gorm:"size:24;default:''" json:"plan_status"` // "" | pending_approval | approved | rejected
+	PlanMD            string     `gorm:"type:text" json:"plan_md"`
+	PlanComment       string     `gorm:"type:text" json:"plan_comment"`
 	Remark            string     `gorm:"size:500" json:"remark"`
 	CreatedBy         uint64     `gorm:"index;not null" json:"created_by"`
 	ReviewerID        uint64     `gorm:"index;not null;default:0" json:"reviewer_id"`
@@ -419,6 +427,7 @@ func AllModels() []any {
 		// M2
 		&ModelChannel{},
 		&ModelPrice{},
+		&BudgetPolicy{},
 		&SmartChat{},
 		&SmartChatProject{},
 		&SmartChatMessage{},
@@ -446,6 +455,9 @@ func AllModels() []any {
 		&AgentRuleState{},
 		&Skill{},
 		&SkillVersion{},
+		&ProjectSkill{},
+		&GitCredential{},
+		&CodeReviewRequest{},
 		&NodeEnvVar{},
 		&AgentEnvState{},
 		&IMChannel{},

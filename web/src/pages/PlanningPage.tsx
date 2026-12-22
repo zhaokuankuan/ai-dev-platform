@@ -58,8 +58,9 @@ import { ImportDecomposeWizardModal } from '../components/ImportDecomposeWizardM
 import { useUIStore } from '../stores/uiStore';
 import { useAuthStore } from '../stores/authStore';
 import { copyToClipboard } from '../utils/clipboard';
+import { v1Api } from '../api/v1';
 
-const STANDARD_DOC_TYPES = ['overview', 'business_flow', 'modules', 'architecture', 'roadmap'] as const;
+const STANDARD_DOC_TYPES = ['overview', 'business_flow', 'modules', 'architecture', 'roadmap', 'ai_memory'] as const;
 
 const DOC_TYPE_LABELS: Record<string, string> = {
   overview: '产品愿景与用户角色',
@@ -67,6 +68,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   modules: '功能模块蓝图',
   architecture: '数据模型与接口约定',
   roadmap: '非功能要求与版本路线图',
+  ai_memory: 'AI 架构记忆与踩坑指南',
 };
 
 const isStandardDocType = (t?: string) => !!t && (STANDARD_DOC_TYPES as readonly string[]).includes(t);
@@ -693,6 +695,21 @@ export const PlanningPage: React.FC<PlanningPageProps> = ({ embeddedProjectId })
                 onClick={() => setWizardOpen(true)}
               >
                 导入并拆解向导
+              </Button>
+            )}
+            {canManage && projectId > 0 && (
+              <Button
+                onClick={async () => {
+                  try {
+                    const res = await v1Api.syncProjectMemory(projectId);
+                    Toast.success(`已刷新「${res.title}」(v${res.version}，共 ${res.length} 字)，已自动钉选注入后续 AI 工作流`);
+                    loadAll(res.doc_id);
+                  } catch {
+                    // handled
+                  }
+                }}
+              >
+                刷新 AI 架构记忆
               </Button>
             )}
             <Button icon={<IconRefresh />} onClick={() => { loadAll(); loadProjectJobs(); }} loading={loading} disabled={!projectId}>

@@ -249,14 +249,15 @@ func (c *Client) handleFrame(f Frame) {
 
 	case "worktree_create":
 		var p struct {
-			RepoDir      string `json:"repo_dir"`
-			WorktreePath string `json:"worktree_path"`
-			Branch       string `json:"branch"`
-			BaseBranch   string `json:"base_branch"`
-			FetchOrigin  bool   `json:"fetch_origin"`
+			RepoDir      string          `json:"repo_dir"`
+			WorktreePath string          `json:"worktree_path"`
+			Branch       string          `json:"branch"`
+			BaseBranch   string          `json:"base_branch"`
+			FetchOrigin  bool            `json:"fetch_origin"`
+			GitAuth      *gitops.GitAuth `json:"git_auth"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.CreateWorktree(p.RepoDir, p.WorktreePath, p.Branch, p.BaseBranch, p.FetchOrigin)
+		res, err := gitops.CreateWorktreeWithAuth(p.RepoDir, p.WorktreePath, p.Branch, p.BaseBranch, p.FetchOrigin, p.GitAuth)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_status_diff":
@@ -282,40 +283,46 @@ func (c *Client) handleFrame(f Frame) {
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_commit_push":
-		var p struct {
-			RepoDir         string `json:"repo_dir"`
-			WorktreeDir     string `json:"worktree_dir"`
-			SourceBranch    string `json:"source_branch"`
-			Message         string `json:"message"`
-			Push            bool   `json:"push"`
-			MergeTo         string `json:"merge_to"`
-			CleanupWorktree bool   `json:"cleanup_worktree"`
-		}
-		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.CommitAndPush(p.RepoDir, p.WorktreeDir, p.SourceBranch, p.Message, p.Push, p.MergeTo, p.CleanupWorktree)
-		c.replyRPC(f.ReqID, res, err)
+		go func(fr Frame) {
+			var p struct {
+				RepoDir          string          `json:"repo_dir"`
+				WorktreeDir      string          `json:"worktree_dir"`
+				SourceBranch     string          `json:"source_branch"`
+				Message          string          `json:"message"`
+				Push             bool            `json:"push"`
+				MergeTo          string          `json:"merge_to"`
+				CleanupWorktree  bool            `json:"cleanup_worktree"`
+				GitAuth          *gitops.GitAuth `json:"git_auth"`
+				PreMergeCheckCmd string          `json:"pre_merge_check_cmd"`
+			}
+			_ = json.Unmarshal(fr.Payload, &p)
+			res, err := gitops.CommitAndPushWithOpts(p.RepoDir, p.WorktreeDir, p.SourceBranch, p.Message, p.Push, p.MergeTo, p.CleanupWorktree, p.GitAuth, p.PreMergeCheckCmd)
+			c.replyRPC(fr.ReqID, res, err)
+		}(f)
 
 	case "git_ensure_branch":
 		var p struct {
-			RepoDir     string `json:"repo_dir"`
-			Branch      string `json:"branch"`
-			BaseBranch  string `json:"base_branch"`
-			FetchOrigin bool   `json:"fetch_origin"`
+			RepoDir     string          `json:"repo_dir"`
+			Branch      string          `json:"branch"`
+			BaseBranch  string          `json:"base_branch"`
+			FetchOrigin bool            `json:"fetch_origin"`
+			GitAuth     *gitops.GitAuth `json:"git_auth"`
 		}
 		_ = json.Unmarshal(f.Payload, &p)
-		res, err := gitops.EnsureBranch(p.RepoDir, p.Branch, p.BaseBranch, p.FetchOrigin)
+		res, err := gitops.EnsureBranchWithAuth(p.RepoDir, p.Branch, p.BaseBranch, p.FetchOrigin, p.GitAuth)
 		c.replyRPC(f.ReqID, res, err)
 
 	case "git_clone_or_sync":
 		go func(fr Frame) {
 			var p struct {
-				RepoDir       string `json:"repo_dir"`
-				GitURL        string `json:"git_url"`
-				DefaultBranch string `json:"default_branch"`
-				AutoPull      bool   `json:"auto_pull"`
+				RepoDir       string          `json:"repo_dir"`
+				GitURL        string          `json:"git_url"`
+				DefaultBranch string          `json:"default_branch"`
+				AutoPull      bool            `json:"auto_pull"`
+				GitAuth       *gitops.GitAuth `json:"git_auth"`
 			}
 			_ = json.Unmarshal(fr.Payload, &p)
-			res, err := gitops.CloneOrSyncRepo(p.RepoDir, p.GitURL, p.DefaultBranch, p.AutoPull)
+			res, err := gitops.CloneOrSyncRepoWithAuth(p.RepoDir, p.GitURL, p.DefaultBranch, p.AutoPull, p.GitAuth)
 			c.replyRPC(fr.ReqID, res, err)
 		}(f)
 

@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Space, Tag, Toast, Tooltip, Typography } from '@douyinfe/semi-ui';
+import { Button, Space, Tag, Tooltip, Typography } from '@douyinfe/semi-ui';
 import {
   IconAlertTriangle,
   IconDesktop,
-  IconExternalOpen,
   IconPlay,
   IconRefresh,
   IconServer,
   IconSetting,
   IconTickCircle,
 } from '@douyinfe/semi-icons';
-import { api, ProjectItem } from '../api/client';
+import { ProjectItem } from '../api/client';
 import { AgentNode, v1Api } from '../api/v1';
 import { ProjectWorkspaceModal } from './ProjectWorkspaceModal';
+import { TestEnvControlBar } from './TestEnvControlBar';
 
 interface Props {
   project: ProjectItem | null;
@@ -30,7 +30,6 @@ export const ProjectReadinessBar: React.FC<Props> = ({
   const [myAgents, setMyAgents] = useState<AgentNode[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
-  const [startingTest, setStartingTest] = useState(false);
 
   const loadAgents = useCallback(async () => {
     try {
@@ -86,28 +85,6 @@ export const ProjectReadinessBar: React.FC<Props> = ({
                 工作区：{project.my_workspace_dir || project.local_workdir}
               </Tag>
             </Tooltip>
-            <Tag
-              size="small"
-              color={
-                project.test_status === 'healthy'
-                  ? 'green'
-                  : project.test_status === 'starting'
-                    ? 'blue'
-                    : project.test_status === 'unhealthy'
-                      ? 'red'
-                      : 'cyan'
-              }
-              type="light"
-            >
-              {isSharedTestEnv ? `共享测试机(${project.preferred_agent_name || project.preferred_agent_id})：` : '测试环境：'}
-              {project.test_status === 'healthy'
-                ? '运行中'
-                : project.test_status === 'starting'
-                  ? '启动中...'
-                  : project.test_status === 'unhealthy'
-                    ? '待重启'
-                    : '已配置'}
-            </Tag>
             {!isSharedTestEnv && isLocalOnlyUrl && (
               <Tooltip content="当前测试地址为 127.0.0.1（仅启动服务的电脑本机可打开）；如需让团队全员免拉代码直接验收，请在项目设置中绑定「共享测试机 + 远端 Git」。">
                 <Tag size="small" color="amber" type="light">仅本机可访问</Tag>
@@ -115,38 +92,13 @@ export const ProjectReadinessBar: React.FC<Props> = ({
             )}
           </Space>
           <Space spacing={4} wrap>
-            {project.test_env_url && (
-              <Button
-                size="small"
-                theme="light"
-                type="secondary"
-                icon={<IconExternalOpen />}
-                onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
-              >
-                打开测试环境
-              </Button>
-            )}
-            {project.test_start_cmd && (
-              <Button
-                size="small"
-                theme="borderless"
-                type="primary"
-                icon={<IconPlay />}
-                loading={startingTest}
-                onClick={async () => {
-                  setStartingTest(true);
-                  try {
-                    const res = await api.deployTestEnv(project.id, undefined, '环境就绪条一键启动/重启测试环境');
-                    Toast.success(`已触发测试环境启动/重启（会话 ${res.session_name}），正在自动探测状态`);
-                    onWorkspaceChanged?.();
-                  } finally {
-                    setStartingTest(false);
-                  }
-                }}
-              >
-                {project.test_status === 'healthy' ? '重启测试' : '启动测试'}
-              </Button>
-            )}
+            <TestEnvControlBar
+              project={project}
+              variant="inline"
+              reasonPrefix="环境就绪条一键启动/重启测试环境"
+              onRefresh={onWorkspaceChanged}
+              showProbe
+            />
             <Button size="small" theme="borderless" icon={<IconDesktop />} onClick={() => setWsOpen(true)}>
               切换工作区
             </Button>
@@ -284,38 +236,14 @@ export const ProjectReadinessBar: React.FC<Props> = ({
                 {project.test_env_url || (testReady ? '已配置启动脚本' : '配置后支持开发完自动启测试')}
               </Typography.Text>
             </div>
-            <Space spacing={4}>
-              {isSharedTestEnv && project.test_env_url && (
-                <Button
-                  size="small"
-                  theme="light"
-                  type="secondary"
-                  icon={<IconExternalOpen />}
-                  onClick={() => window.open(project.test_env_url, '_blank', 'noopener,noreferrer')}
-                >
-                  打开
-                </Button>
-              )}
-              {isSharedTestEnv && project.test_start_cmd && (
-                <Button
-                  size="small"
-                  theme="borderless"
-                  type="primary"
-                  icon={<IconPlay />}
-                  loading={startingTest}
-                  onClick={async () => {
-                    setStartingTest(true);
-                    try {
-                      const res = await api.deployTestEnv(project.id, undefined, '共享测试环境一键启动/重启');
-                      Toast.success(`已触发共享测试环境启动/重启（会话 ${res.session_name}）`);
-                      onWorkspaceChanged?.();
-                    } finally {
-                      setStartingTest(false);
-                    }
-                  }}
-                >
-                  启动
-                </Button>
+            <Space spacing={4} wrap>
+              {isSharedTestEnv && (
+                <TestEnvControlBar
+                  project={project}
+                  variant="compact"
+                  reasonPrefix="共享测试环境一键启动/重启"
+                  onRefresh={onWorkspaceChanged}
+                />
               )}
               {!testReady && onOpenProjectSettings && (
                 <Button size="small" theme="borderless" icon={<IconSetting />} onClick={onOpenProjectSettings}>
