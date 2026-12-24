@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="248" viewBox="0 0 1120 248" role="img" aria-labelledby="title desc">
+  <title id="title">AI 自动化开发平台</title>
+  <desc id="desc">从需求规划、代码开发到测试交付。右侧的分支连接文档、代码和验收节点。</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".35">
+      <stop stop-color="#101b3f"/>
+      <stop offset=".6" stop-color="#142654"/>
+      <stop offset="1" stop-color="#0b1931"/>
+    </linearGradient>
+    <linearGradient id="tile" x2=".8" y2="1">
+      <stop stop-color="#877aff"/>
+      <stop offset=".48" stop-color="#4855df"/>
+      <stop offset="1" stop-color="#0879ba"/>
+    </linearGradient>
+    <linearGradient id="wire">
+      <stop stop-color="#9285ff"/>
+      <stop offset=".48" stop-color="#7abaff"/>
+      <stop offset="1" stop-color="#49e3dc"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#396cff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#396cff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.2" fill="#a1baff" opacity=".24"/>
+    </pattern>
+    <clipPath id="bounds"><rect width="1120" height="248" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#bounds)">
+    <rect width="1120" height="248" fill="url(#base)"/>
+    <ellipse cx="842" cy="124" rx="357" ry="228" fill="url(#glow)"/>
+    <path fill="url(#dots)" d="M590 0h530v248H590z"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#819bff" opacity=".23" stroke-width="2" d="M535 124h74q15 0 26-11l74-74q10-10 24-10h33m-201 95h44q15 0 26 11l74 74q10 10 24 10h33m140-190h51q14 0 24 10l74 74q11 11 26 11h39M906 219h51q14 0 24-10l74-74q11-11 26-11h39"/>
+      <path stroke="url(#wire)" stroke-width="3" d="M657 124h54c42 0 42-63 84-63h87c47 0 47 63 91 63h53M711 124c42 0 42 63 84 63h87c47 0 47-63 91-63M711 124h262"/>
+      <g fill="#142654" stroke-width="3">
+        <circle cx="711" cy="124" r="6" stroke="#ad9dff"/>
+        <circle cx="973" cy="124" r="6" stroke="#57e1e4"/>
+        <circle cx="795" cy="61" r="6" stroke="#99b1ff"/>
+        <circle cx="882" cy="187" r="6" stroke="#63d8ff"/>
+      </g>
+      <rect x="625" y="95" width="58" height="58" rx="17" fill="#243469" stroke="#ae9aff" stroke-width="2"/>
+      <path d="M644 111h14l7 7v19h-21zM658 111v7h7m-16 6h11m-11 6h7" stroke="#e0dfff" stroke-width="2.5"/>
+      <rect x="995" y="95" width="58" height="58" rx="17" fill="#103c50" stroke="#4ee2d0" stroke-width="2"/>
+      <path d="m1012 124 8 8 16-17" stroke="#8affea" stroke-width="4"/>
+      <rect x="782" y="67" width="114" height="114" rx="34" stroke="#9eb9ff" stroke-opacity=".28" fill="#4465dc" fill-opacity=".22"/>
+      <rect x="791" y="76" width="96" height="96" rx="28" stroke="#a4c3ff" stroke-width="2" fill="url(#tile)"/>
+      <path d="m822 112-13 12 13 12m34-24 13 12-13 12m-12-31-10 38" stroke="#fff" stroke-width="5"/>
+    </g>
+    <g font-family="'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">
+      <text x="53" y="123" font-size="62" font-weight="700" fill="#f7faff"><tspan fill="#73deff">AI</tspan> 自动化开发平台</text>
+      <g fill="#c8d9ff" font-size="25" letter-spacing="2">
+        <text x="58" y="182">需求规划</text>
+        <text x="218" y="182">代码开发</text>
+        <text x="378" y="182">测试交付</text>
+      </g>
+      <g fill="#69dafa"><circle cx="190" cy="173" r="3.5"/><circle cx="350" cy="173" r="3.5"/></g>
+    </g>
+  </g>
+</svg>
