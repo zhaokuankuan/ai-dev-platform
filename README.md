@@ -4,13 +4,34 @@
 
 # AI 自动化开发平台
 
-**简体中文** · [English](README.en.md)　|　[本地启动](#本地启动) · [体验示例项目](#体验示例项目) · [接入执行节点](#接入执行节点) · [开发与测试](#开发与测试)
+**简体中文** · [English](README.en.md)　|　[平台开发成果](#平台开发成果) · [本地启动](#本地启动) · [体验示例项目](#体验示例项目) · [接入执行节点](#接入执行节点) · [开发与测试](#开发与测试)
 
 一个可自托管的研发工作台。团队可以把讨论整理成需求，在同一个项目里规划版本、检查依赖、分配开发任务，再通过执行节点运行代码和测试，查看变更与验收结果。
 
 **只想先看看？** 启动 Web 和 Go 服务即可体验示例项目。浏览看板、查看甘特图和初始化 PRD 都不需要模型服务、执行节点或独立数据库。
 
 ![示例项目的流转看板。五条需求分布在待审、开发、测试和完成等阶段，需求 #4 被 #2 阻塞。](docs/screenshots/readme/board.png)
+
+## 平台开发成果
+
+### 星桥器材室 · 共享设备预约与借还系统
+
+这是用本平台开发的独立应用。下面用一笔相机借用订单，展示员工预约、管理员核验和归还记录。截图来自本地运行的应用，使用演示数据和测试时钟。
+
+**两台同型号相机都在库，哪台能借？** 员工查询 10:00–12:00 的档期，发现 `CAM-002` 已有人预约，于是选择 `CAM-001`。
+
+![星桥器材室设备列表，两台微单相机均在库，只有 CAM-001 在所选时段可预约](docs/screenshots/equipment-booking/catalog.png)
+
+| 员工端 · 预约相机 | 管理端 · 现场交接 |
+| --- | --- |
+| [![查看当天已占用的两个时段，填写上午拍摄用途](docs/screenshots/equipment-booking/booking.png)](docs/screenshots/equipment-booking/booking.png) | [![今日工作台按预约时段列出五笔待领订单](docs/screenshots/equipment-booking/desk.png)](docs/screenshots/equipment-booking/desk.png) |
+| **查看档期**　员工避开下午的两段预约，填写拍摄用途。 | **办理领用**　管理员能看到当天的五笔订单，已到领用时间的两笔可以办理交接。 |
+| [![第二名员工提交重叠时段后收到冲突提示](docs/screenshots/equipment-booking/conflict.png)](docs/screenshots/equipment-booking/conflict.png) | [![订单预约 CAM-001，输入 CAM-002 后系统拒绝交接](docs/screenshots/equipment-booking/mismatch.png)](docs/screenshots/equipment-booking/mismatch.png) |
+| **避免重复预约**　另一名员工提交重叠时段时，系统提示冲突，并保留已填的用途，方便改期。 | **防止拿错设备**　订单指定 `CAM-001`，输入同型号的 `CAM-002` 时，系统拒绝交接。 |
+
+**归还后查看订单**　核对正确的机身编号后，管理员在 10:05 登记领用，11:48 登记归还。员工可以在同一条时间线上查看每次交接的时间和经办人。
+
+![已归还的相机订单，交接时间线依次记录预约成功、登记领用和登记归还](docs/screenshots/equipment-booking/history.png)
 
 ## 本地启动
 
