@@ -2,11 +2,13 @@
   <img src="web/public/favicon.svg" width="64" height="64" alt="">
 </p>
 
-# AI Dev Platform
+# AI Dev Platform · Self-hosted AI coding agent orchestration
 
 [简体中文](README.md) · **English**　|　[Quick start](#quick-start) · [Explore the demo](#explore-the-demo) · [Connect an agent](#connect-an-agent) · [Development and tests](#development-and-tests)
 
-AI Dev Platform is a self-hosted workspace for software teams. Turn a conversation into requirements, plan a release, and see which tasks block others. Connect an agent to work in a Git repository, run tests, and review changes alongside the original requirements.
+AI Dev Platform brings requirements management, **Codex CLI** and **Claude Code** workflows, code review, and automated testing into one workspace. Start with a task on the Kanban board, follow the agent in a web terminal, and compare the Git diff and Playwright test results with the original requirements.
+
+For example, run frontend and backend tasks in separate Git worktrees, then schedule integration testing to start once both tasks finish. [Explore the workflow](#from-planning-to-release) or [connect an agent](#connect-an-agent).
 
 **Just exploring?** The web app and Go server are enough to try the demo. You can browse the board, check the Gantt chart, and create a product requirements document (PRD) without a model provider, an agent, or a separate database server.
 

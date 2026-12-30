@@ -1,15 +1,17 @@
-# ![AI 自动化开发平台](docs/screenshots/readme/cover.svg)
+![需求规划、代码开发与测试交付](docs/screenshots/readme/cover.svg)
+
+# AI Dev Platform · 自托管 AI 自动化开发平台
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  <strong>简体中文</strong> · <a href="README.en.md">English — Self-hosted AI coding agent orchestration</a>
 </p>
 
-<p align="center">
-  <strong>可自托管的研发工作台</strong>，集中管理需求、执行节点、代码审查和测试结果。
-</p>
+AI Dev Platform 把**需求管理、AI 编程助手调度、代码审查和自动化测试**放在同一个工作台。团队可以从需求看板发起开发任务，让执行节点调用 **Codex CLI** 或 **Claude Code**，再对照需求检查 Git 差异和测试报告。
+
+例如，前后端可以在独立的 Git worktree 中并行开发，联调任务等两边完成后再启动。需要人工介入时，可以在浏览器里通过 WebTerm 接管终端。
 
 <p align="center">
-  <a href="#平台开发成果">开发成果</a> &ensp;·&ensp; <a href="#本地启动">本地启动</a> &ensp;·&ensp; <a href="#接入执行节点">接入节点</a> &ensp;·&ensp; <a href="#开发与测试">开发测试</a>
+  <a href="#从需求到交付">工作流与集成</a> &ensp;·&ensp; <a href="#本地启动">本地启动</a> &ensp;·&ensp; <a href="#接入执行节点">接入节点</a> &ensp;·&ensp; <a href="#开发与测试">开发测试</a> &ensp;·&ensp; <a href="#平台开发成果">开发成果</a>
 </p>
 
 ![需求看板上的五条示例需求，需求 4 被开发中的需求 2 阻塞](docs/screenshots/readme/board.png)
